@@ -5680,6 +5680,8 @@ final class AppModel {
             return false
         }
         let receivesLiveFixture = ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CHAT_ARRIVALS"] == "1"
+        let includesContactLinks =
+            ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CONTACT_LINKS"] == "1"
         let peerPublicKey = receivesLiveFixture
             ? (try! NostrIdentity(privateKey: Data(repeating: 1, count: 32))).publicKeyHex
             : String(repeating: "1", count: 64)
@@ -5725,12 +5727,15 @@ final class AppModel {
                     : "Fixture conversation message \(index)"
             }
             let incoming = index.isMultiple(of: 2)
+            let contactLink = includesContactLinks
+                ? "\nhttps://fixture.example/shared-link-\(index)"
+                : ""
             return NostrDirectMessage(
                 rumorEventID: "ui-message-\(index)",
                 wrapEventID: "ui-wrap-\(index)",
                 peerPublicKey: peerPublicKey,
                 senderPublicKey: incoming ? peerPublicKey : ownPublicKey,
-                content: content,
+                content: content + contactLink,
                 createdAt: fixtureStart + index,
                 isIncoming: incoming,
                 replyToEventID: index == 298 ? "ui-message-297" : nil
