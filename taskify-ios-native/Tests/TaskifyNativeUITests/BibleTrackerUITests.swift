@@ -518,6 +518,11 @@ final class BibleTrackerUITests: XCTestCase {
             "An added app relay should appear in the list"
         )
 
+        let inboxSettings = app.buttons["taskify-inbox-relays"]
+        XCTAssertTrue(inboxSettings.isHittable)
+        inboxSettings.tap()
+        XCTAssertTrue(app.textFields["inbox-relay-input"].waitForExistence(timeout: 5))
+
         let blossom = app.buttons["Manage Blossom storage"]
         for _ in 0..<6 where !blossom.isHittable { app.swipeUp() }
         XCTAssertTrue(blossom.isHittable)
@@ -527,13 +532,20 @@ final class BibleTrackerUITests: XCTestCase {
         XCTAssertTrue(mediaSettings.isHittable)
         mediaSettings.tap()
         XCTAssertTrue(app.buttons["Add server"].waitForExistence(timeout: 5))
-        let originlessServer = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "originless.solife.me")
+        app.buttons["Add server"].tap()
+        let mediaURLField = app.textFields["media-server-input"]
+        XCTAssertTrue(mediaURLField.waitForExistence(timeout: 5))
+        let customMediaHost = "media-\(UUID().uuidString.prefix(6).lowercased()).example"
+        mediaURLField.tap()
+        mediaURLField.typeText("https://\(customMediaHost)")
+        app.buttons["media-server-submit"].tap()
+        let customServer = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS[c] %@", customMediaHost)
         ).firstMatch
-        XCTAssertTrue(originlessServer.waitForExistence(timeout: 5))
-        originlessServer.tap()
+        XCTAssertTrue(customServer.waitForExistence(timeout: 5))
+        customServer.tap()
         XCTAssertTrue(app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "originless.solife.me")
+            NSPredicate(format: "label CONTAINS[c] %@", customMediaHost)
         ).firstMatch.waitForExistence(timeout: 5))
 
         let developerSettings = app.buttons["Developer settings"]
@@ -585,7 +597,8 @@ final class BibleTrackerUITests: XCTestCase {
         app.launchEnvironment.removeValue(forKey: "TASKIFY_UI_TEST_FRESH_STORE")
         app.launch()
         openSettings(app, group: "Nostr & Sync")
-        for _ in 0..<5 where !relaySettings.isHittable { app.swipeUp() }
+        app.swipeUp()
+        XCTAssertTrue(relaySettings.waitForExistence(timeout: 5))
         relaySettings.tap()
         for _ in 0..<12 where !relayField.exists { app.swipeUp() }
         XCTAssertTrue(relayField.waitForExistence(timeout: 5))

@@ -39,6 +39,7 @@ final class BlossomStoragePurchases {
     private let client = BlossomStoragePurchaseClient()
     @ObservationIgnored private var deliveries: [DeliveryKey: Task<Void, Error>] = [:]
     var serverHost: String? { client.serverHost }
+    var serverURL: URL? { client.serverURL }
     private(set) var revision = 0
     private var pendingActivations: Set<DeliveryKey> = []
     private var pendingApprovals: [String: String] = [:]
@@ -61,6 +62,39 @@ final class BlossomStoragePurchases {
 
     func summary(for account: String, model: AppModel) async throws -> BlossomStoragePurchaseClient.Summary {
         try await client.summary(privateKey: signingKey(for: account, model: model))
+    }
+
+    func inventory(
+        for account: String,
+        model: AppModel,
+        cursor: String? = nil
+    ) async throws -> BlossomStorageInventoryPage {
+        try await client.inventory(
+            privateKey: signingKey(for: account, model: model),
+            cursor: cursor
+        )
+    }
+
+    func deleteBlob(
+        _ blob: BlossomStorageBlob,
+        for account: String,
+        model: AppModel
+    ) async throws {
+        try await client.deleteBlob(
+            sha256: blob.sha256,
+            privateKey: signingKey(for: account, model: model)
+        )
+    }
+
+    func protectBlob(
+        _ blob: BlossomStorageBlob,
+        for account: String,
+        model: AppModel
+    ) async throws -> BlossomStoragePurchaseClient.RetentionResult {
+        try await client.protectBlob(
+            sha256: blob.sha256,
+            privateKey: signingKey(for: account, model: model)
+        )
     }
 
     func buy(_ product: Product, for account: String, model: AppModel) async throws -> PurchaseOutcome {

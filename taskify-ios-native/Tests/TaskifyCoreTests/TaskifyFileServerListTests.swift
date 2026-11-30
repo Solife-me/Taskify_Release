@@ -27,6 +27,11 @@ final class TaskifyFileServerListTests: XCTestCase {
         XCTAssertNil(TaskifyFileServerList.normalizedURL("   "))
     }
 
+    func testBlossomIsTheOnlyDefaultMediaServer() {
+        XCTAssertEqual(TaskifyFileServerList.defaults, [TaskifyFileServerList.defaultEncryptedServer])
+        XCTAssertEqual(TaskifyFileServerList.defaultEncryptedServer.url, "https://blossom.solife.me")
+    }
+
     func testParseFallsBackToDefaultsForNilEmptyOrInvalidJSON() {
         XCTAssertEqual(TaskifyFileServerList.parse(nil), TaskifyFileServerList.defaults)
         XCTAssertEqual(TaskifyFileServerList.parse("not json"), TaskifyFileServerList.defaults)

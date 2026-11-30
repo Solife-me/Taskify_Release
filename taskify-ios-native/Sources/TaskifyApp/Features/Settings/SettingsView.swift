@@ -45,6 +45,7 @@ struct SettingsView: View {
     @State private var fileServerMessage: String?
     @State private var newAppRelayURL = ""
     @State private var showingAppRelays = false
+    @State private var showingInboxRelays = false
     @FocusState private var editingAppRelay: Bool
     @State private var appRelayMessage: String?
     @State private var newInboxRelayURL = ""
@@ -138,7 +139,7 @@ struct SettingsView: View {
 
                         settingsGroup(Self.nostrGroupTitle, systemImage: "network") {
                             identityCard
-                            appRelaysCard
+                            relaysCard
                             storageCard
                             watchCard
                                 .id(Self.watchCardID)
@@ -642,11 +643,9 @@ struct SettingsView: View {
                 .font(.caption2)
                 .foregroundStyle(TaskifyTheme.tertiaryText)
 
-            Divider()
-
-            nip17InboxRelaysSection
-
             if !model.excludedSyncRelayURLs.isEmpty {
+                Divider()
+
                 Divider()
 
                 removedSyncRelaysSection
@@ -659,10 +658,6 @@ struct SettingsView: View {
 
     private var nip17InboxRelaysSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Inbox relays")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(TaskifyTheme.primaryText)
-
             if model.nip17InboxRelayURLs.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
@@ -832,21 +827,44 @@ struct SettingsView: View {
         .taskifyGlass(cornerRadius: 24)
     }
 
-    private var appRelaysCard: some View {
-        settingsDisclosure(
-            title: "App relays",
-            systemImage: "network",
-            detail: model.appRelaysAreDefault ? "Using Taskify’s default relays" : "\(model.appRelayURLs.count) configured",
-            isExpanded: $showingAppRelays,
-            identifier: "taskify-app-relays"
-        ) {
-            appRelaysSection
+    private var relaysCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            settingsCardHeading("Relays", systemImage: "network")
+            Text("Choose where Taskify sends account data and how other Nostr apps can reach your inbox.")
+                .font(.caption)
+                .foregroundStyle(TaskifyTheme.secondaryText)
+
+            relayDisclosure(
+                title: "App relays",
+                detail: model.appRelaysAreDefault
+                    ? "Using Taskify’s default relay set"
+                    : "\(model.appRelayURLs.count) configured",
+                isExpanded: $showingAppRelays,
+                identifier: "taskify-app-relays"
+            ) {
+                appRelaysSection
+            }
+
+            Divider()
+
+            relayDisclosure(
+                title: "Inbox relays",
+                detail: model.nip17InboxRelayURLs.isEmpty
+                    ? "Loading your published inbox list…"
+                    : "\(model.nip17InboxRelayURLs.count) published",
+                isExpanded: $showingInboxRelays,
+                identifier: "taskify-inbox-relays"
+            ) {
+                nip17InboxRelaysSection
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .taskifyGlass(cornerRadius: 24)
     }
 
-    private func settingsDisclosure<Content: View>(
+    private func relayDisclosure<Content: View>(
         title: String,
-        systemImage: String,
         detail: String,
         isExpanded: Binding<Bool>,
         identifier: String,
@@ -857,12 +875,9 @@ struct SettingsView: View {
                 withAnimation(.easeInOut(duration: 0.18)) { isExpanded.wrappedValue.toggle() }
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: systemImage)
-                        .foregroundStyle(TaskifyTheme.accent)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(title)
-                            .font(.headline)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(TaskifyTheme.primaryText)
                         Text(detail)
                             .font(.caption)
@@ -875,7 +890,7 @@ struct SettingsView: View {
                         .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
                         .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -888,9 +903,6 @@ struct SettingsView: View {
                     .padding(.top, 10)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .taskifyGlass(cornerRadius: 24)
     }
 
     private var appRelaysSection: some View {
@@ -1225,6 +1237,7 @@ struct SettingsView: View {
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
                 .submitLabel(.done)
+                .accessibilityIdentifier("media-server-input")
                 .onSubmit(addFileServer)
                 .padding(.horizontal, 16)
                 .frame(height: 50)
@@ -1241,6 +1254,7 @@ struct SettingsView: View {
                 Button("Add server", action: addFileServer)
                     .buttonStyle(.borderedProminent)
                     .disabled(newFileServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("media-server-submit")
 
                 Button("Cancel", role: .cancel) {
                     showingAddFileServer = false

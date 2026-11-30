@@ -40,8 +40,7 @@ test("defaults profile photos and encrypted uploads to Blossom", () => {
   expect(findServerEntry(parseFileServers(settings.fileServers), blossom)?.type).toBe("blossom");
   expect(settings.encryptedFileStorageServer).toBe(blossom);
   const servers = parseFileServers(settings.encryptedFileServers);
-  expect(findServerEntry(servers, blossom)?.type).toBe("blossom");
-  expect(findServerEntry(servers, originless)?.type).toBe("originless");
+  expect(servers.map(({ url }) => url)).toEqual([blossom]);
 });
 
 test("persists the upgrade, keeps custom servers, and allows switching back after a reload", () => {

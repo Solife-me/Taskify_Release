@@ -2,6 +2,16 @@ import CryptoKit
 import Foundation
 import TaskifyWatchShared
 
+public enum BlossomRetentionRequest: String, Sendable {
+    case protected
+    case preferProtected = "prefer-protected"
+}
+
+public enum BlossomAuthAction: String, Sendable {
+    case upload
+    case delete
+}
+
 public enum BlossomError: LocalizedError, Equatable {
     case invalidServer
     case invalidResponse
@@ -42,19 +52,29 @@ public enum BlossomClient {
     public static func authHeader(
         privateKey: Data,
         sha256Hex: String,
+        action: BlossomAuthAction = .upload,
+        serverURL: URL? = nil,
+        retention: BlossomRetentionRequest? = nil,
         now: Date = Date()
     ) throws -> String {
         let createdAt = Int(now.timeIntervalSince1970)
+        var tags = [
+            ["t", action.rawValue],
+            ["x", sha256Hex],
+            ["expiration", String(createdAt + 3_600)],
+        ]
+        if let serverURL, let host = serverURL.host?.lowercased(), !host.isEmpty {
+            tags.append(["server", host])
+        }
+        if action == .upload, let retention {
+            tags.append(["retention", retention.rawValue])
+        }
         let event = try NostrEvent.signed(
             privateKey: privateKey,
             createdAt: createdAt,
             kind: authEventKind,
-            tags: [
-                ["t", "upload"],
-                ["x", sha256Hex],
-                ["expiration", String(createdAt + 3_600)],
-            ],
-            content: "Upload Blob"
+            tags: tags,
+            content: action == .upload ? "Upload Blob" : "Delete Blob"
         )
         let base64url = try JSONEncoder().encode(event)
             .base64EncodedString()
@@ -74,7 +94,13 @@ public enum BlossomClient {
         session: URLSession = .shared
     ) async throws -> String {
         let sha256Hex = Data(SHA256.hash(data: data)).hexString
-        let auth = try authHeader(privateKey: privateKey, sha256Hex: sha256Hex)
+        let auth = try authHeader(
+            privateKey: privateKey,
+            sha256Hex: sha256Hex,
+            action: .upload,
+            serverURL: server,
+            retention: .preferProtected
+        )
 
         var request = URLRequest(url: server.appendingPathComponent("upload", isDirectory: false))
         request.httpMethod = "PUT"
@@ -170,7 +196,6 @@ public enum TaskifyFileServerList {
     /// Matches the PWA's default encrypted server choices, in selection order.
     public static let defaults: [TaskifyFileServerEntry] = [
         defaultEncryptedServer,
-        TaskifyFileServerEntry(url: "https://originless.solife.me", type: .originless, label: "originless.solife.me"),
     ]
 
     public static func isLegacyEncryptedMediaServer(_ url: String) -> Bool {

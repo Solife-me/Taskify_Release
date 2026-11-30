@@ -1,4 +1,5 @@
 import OSLog
+import QuickLook
 import StoreKit
 import SwiftUI
 import TaskifyCore
@@ -23,6 +24,14 @@ struct BlossomStoragePurchaseView: View {
     private static let catalogLog = Logger(subsystem: "solife.me.Taskify.Native", category: "BlossomStoreKit")
 #endif
     @State private var message: String?
+    @State private var inventory: [BlossomStorageBlob] = []
+    @State private var nextInventoryCursor: String?
+    @State private var inventoryLoading = false
+    @State private var inventoryError: String?
+    @State private var blobActionSHA: String?
+    @State private var pendingDeletion: BlossomStorageBlob?
+    @State private var previewURL: URL?
+    @State private var standardProtectionProgress: (completed: Int, total: Int)?
 
     private typealias Offer = BlossomStoragePurchaseClient.Offer
 
@@ -51,6 +60,8 @@ struct BlossomStoragePurchaseView: View {
                         LabeledContent("Total", value: usageLabel(summary.total))
                         LabeledContent("Protected", value: usageLabel(summary.protected))
                     }
+
+                    storedFilesSection
 
                     if let plans = summary.paidPlans?.filter({ $0.paidThrough > (summary.serverTime ?? 0) }), !plans.isEmpty {
                         Section("Active storage plans") {
@@ -117,7 +128,189 @@ struct BlossomStoragePurchaseView: View {
             .onChange(of: showingSubscriptionManagement) { _, isPresented in
                 if !isPresented { Task { await reload() } }
             }
+            .quickLookPreview($previewURL)
+            .alert(
+                "Delete this stored file?",
+                isPresented: Binding(
+                    get: { pendingDeletion != nil },
+                    set: { if !$0 { pendingDeletion = nil } }
+                )
+            ) {
+                Button("Delete", role: .destructive) {
+                    guard let blob = pendingDeletion else { return }
+                    pendingDeletion = nil
+                    delete(blob)
+                }
+                Button("Cancel", role: .cancel) { pendingDeletion = nil }
+            } message: {
+                Text(deletionWarning)
+            }
         }
+    }
+
+    @ViewBuilder
+    private var storedFilesSection: some View {
+        Section("Stored files") {
+            Text("Names and file previews are decrypted on this iPhone. Blossom stores encrypted bytes only.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            if inventoryLoading && inventory.isEmpty {
+                ProgressView("Loading uploaded files…")
+            } else if inventory.isEmpty {
+                Text(inventoryError ?? "No uploaded files were found for this account.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(inventory) { blob in
+                    inventoryRow(blob)
+                }
+                if let nextInventoryCursor {
+                    Button(inventoryLoading ? "Loading…" : "Load more files") {
+                        Task { await loadInventory(cursor: nextInventoryCursor) }
+                    }
+                    .disabled(inventoryLoading || blobActionSHA != nil)
+                }
+            }
+
+            if let inventoryError, !inventory.isEmpty {
+                Text(inventoryError)
+                    .font(.footnote)
+                    .foregroundStyle(Color.red)
+            }
+
+            let standardBlobs = inventory.filter { $0.tier == .standard }
+            if !standardBlobs.isEmpty {
+                Button {
+                    protectStandardFiles(standardBlobs)
+                } label: {
+                    if let progress = standardProtectionProgress {
+                        Text("Protecting files… \(progress.completed) of \(progress.total)")
+                    } else {
+                        Label("Protect \(standardBlobs.count) standard file\(standardBlobs.count == 1 ? "" : "s")", systemImage: "lock.shield")
+                    }
+                }
+                .disabled(blobActionSHA != nil || standardProtectionProgress != nil)
+            }
+
+            if !inventoryLoading {
+                Button("Refresh files") {
+                    Task { await loadInventory(reset: true) }
+                }
+                .disabled(blobActionSHA != nil)
+            }
+        }
+    }
+
+    private func inventoryRow(_ blob: BlossomStorageBlob) -> some View {
+        let references = matchedReferences(for: blob)
+        let labels = Array(Set(references.map(\.referenceLabel))).sorted()
+        let isWorking = blobActionSHA == blob.sha256
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: fileIcon(for: blob, references: references))
+                    .font(.title2)
+                    .foregroundStyle(TaskifyTheme.accent)
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(references.first?.filename ?? "Unmatched file")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(TaskifyTheme.primaryText)
+                        .lineLimit(2)
+
+                    Text("\(sizeLabel(blob.size)) · \(blob.type ?? "Unknown type")")
+                        .font(.caption)
+                        .foregroundStyle(TaskifyTheme.secondaryText)
+
+                    if !labels.isEmpty {
+                        Text("Used by \(labels.joined(separator: ", "))")
+                            .font(.caption)
+                            .foregroundStyle(TaskifyTheme.secondaryText)
+                            .lineLimit(2)
+                    } else {
+                        Text("No local attachment reference. Another device or app may still use this file.")
+                            .font(.caption)
+                            .foregroundStyle(Color.orange)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text(blob.tier == .protected ? "Protected" : "Standard")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(blob.tier == .protected ? Color.green : Color.orange)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        (blob.tier == .protected ? Color.green : Color.orange).opacity(0.12),
+                        in: Capsule()
+                    )
+
+                if let until = blob.protectedUntil, blob.tier == .protected {
+                    Text("until \(Date(timeIntervalSince1970: TimeInterval(until)), format: .dateTime.year().month().day())")
+                        .font(.caption2)
+                        .foregroundStyle(TaskifyTheme.secondaryText)
+                }
+
+                Spacer(minLength: 4)
+
+                if !references.isEmpty {
+                    Button("Open") { open(blob, references: references) }
+                        .disabled(blobActionSHA != nil)
+                }
+                if blob.tier == .standard {
+                    Button("Protect") { protect(blob) }
+                        .disabled(blobActionSHA != nil)
+                }
+                Button("Delete", role: .destructive) {
+                    pendingDeletion = blob
+                }
+                .disabled(blobActionSHA != nil)
+            }
+            .font(.caption.weight(.semibold))
+
+            if isWorking {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var localReferences: [BlossomStorageLocalReference] {
+        BlossomStorageInventoryMatcher.references(in: model.snapshot)
+    }
+
+    private func matchedReferences(for blob: BlossomStorageBlob) -> [BlossomStorageLocalReference] {
+        guard let serverURL = purchases.serverURL else { return [] }
+        return BlossomStorageInventoryMatcher.matches(
+            blob: blob,
+            serverURL: serverURL,
+            references: localReferences
+        )
+    }
+
+    private var deletionWarning: String {
+        guard let blob = pendingDeletion else { return "" }
+        let labels = Array(Set(matchedReferences(for: blob).map(\.referenceLabel))).sorted()
+        if labels.isEmpty {
+            return "Blossom will remove your ownership of this file. It may still be used on another device or by another app."
+        }
+        return "This file is referenced by \(labels.joined(separator: ", ")). Deleting your Blossom copy may break those attachments."
+    }
+
+    private func fileIcon(
+        for blob: BlossomStorageBlob,
+        references: [BlossomStorageLocalReference]
+    ) -> String {
+        let mimeType = references.first?.mimeType.lowercased() ?? blob.type?.lowercased() ?? ""
+        if mimeType.hasPrefix("image/") { return "photo" }
+        if mimeType.hasPrefix("video/") { return "video" }
+        if mimeType.hasPrefix("audio/") { return "waveform" }
+        if mimeType.contains("pdf") { return "doc.richtext" }
+        if references.first?.source == .chat { return "bubble.left.and.attachment" }
+        return "doc"
     }
 
     @ViewBuilder
@@ -311,6 +504,125 @@ struct BlossomStoragePurchaseView: View {
             guard !Task.isCancelled else { return }
             products = [:]
             loadError = error.localizedDescription
+        }
+        await loadInventory(reset: true)
+    }
+
+    private func loadInventory(reset: Bool = false, cursor: String? = nil) async {
+        guard !inventoryLoading else { return }
+        inventoryLoading = true
+        inventoryError = nil
+        if reset {
+            inventory = []
+            nextInventoryCursor = nil
+        }
+        defer { inventoryLoading = false }
+        do {
+            let page = try await purchases.inventory(for: account, model: model, cursor: cursor)
+            try Task.checkCancellation()
+            if reset {
+                inventory = page.blobs
+            } else {
+                var seen = Set(inventory.map(\.sha256))
+                inventory.append(contentsOf: page.blobs.filter { seen.insert($0.sha256).inserted })
+            }
+            nextInventoryCursor = page.nextCursor
+        } catch {
+            guard !Task.isCancelled else { return }
+            inventoryError = error.localizedDescription
+        }
+    }
+
+    private func open(_ blob: BlossomStorageBlob, references: [BlossomStorageLocalReference]) {
+        guard let reference = references.first else { return }
+        blobActionSHA = blob.sha256
+        Task { @MainActor in
+            defer { blobActionSHA = nil }
+            do {
+                let decrypted: URL
+                if let document = reference.document {
+                    decrypted = try await TaskAttachmentDataLoader.loadFile(
+                        source: document.remoteURL ?? reference.url,
+                        encrypted: document.encrypted ?? true,
+                        boardID: reference.boardID
+                    )
+                    previewURL = try TaskAttachmentDataLoader.previewFile(
+                        file: decrypted,
+                        name: document.name
+                    )
+                } else if let attachment = reference.chatAttachment {
+                    let file = try await DirectMessageAttachmentDataLoader.shared.file(for: attachment)
+                    previewURL = try DirectMessageAttachmentDataLoader.previewFile(
+                        file: file,
+                        attachment: attachment
+                    )
+                } else {
+                    decrypted = try await TaskAttachmentDataLoader.loadFile(
+                        source: reference.url,
+                        encrypted: true,
+                        boardID: reference.boardID
+                    )
+                    previewURL = try TaskAttachmentDataLoader.previewFile(
+                        file: decrypted,
+                        name: reference.filename
+                    )
+                }
+            } catch {
+                message = "Couldn’t decrypt this file. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func protectStandardFiles(_ blobs: [BlossomStorageBlob]) {
+        guard !blobs.isEmpty, standardProtectionProgress == nil else { return }
+        blobActionSHA = "__batch_protect__"
+        standardProtectionProgress = (0, blobs.count)
+        Task {
+            defer {
+                blobActionSHA = nil
+                standardProtectionProgress = nil
+            }
+            do {
+                for (index, blob) in blobs.enumerated() {
+                    try Task.checkCancellation()
+                    _ = try await purchases.protectBlob(blob, for: account, model: model)
+                    standardProtectionProgress = (index + 1, blobs.count)
+                }
+                message = "Moved \(blobs.count) file\(blobs.count == 1 ? "" : "s") to protected storage."
+                await reload()
+            } catch {
+                message = "Some files may not have been protected. \(error.localizedDescription)"
+                await loadInventory(reset: true)
+            }
+        }
+    }
+
+    private func protect(_ blob: BlossomStorageBlob) {
+        blobActionSHA = blob.sha256
+        Task {
+            defer { blobActionSHA = nil }
+            do {
+                _ = try await purchases.protectBlob(blob, for: account, model: model)
+                message = "File moved to protected storage."
+                await reload()
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func delete(_ blob: BlossomStorageBlob) {
+        blobActionSHA = blob.sha256
+        Task {
+            defer { blobActionSHA = nil }
+            do {
+                try await purchases.deleteBlob(blob, for: account, model: model)
+                inventory.removeAll { $0.sha256 == blob.sha256 }
+                message = "File removed from Blossom."
+                await reload()
+            } catch {
+                message = error.localizedDescription
+            }
         }
     }
 

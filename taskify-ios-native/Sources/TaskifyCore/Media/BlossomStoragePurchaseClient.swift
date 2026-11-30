@@ -143,6 +143,15 @@ public struct BlossomStoragePurchaseClient: Sendable {
     private let transport: StorageTransportDelegate
 
     public var serverHost: String? { baseURL?.host }
+    public var serverURL: URL? {
+        guard var components = baseURL.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }) else {
+            return nil
+        }
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        return components.url
+    }
 
     public init(session: URLSession = .shared) {
 #if DEBUG
@@ -184,6 +193,75 @@ public struct BlossomStoragePurchaseClient: Sendable {
         try await send(request(path: nil, body: nil, privateKey: privateKey))
     }
 
+    public func inventory(
+        privateKey: Data,
+        cursor: String? = nil,
+        limit: Int = 50,
+        now: Date = Date()
+    ) async throws -> BlossomStorageInventoryPage {
+        guard let baseURL,
+              var components = URLComponents(
+                url: baseURL.appending(path: "blobs"),
+                resolvingAgainstBaseURL: false
+              ) else { throw RequestError.invalidSandboxOrigin }
+        components.queryItems = [URLQueryItem(name: "limit", value: String(min(max(1, limit), 100)))]
+        if let cursor, !cursor.isEmpty {
+            components.queryItems?.append(URLQueryItem(name: "cursor", value: cursor))
+        }
+        guard let url = components.url else { throw RequestError.invalidSandboxOrigin }
+        return try await send(request(url: url, method: "GET", body: nil, privateKey: privateKey, now: now))
+    }
+
+    public func protectBlob(
+        sha256: String,
+        privateKey: Data,
+        now: Date = Date()
+    ) async throws -> RetentionResult {
+        let hash = sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard hash.count == 64, hash.allSatisfy(\.isHexDigit) else { throw RequestError.invalidResponse }
+        return try await send(request(
+            path: "blobs/\(hash)/protection",
+            method: "PUT",
+            body: nil,
+            privateKey: privateKey,
+            now: now
+        ))
+    }
+
+    public func deleteBlob(
+        sha256: String,
+        privateKey: Data,
+        now: Date = Date()
+    ) async throws {
+        let hash = sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard hash.count == 64, hash.allSatisfy(\.isHexDigit),
+              let serverURL else { throw RequestError.invalidResponse }
+        let url = serverURL.appending(path: hash)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "DELETE"
+        request.setValue(try BlossomClient.authHeader(
+            privateKey: privateKey,
+            sha256Hex: hash,
+            action: .delete,
+            serverURL: serverURL,
+            now: now
+        ), forHTTPHeaderField: "Authorization")
+        request.setValue(hash, forHTTPHeaderField: "X-SHA-256")
+        let (data, response) = try await session.data(for: request, delegate: transport)
+        guard let http = response as? HTTPURLResponse else { throw RequestError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw RequestError.rejected(
+                status: http.statusCode,
+                code: (try? JSONDecoder().decode(ErrorResponse.self, from: data))?.code
+            )
+        }
+    }
+
+    public struct RetentionResult: Decodable, Sendable {
+        public let tier: BlossomStorageRetention
+        public let protectedUntil: Int64?
+    }
+
     public func prepareCheckout(productId: String, privateKey: Data) async throws -> UUID {
         let body = try JSONEncoder().encode(CheckoutRequest(productId: productId))
         let checkout: CheckoutResponse = try await send(request(path: "apple/checkout", body: body, privateKey: privateKey))
@@ -199,10 +277,31 @@ public struct BlossomStoragePurchaseClient: Sendable {
         return activation
     }
 
-    func request(path: String?, body: Data?, privateKey: Data, now: Date = Date()) throws -> URLRequest {
+    func request(
+        path: String?,
+        method: String? = nil,
+        body: Data?,
+        privateKey: Data,
+        now: Date = Date()
+    ) throws -> URLRequest {
         guard let baseURL else { throw RequestError.invalidSandboxOrigin }
         let url = path.map { baseURL.appending(path: $0) } ?? baseURL
-        let method = body == nil ? "GET" : "POST"
+        return try request(
+            url: url,
+            method: method ?? (body == nil ? "GET" : "POST"),
+            body: body,
+            privateKey: privateKey,
+            now: now
+        )
+    }
+
+    func request(
+        url: URL,
+        method: String,
+        body: Data?,
+        privateKey: Data,
+        now: Date = Date()
+    ) throws -> URLRequest {
         let payloadHash = body.map { Data(SHA256.hash(data: $0)).hexString }
         let auth = try Nip96Client.httpAuthHeader(
             privateKey: privateKey, url: url, method: method, sha256Hex: payloadHash, now: now

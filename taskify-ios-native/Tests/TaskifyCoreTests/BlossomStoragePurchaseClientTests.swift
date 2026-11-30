@@ -90,6 +90,79 @@ final class BlossomStoragePurchaseClientTests: XCTestCase {
         XCTAssertEqual(summary.appleSubscription?.grantsAccess, true)
     }
 
+    func testInventoryDecodesFilesAndRetention() throws {
+        let hash = String(repeating: "a", count: 64)
+        let json = """
+        {"blobs":[{"url":"https://blossom.solife.me/\(hash).bin","sha256":"\(hash)","size":321,"type":"application/octet-stream","uploaded":1700000000,"lastAccessed":1700000100,"standardInactivitySeconds":2592000,"tier":"protected","protectedUntil":1800000000}],"nextCursor":"next"}
+        """.data(using: .utf8)!
+        let page = try JSONDecoder().decode(BlossomStorageInventoryPage.self, from: json)
+
+        XCTAssertEqual(page.blobs.first?.sha256, hash)
+        XCTAssertEqual(page.blobs.first?.tier, .protected)
+        XCTAssertEqual(page.blobs.first?.size, 321)
+        XCTAssertEqual(page.nextCursor, "next")
+    }
+
+    func testLocalAttachmentInventoryJoinsTasksAndChatByCiphertextHash() throws {
+        let taskHash = String(repeating: "c", count: 64)
+        let chatHash = String(repeating: "d", count: 64)
+        var snapshot = TaskifySnapshot.empty
+        snapshot.tasks = [
+            TaskItem(
+                id: "task",
+                boardID: "board",
+                title: "Tax documents",
+                documents: [
+                    TaskDocument(
+                        name: "2025 return.pdf",
+                        mimeType: "application/pdf",
+                        kind: "pdf",
+                        size: 100,
+                        remoteURL: "https://blossom.solife.me/\(taskHash).bin",
+                        encrypted: true,
+                        encryptionBoardID: "board"
+                    ),
+                ]
+            ),
+        ]
+        let chatAttachment = try XCTUnwrap(NostrDirectMessageAttachment(
+            url: "https://blossom.solife.me/\(chatHash).bin",
+            mimeType: "image/png",
+            filename: "Receipt.png",
+            keyHex: String(repeating: "1", count: 64),
+            nonceHex: String(repeating: "2", count: 32),
+            sha256: chatHash
+        ))
+        snapshot.directMessages = [
+            NostrDirectMessage(
+                rumorEventID: String(repeating: "3", count: 64),
+                wrapEventID: String(repeating: "4", count: 64),
+                peerPublicKey: String(repeating: "5", count: 64),
+                senderPublicKey: String(repeating: "6", count: 64),
+                content: "",
+                createdAt: 1,
+                isIncoming: true,
+                attachment: chatAttachment
+            ),
+        ]
+
+        let references = BlossomStorageInventoryMatcher.references(in: snapshot)
+        let server = try XCTUnwrap(URL(string: "https://blossom.solife.me"))
+        let taskBlob = BlossomStorageBlob(
+            url: "https://blossom.solife.me/\(taskHash).bin", sha256: taskHash, size: 100,
+            type: "application/octet-stream", uploaded: 1, lastAccessed: 1,
+            standardInactivitySeconds: nil, tier: .standard, protectedUntil: nil
+        )
+        let chatBlob = BlossomStorageBlob(
+            url: "https://blossom.solife.me/\(chatHash).bin", sha256: chatHash, size: 200,
+            type: "application/octet-stream", uploaded: 1, lastAccessed: 1,
+            standardInactivitySeconds: nil, tier: .protected, protectedUntil: 2
+        )
+
+        XCTAssertEqual(BlossomStorageInventoryMatcher.matches(blob: taskBlob, serverURL: server, references: references).first?.filename, "2025 return.pdf")
+        XCTAssertEqual(BlossomStorageInventoryMatcher.matches(blob: chatBlob, serverURL: server, references: references).first?.filename, "Receipt.png")
+    }
+
     private func decodeOffer(
         productId: String, bytes: Int64, billingPeriod: String
     ) throws -> BlossomStoragePurchaseClient.Offer {
