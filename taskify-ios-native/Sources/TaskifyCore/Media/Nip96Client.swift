@@ -59,15 +59,21 @@ public enum Nip96Client {
         sha256Hex: String,
         now: Date = Date()
     ) throws -> String {
+        try httpAuthHeader(privateKey: privateKey, url: url, method: method, sha256Hex: sha256Hex, now: now)
+    }
+
+    static func httpAuthHeader(
+        privateKey: Data, url: URL, method: String, sha256Hex: String?, now: Date
+    ) throws -> String {
+        var tags = [["u", url.absoluteString], ["method", method.uppercased()]]
+        if let sha256Hex {
+            tags.append(["payload", sha256Hex])
+        }
         let event = try NostrEvent.signed(
             privateKey: privateKey,
             createdAt: Int(now.timeIntervalSince1970),
             kind: authEventKind,
-            tags: [
-                ["u", url.absoluteString],
-                ["method", method.uppercased()],
-                ["payload", sha256Hex],
-            ],
+            tags: tags,
             content: ""
         )
         return "Nostr \(try JSONEncoder().encode(event).base64EncodedString())"

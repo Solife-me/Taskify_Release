@@ -30,6 +30,7 @@ struct TaskifyNativeApp: App {
     private struct Workspace {
         let model: AppModel
         let wallet: WalletViewModel
+        let blossomPurchases: BlossomStoragePurchases
 
         @MainActor
         init() {
@@ -37,6 +38,7 @@ struct TaskifyNativeApp: App {
             ShareTransferStore.purgeOrphanedFiles()
             model = AppModel(syncEngine: Self.makeSyncEngine())
             wallet = WalletViewModel()
+            blossomPurchases = BlossomStoragePurchases()
             model.registerWalletPaymentReceiver(wallet)
             TaskNotificationActionRouter.shared.register(model: model)
             TaskifyDMPushCoordinator.shared.register(model: model)
@@ -102,10 +104,18 @@ struct TaskifyNativeApp: App {
         let wallet = workspace.wallet
         return RootTabView(requestLocalReset: { try requestLocalReset(in: workspace) })
             .environment(model)
+            .environment(workspace.blossomPurchases)
             .environmentObject(wallet)
             .tint(appAccent)
             .preferredColorScheme(.dark)
             .taskifyInterfaceScale(TaskifyInterfaceScale(rawValue: interfaceScaleRaw) ?? .system)
+            .task {
+                await workspace.blossomPurchases.observeTransactions(model: model)
+            }
+            .task(id: !model.isLoading && scenePhase == .active ? model.identityPublicKey : "") {
+                guard !model.isLoading, scenePhase == .active, !model.identityPublicKey.isEmpty else { return }
+                _ = try? await workspace.blossomPurchases.recover(for: model.identityPublicKey, model: model)
+            }
             .task(id: model.isLoading || model.showsFirstRunOnboarding) {
                 guard !model.isLoading, !model.showsFirstRunOnboarding else { return }
                 await model.refreshShareState(retry: true)

@@ -9,10 +9,13 @@ import PhotosUI
 
 struct SettingsView: View {
     private static let watchCardID = "taskify-settings-watch-authorization"
+    private static let nostrGroupTitle = "Nostr & Sync"
+    private static let developerGroupTitle = "Developer settings"
 
     @Environment(AppModel.self) private var model
     @EnvironmentObject private var wallet: WalletViewModel
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var watchBridge = TaskifyWatchBridge.shared
     @Binding private var watchSetupRequestID: UUID?
     private let requestLocalReset: () throws -> Void
@@ -29,15 +32,20 @@ struct SettingsView: View {
     @State private var showingBoardScanner = false
     @State private var identityInput = ""
     @State private var revealedNsec: String?
-    @State private var nsecCopied = false
+    @State private var npubCopied = false
+    @State private var nsecCopyChangeCount: Int?
     @State private var isAuthenticatingNsec = false
     @State private var nsecAuthError: String?
-    @State private var iCloudRecoveryMode: ICloudKeyRecoveryView.Mode?
+    @State private var showingICloudBackup = false
+    @State private var showingBlossomStorage = false
+    @State private var showingMediaServers = false
     @State private var showingAddFileServer = false
     @State private var newFileServerType: TaskifyFileServerType = .originless
     @State private var newFileServerURL = ""
     @State private var fileServerMessage: String?
     @State private var newAppRelayURL = ""
+    @State private var showingAppRelays = false
+    @FocusState private var editingAppRelay: Bool
     @State private var appRelayMessage: String?
     @State private var newInboxRelayURL = ""
     @State private var inboxRelayMessage: String?
@@ -128,13 +136,17 @@ struct SettingsView: View {
                             notificationsCard
                         }
 
-                        settingsGroup("Nostr & Sync", systemImage: "network") {
+                        settingsGroup(Self.nostrGroupTitle, systemImage: "network") {
                             identityCard
-                            accountSyncCard
-                            syncCard
+                            appRelaysCard
+                            storageCard
                             watchCard
                                 .id(Self.watchCardID)
-                            storageCard
+                            settingsGroup(Self.developerGroupTitle, systemImage: "wrench.and.screwdriver") {
+                                accountSyncCard
+                                syncCard
+                                advancedIdentityCard
+                            }
                         }
 
                         settingsGroup("Backup", systemImage: "arrow.down.doc.fill") {
@@ -159,7 +171,7 @@ struct SettingsView: View {
                 .scrollIndicators(.hidden)
                 .task(id: watchSetupRequestID) {
                     guard let requestID = watchSetupRequestID else { return }
-                    expandedSettingsGroups.insert("Nostr & Sync")
+                    expandedSettingsGroups.insert(Self.nostrGroupTitle)
                     await Task.yield()
                     try? await Task.sleep(for: .milliseconds(80))
                     guard !Task.isCancelled else { return }
@@ -178,10 +190,23 @@ struct SettingsView: View {
         .sheet(isPresented: $showingSyncQueue) {
             SyncQueueInspector().environment(model)
         }
-        .sheet(item: $iCloudRecoveryMode) { mode in
-            ICloudKeyRecoveryView(mode: mode)
+        .sheet(isPresented: $showingICloudBackup) {
+            ICloudKeyRecoveryView(mode: .backup, offersRestore: true)
         }
-        .onChange(of: model.identityNpub) { _, _ in hideNsec() }
+        .onChange(of: model.identityNpub) { _, _ in
+            revealedNsec = nil
+            npubCopied = false
+            if let nsecCopyChangeCount, nsecCopyChangeCount == UIPasteboard.general.changeCount {
+                UIPasteboard.general.items = []
+            }
+            nsecCopyChangeCount = nil
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { revealedNsec = nil }
+        }
+        .onChange(of: expandedSettingsGroups.contains(Self.nostrGroupTitle)) { _, expanded in
+            if !expanded { expandedSettingsGroups.remove(Self.developerGroupTitle) }
+        }
         .sheet(isPresented: $showingBoardScanner) {
             BoardQRJoinFlow()
                 .environment(model)
@@ -374,40 +399,96 @@ struct SettingsView: View {
     }
 
     private var identityCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: "person.badge.key.fill")
-                    .font(.title2)
-                    .foregroundStyle(TaskifyTheme.accent)
-                Text("Nostr identity")
-                    .font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            settingsCardHeading("Account & backup", systemImage: "person.badge.key")
+            Text("Your private key lets you recover your Taskify account. Keep it private.")
+                .font(.subheadline)
+                .foregroundStyle(TaskifyTheme.secondaryText)
+
+            if KeyBackupSettings.decode(keyBackupRaw).isUnsaved && !model.hasICloudKeyRecoveryCopy {
+                Label("Private key backup needed", systemImage: "exclamationmark.triangle")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
             }
 
-            Text(model.identityNpub.isEmpty ? "Creating secure identity…" : model.identityNpub)
+            Button {
+                showingICloudBackup = true
+            } label: {
+                Label(
+                    model.hasICloudKeyRecoveryCopy ? "Manage iCloud backup" : "Back up to iCloud",
+                    systemImage: "icloud.and.arrow.up"
+                )
+            }
+            .buttonStyle(.bordered)
+            .disabled(model.identityNpub.isEmpty)
+            .accessibilityIdentifier("taskify-icloud-key-backup")
+
+            Button {
+                authenticatePrivateKey(reveal: false)
+            } label: {
+                Label(
+                    nsecCopyChangeCount == nil ? "Copy private key (nsec)" : "Copy private key again",
+                    systemImage: nsecCopyChangeCount == nil ? "doc.on.doc" : "checkmark"
+                )
+            }
+            .buttonStyle(.bordered)
+            .disabled(isAuthenticatingNsec || model.identityNpub.isEmpty)
+            .accessibilityHint("Requires device authentication. Paste into a secure place within one minute.")
+
+            if nsecCopyChangeCount != nil {
+                Text("Private key copied to this device for one minute.")
+                    .font(.caption)
+                    .foregroundStyle(TaskifyTheme.secondaryText)
+            }
+
+            Divider()
+
+            Text(model.identityNpub.isEmpty ? "Creating your account…" : model.identityNpub)
                 .font(.caption.monospaced())
                 .foregroundStyle(TaskifyTheme.secondaryText)
-                .lineLimit(2)
-                .textSelection(.enabled)
+                .lineLimit(1)
+                .truncationMode(.middle)
                 .accessibilityIdentifier("taskify-current-npub")
 
             Button {
                 UIPasteboard.general.string = model.identityNpub
+                npubCopied = true
+                nsecCopyChangeCount = nil
             } label: {
-                Label("Copy npub", systemImage: "doc.on.doc")
+                Label("Copy public key (npub)", systemImage: npubCopied ? "checkmark" : "doc.on.doc")
             }
             .buttonStyle(.bordered)
             .disabled(model.identityNpub.isEmpty)
+            .accessibilityValue(npubCopied ? "Copied" : "")
+            .accessibilityHint("Share this key so others can find your Nostr profile.")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .taskifyGlass(cornerRadius: 24)
+    }
+
+    private func settingsCardHeading(_ title: String, systemImage: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .foregroundStyle(TaskifyTheme.accent)
+                .accessibilityHidden(true)
+            Text(title)
+                .foregroundStyle(TaskifyTheme.primaryText)
+        }
+        .font(.headline)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var advancedIdentityCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            settingsCardHeading("Account recovery tools", systemImage: "key")
 
             SecureField("Import nsec or 64-character secret", text: $identityInput)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .padding(.horizontal, 16)
                 .frame(height: 50)
-                .background(TaskifyTheme.raisedFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(TaskifyTheme.border, lineWidth: 1)
-                )
+                .background(TaskifyTheme.raisedFill, in: RoundedRectangle(cornerRadius: 18))
 
             Button("Import identity") {
                 guard model.importIdentity(identityInput) else { return }
@@ -416,71 +497,31 @@ struct SettingsView: View {
             .buttonStyle(.bordered)
             .disabled(identityInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-            Divider()
-
-            Button {
-                iCloudRecoveryMode = .backup
-            } label: {
-                Label("iCloud key recovery", systemImage: "icloud.and.arrow.up")
-            }
-            .buttonStyle(.bordered)
-            .disabled(model.identityNpub.isEmpty)
-
-            Button {
-                iCloudRecoveryMode = .restore
-            } label: {
-                Label("Restore from iCloud", systemImage: "icloud.and.arrow.down")
-            }
-            .buttonStyle(.bordered)
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 10) {
-                if KeyBackupSettings.decode(keyBackupRaw).isUnsaved && !model.hasICloudKeyRecoveryCopy {
-                    Label("Unsaved key", systemImage: "exclamationmark.triangle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.orange)
-                    Text("Set up iCloud key recovery or save your nsec in a password manager so you can recover your account if this device is lost.")
-                        .font(.caption)
-                        .foregroundStyle(TaskifyTheme.secondaryText)
-                }
-                Text("Private key (nsec)")
-                    .font(.subheadline.weight(.semibold))
-                Text("Anyone with this key can act as you on Nostr and control this account's boards, chat, and sync. Keep it private.")
-                    .font(.caption)
+            if let revealedNsec {
+                Text(revealedNsec)
+                    .font(.caption.monospaced())
                     .foregroundStyle(TaskifyTheme.secondaryText)
+                    .textSelection(.enabled)
+                    .privacySensitive()
+            }
 
-                if let revealedNsec {
-                    Text(revealedNsec)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(TaskifyTheme.secondaryText)
-                        .lineLimit(3)
-                        .textSelection(.enabled)
-                        .privacySensitive()
-                }
-
-                HStack(spacing: 12) {
-                    Button {
-                        revealedNsec == nil ? revealNsec() : hideNsec()
-                    } label: {
-                        Label(
-                            isAuthenticatingNsec ? "Authenticating…" : (revealedNsec == nil ? "Show nsec" : "Hide nsec"),
-                            systemImage: revealedNsec == nil ? "eye" : "eye.slash"
-                        )
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(isAuthenticatingNsec || model.identityNpub.isEmpty)
-
-                    Button { copyNsec() } label: {
-                        Label(nsecCopied ? "Copied" : "Copy nsec", systemImage: nsecCopied ? "checkmark" : "doc.on.doc")
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(revealedNsec == nil)
+            Button(revealedNsec == nil ? "Show private key (nsec)" : "Hide private key") {
+                if revealedNsec == nil {
+                    authenticatePrivateKey(reveal: true)
+                } else {
+                    revealedNsec = nil
                 }
             }
+            .buttonStyle(.bordered)
+            .disabled(isAuthenticatingNsec || model.identityNpub.isEmpty)
         }
-        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
         .taskifyGlass(cornerRadius: 24)
+        .onDisappear {
+            revealedNsec = nil
+            identityInput = ""
+        }
     }
 
     private var accountSyncCard: some View {
@@ -600,10 +641,6 @@ struct SettingsView: View {
             Text("Taskify stays synced when at least one relay is available. Individual relay issues are shown above without incorrectly marking the whole app offline.")
                 .font(.caption2)
                 .foregroundStyle(TaskifyTheme.tertiaryText)
-
-            Divider()
-
-            appRelaysSection
 
             Divider()
 
@@ -770,13 +807,8 @@ struct SettingsView: View {
                 Image(systemName: "applewatch")
                     .font(.title2)
                     .foregroundStyle(TaskifyTheme.accent)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Apple Watch")
-                        .font(.headline)
-                    Text("Secure Nostr companion")
-                        .font(.caption)
-                        .foregroundStyle(TaskifyTheme.secondaryText)
-                }
+                Text("Apple Watch")
+                    .font(.headline)
             }
 
             Text(watchBridge.state.message)
@@ -787,30 +819,85 @@ struct SettingsView: View {
                 confirmingWatchProvisioning = true
             } label: {
                 Label(
-                    watchBridge.state == .provisioned ? "Send account again" : "Enable Watch sync",
+                    watchBridge.state == .provisioned ? "Sync Watch now" : "Enable Watch sync",
                     systemImage: "lock.shield.fill"
                 )
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
             .disabled(watchBridge.state == .activating || watchBridge.state == .provisioning)
-
-            Text("Open Taskify on an unlocked, passcode-protected Watch, then enable sync here. Tasks and the current chat-thread index sync locally from iPhone, while the Watch can independently send and receive encrypted direct and group messages over Wi-Fi or cellular. Removing the Watch passcode deletes its stored identity.")
-                .font(.caption2)
-                .foregroundStyle(TaskifyTheme.tertiaryText)
+            .accessibilityHint("Open Taskify on your unlocked, passcode-protected Watch first.")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
         .taskifyGlass(cornerRadius: 24)
     }
 
-    /// The account-level relay set: the relays new boards are created on, and the ones that
-    /// carry direct messages, shared tasks and the encrypted account backup. Editing this list
-    /// deliberately leaves existing boards untouched — each board keeps its own relays, managed
-    /// from that board's manager sheet.
+    private var appRelaysCard: some View {
+        settingsDisclosure(
+            title: "App relays",
+            systemImage: "network",
+            detail: model.appRelaysAreDefault ? "Using Taskify’s default relays" : "\(model.appRelayURLs.count) configured",
+            isExpanded: $showingAppRelays,
+            identifier: "taskify-app-relays"
+        ) {
+            appRelaysSection
+        }
+    }
+
+    private func settingsDisclosure<Content: View>(
+        title: String,
+        systemImage: String,
+        detail: String,
+        isExpanded: Binding<Bool>,
+        identifier: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { isExpanded.wrappedValue.toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: systemImage)
+                        .foregroundStyle(TaskifyTheme.accent)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(TaskifyTheme.primaryText)
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(TaskifyTheme.secondaryText)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(TaskifyTheme.tertiaryText)
+                        .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(identifier)
+            .accessibilityLabel(title)
+            .accessibilityValue(isExpanded.wrappedValue ? "Expanded" : "Collapsed")
+
+            if isExpanded.wrappedValue {
+                content()
+                    .padding(.top, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .taskifyGlass(cornerRadius: 24)
+    }
+
     private var appRelaysSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("App relays")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(TaskifyTheme.primaryText)
+            Text("Relays carry messages, shared tasks, and encrypted backups. Existing boards keep their own relays.")
+                .font(.caption)
+                .foregroundStyle(TaskifyTheme.secondaryText)
 
             ForEach(model.appRelayURLs, id: \.self) { relayURL in
                 HStack(spacing: 10) {
@@ -829,9 +916,11 @@ struct SettingsView: View {
                     Spacer(minLength: 8)
 
                     Button {
-                        applyAppRelayChange(model.removeAppRelay(relayURL), relayURL: relayURL)
+                        applyAppRelayChange(model.removeAppRelay(relayURL))
                     } label: {
                         Image(systemName: "minus.circle")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .disabled(model.appRelayURLs.count <= 1)
@@ -851,7 +940,11 @@ struct SettingsView: View {
                         TaskifyTheme.raisedFill,
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                     )
+                    .accessibilityLabel("Relay address")
                     .accessibilityIdentifier("app-relay-input")
+                    .keyboardType(.URL)
+                    .submitLabel(.done)
+                    .focused($editingAppRelay)
                     .onSubmit { addAppRelay() }
 
                 Button("Add") { addAppRelay() }
@@ -859,39 +952,28 @@ struct SettingsView: View {
                     .disabled(newAppRelayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            Button("Restore default relays") {
-                model.restoreDefaultAppRelays()
-                appRelayMessage = "Default app relays restored."
-            }
-            .buttonStyle(.bordered)
-            .disabled(model.appRelaysAreDefault)
-
-            if let appRelayMessage {
-                Text(appRelayMessage)
-                    .font(.caption)
-                    .foregroundStyle(
-                        appRelayMessage.hasPrefix("Enter") || appRelayMessage.hasPrefix("Keep")
-                            || appRelayMessage.hasPrefix("That")
-                            ? Color.orange
-                            : TaskifyTheme.secondaryText
-                    )
+            if !model.appRelaysAreDefault {
+                Button("Restore default relays") {
+                    model.restoreDefaultAppRelays()
+                    appRelayMessage = "Default app relays restored."
+                }
+                .buttonStyle(.bordered)
             }
 
-            Text("New boards are created on these relays, and they carry direct messages, shared tasks and your encrypted account backup. Existing boards keep their own relays — change those from each board's manager.")
-                .font(.caption2)
-                .foregroundStyle(TaskifyTheme.tertiaryText)
+            settingsRelayMessage(appRelayMessage)
+
         }
     }
 
     private func addAppRelay() {
-        let entry = newAppRelayURL
-        applyAppRelayChange(model.addAppRelay(entry), relayURL: entry)
+        applyAppRelayChange(model.addAppRelay(newAppRelayURL))
     }
 
-    private func applyAppRelayChange(_ result: AppModel.AppRelayChangeResult, relayURL: String) {
+    private func applyAppRelayChange(_ result: AppModel.AppRelayChangeResult) {
         switch result {
         case .changed:
             newAppRelayURL = ""
+            editingAppRelay = false
             appRelayMessage = "App relays updated. Sync is reconnecting."
         case .invalidURL:
             appRelayMessage = "Enter a valid ws:// or wss:// relay address."
@@ -907,7 +989,7 @@ struct SettingsView: View {
     /// excluded device-locally.
     private func removeSyncRelay(_ relayURL: String) {
         if model.appRelayURLs.contains(relayURL) {
-            applyAppRelayChange(model.removeAppRelay(relayURL), relayURL: relayURL)
+            applyAppRelayChange(model.removeAppRelay(relayURL))
             return
         }
         switch model.excludeSyncRelay(relayURL) {
@@ -967,29 +1049,86 @@ struct SettingsView: View {
     }
 
     private var storageCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: "externaldrive.fill.badge.icloud")
-                    .font(.title2)
-                    .foregroundStyle(TaskifyTheme.accent)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Encrypted media storage")
-                        .font(.headline)
-                    Text("\(model.encryptedFileServers.count) server\(model.encryptedFileServers.count == 1 ? "" : "s") configured")
-                        .font(.subheadline)
-                        .foregroundStyle(TaskifyTheme.secondaryText)
-                }
-            }
-
-            Text("Task photos, documents, and chat attachments are encrypted on this device before they are uploaded. The server only receives opaque encrypted bytes. Blossom servers additionally require sign-in, authorized with your Taskify identity — not the board's key — each time you upload.")
+        VStack(alignment: .leading, spacing: 12) {
+            settingsCardHeading("Media storage", systemImage: "externaldrive.badge.icloud")
+            Text("Photos, files, and chat attachments are encrypted before upload.")
                 .font(.caption)
                 .foregroundStyle(TaskifyTheme.secondaryText)
 
-            VStack(spacing: 6) {
-                ForEach(model.encryptedFileServers) { entry in
-                    fileServerRow(entry)
+            Button {
+                showingBlossomStorage = true
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Manage Blossom storage")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(TaskifyTheme.primaryText)
+                        Text("View Solife storage usage and plans")
+                            .font(.caption)
+                            .foregroundStyle(TaskifyTheme.secondaryText)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(TaskifyTheme.tertiaryText)
+                        .accessibilityHidden(true)
                 }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.identityPublicKey.isEmpty)
+            .accessibilityLabel("Manage Blossom storage")
+            .accessibilityHint("View Solife storage usage and plans.")
+            .sheet(isPresented: $showingBlossomStorage) {
+                BlossomStoragePurchaseView(account: model.identityPublicKey)
+                    .id(model.identityPublicKey)
+            }
+
+            Button {
+                showingMediaServers.toggle()
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Change media server")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(TaskifyTheme.primaryText)
+                        Text(model.encryptedFileServers.first { $0.url == model.encryptedMediaServerURL }?.displayLabel
+                             ?? model.encryptedMediaServerURL)
+                            .font(.caption)
+                            .foregroundStyle(TaskifyTheme.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: showingMediaServers ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(TaskifyTheme.tertiaryText)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("taskify-media-servers")
+
+            if showingMediaServers {
+                mediaServerControls
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .taskifyGlass(cornerRadius: 24)
+    }
+
+    private var mediaServerControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Choose where Taskify uploads new attachments.")
+                .font(.caption)
+                .foregroundStyle(TaskifyTheme.secondaryText)
+
+            ForEach(model.encryptedFileServers) { entry in
+                fileServerRow(entry)
             }
 
             if showingAddFileServer {
@@ -1012,23 +1151,8 @@ struct SettingsView: View {
             }
             .buttonStyle(.bordered)
 
-            if let fileServerMessage {
-                Text(fileServerMessage)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(
-                        fileServerMessage.hasPrefix("Enter") || fileServerMessage.hasPrefix("That")
-                            ? Color.red
-                            : TaskifyTheme.secondaryText
-                    )
-            }
-
-            Text("Taskify defaults to blossom.solife.me. Choose a server that accepts encrypted files. Taskify encrypts attachments before upload and verifies them before opening. Attachments can be up to 500 MB, subject to your server’s upload limit.")
-                .font(.caption2)
-                .foregroundStyle(TaskifyTheme.tertiaryText)
+            settingsRelayMessage(fileServerMessage)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .taskifyGlass(cornerRadius: 24)
     }
 
     private func fileServerRow(_ entry: TaskifyFileServerEntry) -> some View {
@@ -1061,15 +1185,18 @@ struct SettingsView: View {
                             .truncationMode(.middle)
                     }
                 }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            Spacer(minLength: 8)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             Button {
                 model.removeEncryptedFileServer(entry.url)
             } label: {
                 Image(systemName: "minus.circle")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .disabled(model.encryptedFileServers.count <= 1)
@@ -2263,36 +2390,36 @@ struct SettingsView: View {
         TaskifyTheme.color(for: choice)
     }
 
-    private func revealNsec() {
+    private func authenticatePrivateKey(reveal: Bool) {
+        let account = model.identityNpub
         isAuthenticatingNsec = true
         Task {
             defer { isAuthenticatingNsec = false }
             do {
-                try await authenticateForIdentity(reason: "Show your Taskify private key")
-                revealedNsec = try model.exportIdentityNsec()
+                try await authenticateForIdentity(
+                    reason: reveal ? "Show your Taskify private key" : "Copy your Taskify private key"
+                )
+                guard account == model.identityNpub else { return }
+                if reveal {
+                    guard scenePhase != .background, expandedSettingsGroups.contains(Self.developerGroupTitle) else { return }
+                    revealedNsec = try model.exportIdentityNsec()
+                } else {
+                    let key = try model.exportIdentityNsec()
+                    let pasteboard = UIPasteboard.general
+                    pasteboard.setItems(
+                        [[UTType.plainText.identifier: key]],
+                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)]
+                    )
+                    nsecCopyChangeCount = pasteboard.changeCount
+                    npubCopied = false
+                    KeyBackupSettings.markSaved()
+                }
+            } catch let error as LAError where error.code == .userCancel || error.code == .systemCancel {
+                return
             } catch {
                 nsecAuthError = error.localizedDescription
             }
         }
-    }
-
-    private func hideNsec() {
-        if nsecCopied { UIPasteboard.general.items = [] }
-        revealedNsec = nil
-        nsecCopied = false
-    }
-
-    private func copyNsec() {
-        guard let revealedNsec else { return }
-        KeyBackupSettings.markSaved()
-        UIPasteboard.general.setItems(
-            [[UTType.plainText.identifier: revealedNsec]],
-            options: [
-                .localOnly: true,
-                .expirationDate: Date().addingTimeInterval(60),
-            ]
-        )
-        nsecCopied = true
     }
 
     private func authenticateForIdentity(reason: String) async throws {

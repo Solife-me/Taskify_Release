@@ -1,0 +1,202 @@
+import Foundation
+import Observation
+import StoreKit
+import TaskifyCore
+
+@MainActor
+@Observable
+final class BlossomStoragePurchases {
+    typealias CatalogProduct = BlossomStoragePurchaseClient.CatalogProduct
+
+    enum PurchaseOutcome {
+        case activated
+        case pendingApproval
+        case cancelled
+    }
+
+    enum PurchaseError: LocalizedError {
+        case identityChanged
+        case verificationFailed
+        case unexpectedResult
+
+        var errorDescription: String? {
+            switch self {
+            case .identityChanged:
+                "Switch back to the Taskify identity that started this purchase."
+            case .verificationFailed:
+                "Apple couldn’t verify this purchase. Try restoring it from Blossom Storage."
+            case .unexpectedResult:
+                "The App Store returned an unexpected purchase result. Please try again."
+            }
+        }
+    }
+
+    private struct DeliveryKey: Hashable {
+        let account: String
+        let transactionID: UInt64
+    }
+
+    private let client = BlossomStoragePurchaseClient()
+    @ObservationIgnored private var deliveries: [DeliveryKey: Task<Void, Error>] = [:]
+    var serverHost: String? { client.serverHost }
+    private(set) var revision = 0
+    private var pendingActivations: Set<DeliveryKey> = []
+    private var pendingApprovals: [String: String] = [:]
+
+    func isWaitingForActivation(_ account: String) -> Bool {
+        pendingActivations.contains { $0.account == account }
+    }
+
+    func isWaitingForApproval(_ account: String) -> Bool {
+        pendingApprovals[account] != nil
+    }
+
+    static func matchesStoreKit(_ product: Product, catalog: CatalogProduct) -> Bool {
+        guard product.id == catalog.productId else { return false }
+        guard let billingPeriod = catalog.billingPeriod else { return product.type == .nonRenewable }
+        guard product.type == .autoRenewable, let period = product.subscription?.subscriptionPeriod,
+              period.value == 1 else { return false }
+        return period.unit == (billingPeriod == .month ? .month : .year)
+    }
+
+    func summary(for account: String, model: AppModel) async throws -> BlossomStoragePurchaseClient.Summary {
+        try await client.summary(privateKey: signingKey(for: account, model: model))
+    }
+
+    func buy(_ product: Product, for account: String, model: AppModel) async throws -> PurchaseOutcome {
+        guard let catalog = CatalogProduct(productId: product.id), Self.matchesStoreKit(product, catalog: catalog) else {
+            throw PurchaseError.unexpectedResult
+        }
+        let token = try await client.prepareCheckout(
+            productId: product.id, privateKey: signingKey(for: account, model: model)
+        )
+        guard model.isAccountActive, model.identityPublicKey == account else { throw PurchaseError.identityChanged }
+        try Task.checkCancellation()
+
+        switch try await product.purchase(options: [.appAccountToken(token)]) {
+        case .success(let result):
+            guard case .verified(let transaction) = result,
+                  transaction.productID == product.id, transaction.appAccountToken == token,
+                  transaction.revocationDate == nil, !transaction.isUpgraded else {
+                throw PurchaseError.verificationFailed
+            }
+            do {
+                try await deliver(result, transaction: transaction, for: account, model: model)
+            } catch {
+                pendingActivations.insert(DeliveryKey(account: account, transactionID: transaction.id))
+                throw error
+            }
+            return .activated
+        case .pending:
+            pendingApprovals[account] = product.id
+            return .pendingApproval
+        case .userCancelled:
+            return .cancelled
+        @unknown default:
+            throw PurchaseError.unexpectedResult
+        }
+    }
+
+    func observeTransactions(model: AppModel) async {
+        for await result in StoreKit.Transaction.updates {
+            guard case .verified(let transaction) = result,
+                  let catalog = CatalogProduct(productId: transaction.productID),
+                  catalog != .pilot || transaction.appAccountToken != nil else { continue }
+            let account = model.identityPublicKey
+            guard !account.isEmpty, model.isAccountActive, !model.isLoading else { continue }
+            if transaction.revocationDate != nil || transaction.isUpgraded {
+                pendingActivations.remove(DeliveryKey(account: account, transactionID: transaction.id))
+                revision += 1
+                continue
+            }
+            try? await deliver(result, transaction: transaction, for: account, model: model)
+        }
+    }
+
+    /// Restores eligible finished purchases as well as unfinished ones when explicitly requested.
+    @discardableResult
+    func recover(for account: String, model: AppModel, restoreHistory: Bool = false) async throws -> Int {
+        guard !account.isEmpty, !model.isLoading, model.isAccountActive,
+              model.identityPublicKey == account else { return 0 }
+        if restoreHistory {
+            try await AppStore.sync()
+        }
+        let pilot = CatalogProduct.pilot
+        let subscriptions = Set(CatalogProduct.allCases.filter { $0 != pilot })
+        var sources: [(StoreKit.Transaction.Transactions, Set<CatalogProduct>)] = [
+            (StoreKit.Transaction.unfinished, Set(CatalogProduct.allCases)),
+        ]
+        if restoreHistory {
+            // Renewables use current entitlements so restores won't replay past tiers or billing cycles.
+            sources.append((StoreKit.Transaction.currentEntitlements, subscriptions))
+            // Each fixed-term test purchase can extend the same plan.
+            sources.append((StoreKit.Transaction.all, [pilot]))
+        }
+
+        var attempted: Set<UInt64> = []
+        var delivered = 0
+        var accountMismatch: BlossomStoragePurchaseClient.RequestError?
+        for (transactions, products) in sources {
+            for await result in transactions {
+                try Task.checkCancellation()
+                guard case .verified(let transaction) = result,
+                      let catalog = CatalogProduct(productId: transaction.productID), products.contains(catalog),
+                      catalog != .pilot || transaction.appAccountToken != nil,
+                      transaction.revocationDate == nil, !transaction.isUpgraded,
+                      attempted.insert(transaction.id).inserted else { continue }
+                do {
+                    try await deliver(result, transaction: transaction, for: account, model: model)
+                    delivered += 1
+                } catch let error as BlossomStoragePurchaseClient.RequestError {
+                    guard case .rejected(_, "account_mismatch") = error else { throw error }
+                    accountMismatch = error
+                }
+            }
+        }
+        if restoreHistory, delivered == 0, let accountMismatch { throw accountMismatch }
+        return delivered
+    }
+
+    private func deliver(
+        _ result: VerificationResult<StoreKit.Transaction>, transaction: StoreKit.Transaction,
+        for account: String, model: AppModel
+    ) async throws {
+        let key = DeliveryKey(account: account, transactionID: transaction.id)
+        if let delivery = deliveries[key] {
+            return try await delivery.value
+        }
+        let privateKey = try signingKey(for: account, model: model)
+        let signedTransaction = result.jwsRepresentation
+        // Keep delivery independent of a Settings view disappearing while checkout completes.
+        let delivery = Task {
+            _ = try await client.activate(
+                signedTransaction: signedTransaction, transactionId: String(transaction.id), privateKey: privateKey
+            )
+            await transaction.finish()
+        }
+        deliveries[key] = delivery
+        defer { deliveries[key] = nil }
+        do {
+            try await delivery.value
+            pendingActivations.remove(key)
+            if pendingApprovals[account] == transaction.productID { pendingApprovals[account] = nil }
+            revision += 1
+        } catch {
+            if case .rejected(_, "account_mismatch") = error as? BlossomStoragePurchaseClient.RequestError {
+                pendingActivations.remove(key)
+                throw error
+            }
+            pendingActivations.insert(key)
+            throw error
+        }
+    }
+
+    private func signingKey(for account: String, model: AppModel) throws -> Data {
+        guard !account.isEmpty, model.isAccountActive, model.identityPublicKey == account else {
+            throw PurchaseError.identityChanged
+        }
+        let identity = try model.outboundIdentity()
+        guard identity.publicKeyHex == account else { throw PurchaseError.identityChanged }
+        return identity.privateKey
+    }
+}
