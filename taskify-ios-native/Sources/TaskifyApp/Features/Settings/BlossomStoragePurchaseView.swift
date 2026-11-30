@@ -205,35 +205,59 @@ struct BlossomStoragePurchaseView: View {
         let references = matchedReferences(for: blob)
         let labels = Array(Set(references.map(\.referenceLabel))).sorted()
         let isWorking = blobActionSHA == blob.sha256
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: fileIcon(for: blob, references: references))
-                    .font(.title2)
-                    .foregroundStyle(TaskifyTheme.accent)
-                    .frame(width: 28)
-                    .accessibilityHidden(true)
+        let fileSummary = HStack(alignment: .top, spacing: 12) {
+            Image(systemName: fileIcon(for: blob, references: references))
+                .font(.title2)
+                .foregroundStyle(TaskifyTheme.accent)
+                .frame(width: 28)
+                .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(references.first?.filename ?? "Unmatched file")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(TaskifyTheme.primaryText)
-                        .lineLimit(2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(references.first?.filename ?? "Unmatched file")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(TaskifyTheme.primaryText)
+                    .lineLimit(2)
 
-                    Text("\(sizeLabel(blob.size)) · \(blob.type ?? "Unknown type")")
+                Text("\(sizeLabel(blob.size)) · \(blob.type ?? "Unknown type")")
+                    .font(.caption)
+                    .foregroundStyle(TaskifyTheme.secondaryText)
+
+                if !labels.isEmpty {
+                    Text("Used by \(labels.joined(separator: ", "))")
                         .font(.caption)
                         .foregroundStyle(TaskifyTheme.secondaryText)
-
-                    if !labels.isEmpty {
-                        Text("Used by \(labels.joined(separator: ", "))")
-                            .font(.caption)
-                            .foregroundStyle(TaskifyTheme.secondaryText)
-                            .lineLimit(2)
-                    } else {
-                        Text("No local attachment reference. Another device or app may still use this file.")
-                            .font(.caption)
-                            .foregroundStyle(Color.orange)
-                    }
+                        .lineLimit(2)
+                } else {
+                    Text("No local attachment reference. Another device or app may still use this file.")
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
                 }
+            }
+
+            Spacer(minLength: 4)
+            if !references.isEmpty {
+                Image(systemName: "eye")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(TaskifyTheme.tertiaryText)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+
+        return VStack(alignment: .leading, spacing: 8) {
+            if references.isEmpty {
+                fileSummary
+            } else {
+                Button {
+                    open(blob, references: references)
+                } label: {
+                    fileSummary
+                }
+                .buttonStyle(.plain)
+                .disabled(blobActionSHA != nil)
+                .accessibilityLabel("Preview \(references.first?.filename ?? "file")")
+                .accessibilityHint("Opens the decrypted file preview.")
             }
 
             HStack(spacing: 8) {
@@ -255,18 +279,17 @@ struct BlossomStoragePurchaseView: View {
 
                 Spacer(minLength: 4)
 
-                if !references.isEmpty {
-                    Button("Open") { open(blob, references: references) }
-                        .disabled(blobActionSHA != nil)
-                }
                 if blob.tier == .standard {
                     Button("Protect") { protect(blob) }
+                        .buttonStyle(.borderless)
                         .disabled(blobActionSHA != nil)
                 }
                 Button("Delete", role: .destructive) {
                     pendingDeletion = blob
                 }
+                .buttonStyle(.borderless)
                 .disabled(blobActionSHA != nil)
+                .accessibilityHint("Asks for confirmation before deleting this Blossom file.")
             }
             .font(.caption.weight(.semibold))
 
