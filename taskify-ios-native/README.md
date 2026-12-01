@@ -576,3 +576,18 @@ reported iPhone SE/iOS beta crash still requires the device's crash or jetsam lo
 Watch authenticated preference/task reads additionally require the corresponding
 `taskify-push-relay` update: query responses carry challenges for local signing;
 the gateway repeats the original read only after authentication succeeds.
+
+
+## Blossom storage on iOS
+
+Tap Total or Protected in Blossom storage to open Stored files. The file manager shows
+thumbnails for images with a local attachment reference and opens matched files in Quick Look.
+Choose Select to delete several files at once. Files that fail to delete remain selected for retry.
+
+TestFlight purchases use Apple's sandbox. To test checkout and activation, archive with the
+`TASKIFY_BLOSSOM_TESTFLIGHT_ORIGIN` Xcode build setting set to the HTTPS origin of a Blossom
+instance configured for Apple Sandbox with a separate database and blob volume. Enable Apple
+sales and configure the subscription mappings on that instance. The test device must trust the
+host's TLS certificate. The regular Blossom usage and file manager continue to use the
+production Blossom host in distribution builds. Test subscription access applies to the
+sandbox instance. Production StoreKit transactions use the production Blossom host.

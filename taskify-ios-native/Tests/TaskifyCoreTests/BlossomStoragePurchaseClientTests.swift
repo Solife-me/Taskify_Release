@@ -26,6 +26,18 @@ final class BlossomStoragePurchaseClientTests: XCTestCase {
         XCTAssertTrue(event.verify())
     }
 
+    func testExplicitAppleSandboxUsesOnlyASeparateHTTPSOrigin() throws {
+        let sandbox = try XCTUnwrap(BlossomStoragePurchaseClient(appleSandboxOrigin: "https://blossom-test.example:443"))
+        let request = try sandbox.request(path: "apple/transactions", body: Data(), privateKey: privateKey)
+        XCTAssertEqual(request.url?.absoluteString, "https://blossom-test.example:443/api/storage/v1/apple/transactions")
+        XCTAssertTrue(sandbox.usesAppleSandbox)
+        XCTAssertFalse(BlossomStoragePurchaseClient().usesAppleSandbox)
+        for origin in ["", "http://blossom-test.example", "https://blossom-test.example/path",
+                       "https://BLOSSOM.solife.me:443", "https://blossom.solife.me."] {
+            XCTAssertNil(BlossomStoragePurchaseClient(appleSandboxOrigin: origin), origin)
+        }
+    }
+
     func testSummarySignsABodylessRequest() throws {
         let request = try BlossomStoragePurchaseClient().request(path: nil, body: nil, privateKey: privateKey)
         let event = try signedEvent(in: request)

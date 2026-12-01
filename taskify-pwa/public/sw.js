@@ -56,6 +56,7 @@ async function precacheAppShell() {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  if (/^\/privacy(?:\/(?:index\.html)?)?$/.test(new URL(event.request.url).pathname)) return;
 
   // Relay and API requests are left to the browser. Re-fetching them here added a hop and, on a
   // failure, a second uncaught error in this worker on top of the page's own.

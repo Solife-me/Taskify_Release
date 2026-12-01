@@ -173,13 +173,15 @@ calendar days, the task editor's day-or-longer repeat choices, and PWA completio
 task. Task editor merge tests verify that
 editing a title or subtask preserves a concurrent reorder unless the editor explicitly reorders
 the list. The service worker tests exercise offline deep links with aged startup files, protect
-the precache from trimming, and reject HTML from a different deployment.
+the precache from trimming, reject HTML from a different deployment, and let the standalone
+privacy policy bypass the cached app shell.
 
 Blossom storage tests cover prepaid checkout with monthly and yearly offers,
 top-ups and restarts using server time, quantity-specific retries, and recovery
 of an open invoice with its original terms. Settlement checks use the refreshed
 plan expiry, and signing tests verify the exact order body for both checkout
-versions.
+versions. Native storage tests verify that an explicit Apple Sandbox origin uses HTTPS and
+points to a separate Blossom host.
 
 ## Native Board Performance Coverage (2026-09-12)
 

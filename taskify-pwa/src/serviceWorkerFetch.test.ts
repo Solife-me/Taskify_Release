@@ -106,6 +106,14 @@ test("relay and API traffic goes straight to the network, never through the serv
   }
 });
 
+test.each(["/privacy", "/privacy/", "/privacy/index.html"])(
+  "leaves the standalone privacy policy at %s to the network",
+  async (path) => {
+    const worker = loadServiceWorker({ cachedResponse: new Response("installed shell") });
+    expect((await worker.dispatchFetch(navigation(path))).responded).toBe(false);
+  },
+);
+
 test("the app shell is still served by the service worker", async () => {
   const worker = loadServiceWorker();
   const shell = new Request("https://taskify.solife.me/assets/App-abc123.js");

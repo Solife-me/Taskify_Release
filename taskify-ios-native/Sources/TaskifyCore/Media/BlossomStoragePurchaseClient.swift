@@ -126,6 +126,8 @@ public struct BlossomStoragePurchaseClient: Sendable {
                 "Blossom is currently at capacity. Please try again later."
             case .rejected(_, "checkout_unavailable"):
                 "This storage plan is currently unavailable."
+            case .rejected(_, "invalid_transaction"):
+                "Blossom couldn’t verify this App Store transaction."
             case .rejected:
                 "Couldn’t connect to Blossom storage. Please try again."
             }
@@ -142,6 +144,7 @@ public struct BlossomStoragePurchaseClient: Sendable {
     private let session: URLSession
     private let transport: StorageTransportDelegate
 
+    public var usesAppleSandbox: Bool { baseURL != nil && baseURL != Self.productionURL }
     public var serverHost: String? { baseURL?.host }
     public var serverURL: URL? {
         guard var components = baseURL.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }) else {
@@ -176,18 +179,25 @@ public struct BlossomStoragePurchaseClient: Sendable {
         self.session = session
     }
 
-#if DEBUG
-    // A development-signed app can exercise Apple's sandbox against a separate Blossom instance.
+    /// A distribution build can direct Apple sandbox purchases to a separate, trusted HTTPS host.
+    public init?(appleSandboxOrigin: String, session: URLSession = .shared) {
+        guard let url = Self.storageURL(sandboxOrigin: appleSandboxOrigin) else { return nil }
+        baseURL = url
+        self.session = session
+        transport = StorageTransportDelegate()
+    }
+
     static func storageURL(sandboxOrigin: String?) -> URL? {
         guard let sandboxOrigin else { return productionURL }
         guard let components = URLComponents(string: sandboxOrigin),
-              components.scheme?.lowercased() == "https", let host = components.host, !host.isEmpty,
+              components.scheme?.lowercased() == "https",
+              let host = components.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+              !host.isEmpty, host != productionURL.host,
               components.user == nil, components.password == nil, components.query == nil,
               components.fragment == nil, components.path.isEmpty || components.path == "/",
               let origin = components.url else { return nil }
         return origin.appending(path: "api/storage/v1")
     }
-#endif
 
     public func summary(privateKey: Data) async throws -> Summary {
         try await send(request(path: nil, body: nil, privateKey: privateKey))

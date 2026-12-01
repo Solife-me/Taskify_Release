@@ -1,8 +1,8 @@
 import OSLog
-import QuickLook
 import StoreKit
 import SwiftUI
 import TaskifyCore
+import WebKit
 
 struct BlossomStoragePurchaseView: View {
     @Environment(AppModel.self) private var model
@@ -13,31 +13,25 @@ struct BlossomStoragePurchaseView: View {
     let account: String
 
     @State private var summary: BlossomStoragePurchaseClient.Summary?
+    @State private var purchaseSummary: BlossomStoragePurchaseClient.Summary?
+    @State private var storeEnvironment: AppStore.Environment?
+    @State private var purchaseError: String?
+    @State private var reloadID = UUID()
+    @State private var showingPrivacyPolicy = false
     @State private var products: [String: Product] = [:]
     @State private var showingSubscriptionManagement = false
     @State private var loading = true
     @State private var busy = false
     @State private var loadError: String?
     @State private var storeKitProductMissing = false
-#if DEBUG
-    @State private var storeKitDiagnostic: String?
     private static let catalogLog = Logger(subsystem: "solife.me.Taskify.Native", category: "BlossomStoreKit")
-#endif
     @State private var message: String?
-    @State private var inventory: [BlossomStorageBlob] = []
-    @State private var nextInventoryCursor: String?
-    @State private var inventoryLoading = false
-    @State private var inventoryError: String?
-    @State private var blobActionSHA: String?
-    @State private var pendingDeletion: BlossomStorageBlob?
-    @State private var previewURL: URL?
-    @State private var standardProtectionProgress: (completed: Int, total: Int)?
 
     private typealias Offer = BlossomStoragePurchaseClient.Offer
 
     private var catalogOffers: [Offer] {
         var seen: Set<String> = []
-        return (summary?.appleOffers ?? []).filter { $0.catalogProduct != nil && seen.insert($0.productId).inserted }
+        return (purchaseSummary?.appleOffers ?? []).filter { $0.catalogProduct != nil && seen.insert($0.productId).inserted }
             .sorted {
                 if $0.bytes != $1.bytes { return $0.bytes < $1.bytes }
                 return $0.billingPeriod == .month && $1.billingPeriod == .year
@@ -46,7 +40,18 @@ struct BlossomStoragePurchaseView: View {
 
     private var hasRenewableOffers: Bool { catalogOffers.contains { $0.billingPeriod != nil } }
 
-    private var subscription: BlossomStoragePurchaseClient.AppleSubscription? { summary?.appleSubscription }
+    private var subscription: BlossomStoragePurchaseClient.AppleSubscription? {
+        hasPurchaseServer ? purchaseSummary?.appleSubscription : nil
+    }
+
+    private var hasPurchaseServer: Bool {
+        storeEnvironment.flatMap { purchases.purchaseClient(for: $0) } != nil
+    }
+
+    private var checkoutDisabled: Bool {
+        busy || loading || !hasPurchaseServer || purchases.isWaitingForActivation(account)
+            || purchases.isWaitingForApproval(account)
+    }
 
     private var shouldManageSubscriptionInAppStore: Bool {
         subscription?.grantsAccess == true || subscription?.state == .billingRetry
@@ -57,11 +62,19 @@ struct BlossomStoragePurchaseView: View {
             Form {
                 if let summary {
                     Section("Usage on \(purchases.serverHost ?? "Blossom")") {
-                        LabeledContent("Total", value: usageLabel(summary.total))
-                        LabeledContent("Protected", value: usageLabel(summary.protected))
+                        NavigationLink {
+                            filesManager
+                        } label: {
+                            LabeledContent("Total", value: usageLabel(summary.total))
+                        }
+                        .accessibilityHint("Opens stored files")
+                        NavigationLink {
+                            filesManager
+                        } label: {
+                            LabeledContent("Protected", value: usageLabel(summary.protected))
+                        }
+                        .accessibilityHint("Opens stored files")
                     }
-
-                    storedFilesSection
 
                     if let plans = summary.paidPlans?.filter({ $0.paidThrough > (summary.serverTime ?? 0) }), !plans.isEmpty {
                         Section("Active storage plans") {
@@ -76,6 +89,9 @@ struct BlossomStoragePurchaseView: View {
                             }
                         }
                     }
+                }
+                if summary == nil, !loading {
+                    NavigationLink("Stored files") { filesManager }
                 }
                 if let message {
                     Section { Text(message) }
@@ -100,17 +116,13 @@ struct BlossomStoragePurchaseView: View {
                     Section {
                         Text("Your purchase is waiting for Blossom to activate it.")
                         Button("Retry activation") { recover(restoreHistory: false) }
-                            .disabled(busy)
+                            .disabled(busy || loading || !hasPurchaseServer)
                     }
                 } else if purchases.isWaitingForApproval(account) {
                     Section { Text("Your purchase is waiting for App Store approval.") }
-                } else if summary?.appleOffers != nil {
-                    planSection
                 }
-                if summary?.appleOffers != nil || subscription != nil || purchases.isWaitingForActivation(account)
-                    || purchases.isWaitingForApproval(account) {
-                    appStoreControls
-                }
+                planSection
+                appStoreControls
                 if loading || busy {
                     ProgressView(loading && summary == nil ? "Loading storage…" : "Working…")
                 }
@@ -123,224 +135,49 @@ struct BlossomStoragePurchaseView: View {
                 }
             }
             .task(id: purchases.revision) { await reload() }
-            .refreshable { await reload() }
+            .refreshable {
+                await reload()
+            }
+            .sheet(isPresented: $showingPrivacyPolicy) {
+                NavigationStack {
+                    BlossomPrivacyPolicyView()
+                        .navigationTitle("Privacy Policy")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showingPrivacyPolicy = false }
+                            }
+                        }
+                }
+            }
             .manageSubscriptionsSheet(isPresented: $showingSubscriptionManagement)
             .onChange(of: showingSubscriptionManagement) { _, isPresented in
                 if !isPresented { Task { await reload() } }
             }
-            .quickLookPreview($previewURL)
-            .alert(
-                "Delete this stored file?",
-                isPresented: Binding(
-                    get: { pendingDeletion != nil },
-                    set: { if !$0 { pendingDeletion = nil } }
-                )
-            ) {
-                Button("Delete", role: .destructive) {
-                    guard let blob = pendingDeletion else { return }
-                    pendingDeletion = nil
-                    delete(blob)
-                }
-                Button("Cancel", role: .cancel) { pendingDeletion = nil }
-            } message: {
-                Text(deletionWarning)
-            }
         }
     }
 
-    @ViewBuilder
-    private var storedFilesSection: some View {
-        Section("Stored files") {
-            Text("Names and file previews are decrypted on this iPhone. Blossom stores encrypted bytes only.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-            if inventoryLoading && inventory.isEmpty {
-                ProgressView("Loading uploaded files…")
-            } else if inventory.isEmpty {
-                Text(inventoryError ?? "No uploaded files were found for this account.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(inventory) { blob in
-                    inventoryRow(blob)
-                }
-                if let nextInventoryCursor {
-                    Button(inventoryLoading ? "Loading…" : "Load more files") {
-                        Task { await loadInventory(cursor: nextInventoryCursor) }
-                    }
-                    .disabled(inventoryLoading || blobActionSHA != nil)
-                }
-            }
-
-            if let inventoryError, !inventory.isEmpty {
-                Text(inventoryError)
-                    .font(.footnote)
-                    .foregroundStyle(Color.red)
-            }
-
-            let standardBlobs = inventory.filter { $0.tier == .standard }
-            if !standardBlobs.isEmpty {
-                Button {
-                    protectStandardFiles(standardBlobs)
-                } label: {
-                    if let progress = standardProtectionProgress {
-                        Text("Protecting files… \(progress.completed) of \(progress.total)")
-                    } else {
-                        Label("Protect \(standardBlobs.count) standard file\(standardBlobs.count == 1 ? "" : "s")", systemImage: "lock.shield")
-                    }
-                }
-                .disabled(blobActionSHA != nil || standardProtectionProgress != nil)
-            }
-
-            if !inventoryLoading {
-                Button("Refresh files") {
-                    Task { await loadInventory(reset: true) }
-                }
-                .disabled(blobActionSHA != nil)
-            }
+    private var filesManager: some View {
+        BlossomStoredFilesView(account: account) {
+            await reload()
         }
-    }
-
-    private func inventoryRow(_ blob: BlossomStorageBlob) -> some View {
-        let references = matchedReferences(for: blob)
-        let labels = Array(Set(references.map(\.referenceLabel))).sorted()
-        let isWorking = blobActionSHA == blob.sha256
-        let fileSummary = HStack(alignment: .top, spacing: 12) {
-            Image(systemName: fileIcon(for: blob, references: references))
-                .font(.title2)
-                .foregroundStyle(TaskifyTheme.accent)
-                .frame(width: 28)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(references.first?.filename ?? "Unmatched file")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(TaskifyTheme.primaryText)
-                    .lineLimit(2)
-
-                Text("\(sizeLabel(blob.size)) · \(blob.type ?? "Unknown type")")
-                    .font(.caption)
-                    .foregroundStyle(TaskifyTheme.secondaryText)
-
-                if !labels.isEmpty {
-                    Text("Used by \(labels.joined(separator: ", "))")
-                        .font(.caption)
-                        .foregroundStyle(TaskifyTheme.secondaryText)
-                        .lineLimit(2)
-                } else {
-                    Text("No local attachment reference. Another device or app may still use this file.")
-                        .font(.caption)
-                        .foregroundStyle(Color.orange)
-                }
-            }
-
-            Spacer(minLength: 4)
-            if !references.isEmpty {
-                Image(systemName: "eye")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(TaskifyTheme.tertiaryText)
-                    .accessibilityHidden(true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-
-        return VStack(alignment: .leading, spacing: 8) {
-            if references.isEmpty {
-                fileSummary
-            } else {
-                Button {
-                    open(blob, references: references)
-                } label: {
-                    fileSummary
-                }
-                .buttonStyle(.plain)
-                .disabled(blobActionSHA != nil)
-                .accessibilityLabel("Preview \(references.first?.filename ?? "file")")
-                .accessibilityHint("Opens the decrypted file preview.")
-            }
-
-            HStack(spacing: 8) {
-                Text(blob.tier == .protected ? "Protected" : "Standard")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(blob.tier == .protected ? Color.green : Color.orange)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        (blob.tier == .protected ? Color.green : Color.orange).opacity(0.12),
-                        in: Capsule()
-                    )
-
-                if let until = blob.protectedUntil, blob.tier == .protected {
-                    Text("until \(Date(timeIntervalSince1970: TimeInterval(until)), format: .dateTime.year().month().day())")
-                        .font(.caption2)
-                        .foregroundStyle(TaskifyTheme.secondaryText)
-                }
-
-                Spacer(minLength: 4)
-
-                if blob.tier == .standard {
-                    Button("Protect") { protect(blob) }
-                        .buttonStyle(.borderless)
-                        .disabled(blobActionSHA != nil)
-                }
-                Button("Delete", role: .destructive) {
-                    pendingDeletion = blob
-                }
-                .buttonStyle(.borderless)
-                .disabled(blobActionSHA != nil)
-                .accessibilityHint("Asks for confirmation before deleting this Blossom file.")
-            }
-            .font(.caption.weight(.semibold))
-
-            if isWorking {
-                ProgressView()
-                    .controlSize(.small)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private var localReferences: [BlossomStorageLocalReference] {
-        BlossomStorageInventoryMatcher.references(in: model.snapshot)
-    }
-
-    private func matchedReferences(for blob: BlossomStorageBlob) -> [BlossomStorageLocalReference] {
-        guard let serverURL = purchases.serverURL else { return [] }
-        return BlossomStorageInventoryMatcher.matches(
-            blob: blob,
-            serverURL: serverURL,
-            references: localReferences
-        )
-    }
-
-    private var deletionWarning: String {
-        guard let blob = pendingDeletion else { return "" }
-        let labels = Array(Set(matchedReferences(for: blob).map(\.referenceLabel))).sorted()
-        if labels.isEmpty {
-            return "Blossom will remove your ownership of this file. It may still be used on another device or by another app."
-        }
-        return "This file is referenced by \(labels.joined(separator: ", ")). Deleting your Blossom copy may break those attachments."
-    }
-
-    private func fileIcon(
-        for blob: BlossomStorageBlob,
-        references: [BlossomStorageLocalReference]
-    ) -> String {
-        let mimeType = references.first?.mimeType.lowercased() ?? blob.type?.lowercased() ?? ""
-        if mimeType.hasPrefix("image/") { return "photo" }
-        if mimeType.hasPrefix("video/") { return "video" }
-        if mimeType.hasPrefix("audio/") { return "waveform" }
-        if mimeType.contains("pdf") { return "doc.richtext" }
-        if references.first?.source == .chat { return "bubble.left.and.attachment" }
-        return "doc"
     }
 
     @ViewBuilder
     private var planSection: some View {
         let offers = catalogOffers.filter { !shouldManageSubscriptionInAppStore || $0.billingPeriod == nil }
-        if !offers.isEmpty || (!shouldManageSubscriptionInAppStore && !loading && loadError == nil) {
-            Section("Storage plans") {
+        if !offers.isEmpty || (!loading && purchaseError != nil)
+            || (!shouldManageSubscriptionInAppStore && !loading && purchaseSummary != nil) {
+            Section(storeEnvironment == .sandbox ? "Test storage plans" : "Storage plans") {
+                if let purchaseError {
+                    Text(purchaseError)
+                        .foregroundStyle(.secondary)
+                    Button("Retry plan lookup") { Task { await reload() } }
+                        .disabled(loading || busy)
+                } else if storeEnvironment == .sandbox && hasPurchaseServer {
+                    Text("Test purchases apply to the Blossom sandbox.")
+                        .foregroundStyle(.secondary)
+                }
                 ForEach(offers, id: \.productId) { offer in
                     if let product = products[offer.productId] {
                         purchaseRow(offer: offer, product: product)
@@ -348,21 +185,14 @@ struct BlossomStoragePurchaseView: View {
                 }
                 if !loading && storeKitProductMissing && offers.contains(where: { products[$0.productId] == nil }) {
                     if offers.allSatisfy({ products[$0.productId] == nil }) {
-                        Text("The App Store couldn’t load storage plans.")
+                        Text("Blossom has plans available. The App Store didn’t return matching products for this storefront.")
                     } else {
-                        Text("Some storage plans are temporarily unavailable.")
+                        Text("Some plans are unavailable from the App Store for this storefront.")
                     }
-#if DEBUG
-                    if let storeKitDiagnostic {
-                        Text(storeKitDiagnostic)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-#endif
                     Button("Retry App Store lookup") { Task { await reload() } }
                         .disabled(busy)
-                } else if !loading && offers.isEmpty {
-                    Text("New storage purchases are currently unavailable.")
+                } else if !loading && offers.isEmpty && purchaseError == nil {
+                    Text("Blossom isn’t offering new App Store storage plans.")
                 }
             }
         }
@@ -375,11 +205,9 @@ struct BlossomStoragePurchaseView: View {
                     .disabled(busy)
             }
             Button("Restore App Store purchases") { recover(restoreHistory: true) }
-                .disabled(busy)
-            if hasRenewableOffers || subscription != nil {
-                Link("Terms of Use", destination: URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!)
-                Link("Privacy Policy", destination: URL(string: "https://taskify.solife.me/privacy/")!)
-            }
+                .disabled(busy || loading || !hasPurchaseServer)
+            Link("Terms of Use", destination: URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!)
+            Button("Privacy Policy") { showingPrivacyPolicy = true }
         }
     }
 
@@ -416,17 +244,17 @@ struct BlossomStoragePurchaseView: View {
             .accessibilityLabel("Subscribe to \(product.displayName)")
             .accessibilityValue(billing)
             .accessibilityHint("Opens the App Store purchase confirmation.")
-            .disabled(busy || loading)
+            .disabled(checkoutDisabled)
         case nil:
             Text("\(sizeLabel(offer.bytes)) of extra storage for 30 days. Unused time carries forward when you buy the same plan again. The purchase ends automatically.")
             Button("Buy 30 days for \(product.displayPrice)") { buy(product) }
-                .disabled(busy || loading)
+                .disabled(checkoutDisabled)
         }
     }
 
     private func subscriptionStatus(_ subscription: BlossomStoragePurchaseClient.AppleSubscription) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("Subscription status").font(.headline)
+            Text(storeEnvironment == .sandbox ? "Test subscription status" : "Subscription status").font(.headline)
             if let catalog = BlossomStoragePurchaseClient.CatalogProduct(productId: subscription.productId) {
                 switch catalog.billingPeriod {
                 case .month:
@@ -457,7 +285,7 @@ struct BlossomStoragePurchaseView: View {
     }
 
     private func buy(_ product: Product) {
-        guard !busy, !loading else { return }
+        guard !checkoutDisabled else { return }
         busy = true
         message = nil
         Task {
@@ -465,7 +293,7 @@ struct BlossomStoragePurchaseView: View {
             do {
                 switch try await purchases.buy(product, for: account, model: model) {
                 case .activated:
-                    message = "Storage activated."
+                    message = storeEnvironment == .sandbox ? "Test storage activated on Blossom sandbox." : "Storage activated."
                 case .pendingApproval, .cancelled: break
                 }
             } catch {
@@ -492,160 +320,69 @@ struct BlossomStoragePurchaseView: View {
     }
 
     private func reload() async {
+        let id = UUID()
+        reloadID = id
         loading = true
         loadError = nil
+        purchaseError = nil
         storeKitProductMissing = false
-#if DEBUG
-        storeKitDiagnostic = nil
-#endif
-        defer { if !Task.isCancelled { loading = false } }
+        defer { if reloadID == id { loading = false } }
+        let refreshedSummary: BlossomStoragePurchaseClient.Summary
         do {
-            let refreshedSummary = try await purchases.summary(for: account, model: model)
-            try Task.checkCancellation()
+            refreshedSummary = try await purchases.summary(for: account, model: model)
+            guard reloadID == id, !Task.isCancelled else { return }
             summary = refreshedSummary
-            products = [:]
-            let offers = catalogOffers
-            if !offers.isEmpty {
-                let results = try await Product.products(for: offers.map(\.productId))
-                try Task.checkCancellation()
-                for offer in offers {
-                    guard let catalog = offer.catalogProduct else { continue }
-                    products[offer.productId] = results.first { BlossomStoragePurchases.matchesStoreKit($0, catalog: catalog) }
-                }
-                storeKitProductMissing = products.count < offers.count
-#if DEBUG
-                if storeKitProductMissing {
-                    let storefront = await Storefront.current?.countryCode ?? "unknown"
-                    try Task.checkCancellation()
-                    let diagnostic = "StoreKit returned \(results.count) products for \(offers.count) requested in the \(storefront) storefront."
-                    storeKitDiagnostic = diagnostic
-                    Self.catalogLog.notice("\(diagnostic, privacy: .public)")
-                }
-#endif
-            }
         } catch {
-            guard !Task.isCancelled else { return }
-            products = [:]
+            guard reloadID == id, !Task.isCancelled else { return }
             loadError = error.localizedDescription
+            purchaseSummary = nil
+            storeEnvironment = nil
+            products = [:]
+            return
         }
-        await loadInventory(reset: true)
-    }
 
-    private func loadInventory(reset: Bool = false, cursor: String? = nil) async {
-        guard !inventoryLoading else { return }
-        inventoryLoading = true
-        inventoryError = nil
-        if reset {
-            inventory = []
-            nextInventoryCursor = nil
-        }
-        defer { inventoryLoading = false }
         do {
-            let page = try await purchases.inventory(for: account, model: model, cursor: cursor)
-            try Task.checkCancellation()
-            if reset {
-                inventory = page.blobs
-            } else {
-                var seen = Set(inventory.map(\.sha256))
-                inventory.append(contentsOf: page.blobs.filter { seen.insert($0.sha256).inserted })
-            }
-            nextInventoryCursor = page.nextCursor
+            let environment = try await purchases.storeEnvironment()
+            guard reloadID == id, !Task.isCancelled else { return }
+            storeEnvironment = environment
+            purchaseError = purchases.purchaseClient(for: environment) == nil
+                ? (environment == .sandbox ? BlossomStoragePurchases.PurchaseError.sandboxUnavailable
+                    : BlossomStoragePurchases.PurchaseError.storeEnvironmentUnavailable).localizedDescription
+                : nil
+            let catalog = try await purchases.purchaseSummary(
+                for: account, model: model, environment: environment, storageSummary: refreshedSummary
+            )
+            guard reloadID == id, !Task.isCancelled else { return }
+            purchaseSummary = catalog
         } catch {
-            guard !Task.isCancelled else { return }
-            inventoryError = error.localizedDescription
+            guard reloadID == id, !Task.isCancelled else { return }
+            purchaseSummary = nil
+            storeEnvironment = nil
+            products = [:]
+            purchaseError = "Couldn’t load the Blossom purchase environment. \(error.localizedDescription)"
+            return
         }
-    }
 
-    private func open(_ blob: BlossomStorageBlob, references: [BlossomStorageLocalReference]) {
-        guard let reference = references.first else { return }
-        blobActionSHA = blob.sha256
-        Task { @MainActor in
-            defer { blobActionSHA = nil }
-            do {
-                let decrypted: URL
-                if let document = reference.document {
-                    decrypted = try await TaskAttachmentDataLoader.loadFile(
-                        source: document.remoteURL ?? reference.url,
-                        encrypted: document.encrypted ?? true,
-                        boardID: reference.boardID
-                    )
-                    previewURL = try TaskAttachmentDataLoader.previewFile(
-                        file: decrypted,
-                        name: document.name
-                    )
-                } else if let attachment = reference.chatAttachment {
-                    let file = try await DirectMessageAttachmentDataLoader.shared.file(for: attachment)
-                    previewURL = try DirectMessageAttachmentDataLoader.previewFile(
-                        file: file,
-                        attachment: attachment
-                    )
-                } else {
-                    decrypted = try await TaskAttachmentDataLoader.loadFile(
-                        source: reference.url,
-                        encrypted: true,
-                        boardID: reference.boardID
-                    )
-                    previewURL = try TaskAttachmentDataLoader.previewFile(
-                        file: decrypted,
-                        name: reference.filename
-                    )
-                }
-            } catch {
-                message = "Couldn’t decrypt this file. \(error.localizedDescription)"
+        let offers = catalogOffers
+        products = [:]
+        guard !offers.isEmpty else { return }
+        do {
+            let results = try await Product.products(for: offers.map(\.productId))
+            guard reloadID == id, !Task.isCancelled else { return }
+            for offer in offers {
+                guard let catalog = offer.catalogProduct else { continue }
+                products[offer.productId] = results.first { BlossomStoragePurchases.matchesStoreKit($0, catalog: catalog) }
             }
-        }
-    }
-
-    private func protectStandardFiles(_ blobs: [BlossomStorageBlob]) {
-        guard !blobs.isEmpty, standardProtectionProgress == nil else { return }
-        blobActionSHA = "__batch_protect__"
-        standardProtectionProgress = (0, blobs.count)
-        Task {
-            defer {
-                blobActionSHA = nil
-                standardProtectionProgress = nil
+            let missing = offers.map(\.productId).filter { products[$0] == nil }
+            storeKitProductMissing = !missing.isEmpty
+            if storeKitProductMissing {
+                let storefront = await Storefront.current?.countryCode ?? "unknown"
+                Self.catalogLog.notice("StoreKit missing or incompatible products in \(storefront, privacy: .public): \(missing.joined(separator: ", "), privacy: .public)")
             }
-            do {
-                for (index, blob) in blobs.enumerated() {
-                    try Task.checkCancellation()
-                    _ = try await purchases.protectBlob(blob, for: account, model: model)
-                    standardProtectionProgress = (index + 1, blobs.count)
-                }
-                message = "Moved \(blobs.count) file\(blobs.count == 1 ? "" : "s") to protected storage."
-                await reload()
-            } catch {
-                message = "Some files may not have been protected. \(error.localizedDescription)"
-                await loadInventory(reset: true)
-            }
-        }
-    }
-
-    private func protect(_ blob: BlossomStorageBlob) {
-        blobActionSHA = blob.sha256
-        Task {
-            defer { blobActionSHA = nil }
-            do {
-                _ = try await purchases.protectBlob(blob, for: account, model: model)
-                message = "File moved to protected storage."
-                await reload()
-            } catch {
-                message = error.localizedDescription
-            }
-        }
-    }
-
-    private func delete(_ blob: BlossomStorageBlob) {
-        blobActionSHA = blob.sha256
-        Task {
-            defer { blobActionSHA = nil }
-            do {
-                try await purchases.deleteBlob(blob, for: account, model: model)
-                inventory.removeAll { $0.sha256 == blob.sha256 }
-                message = "File removed from Blossom."
-                await reload()
-            } catch {
-                message = error.localizedDescription
-            }
+        } catch {
+            guard reloadID == id, !Task.isCancelled else { return }
+            storeKitProductMissing = true
+            Self.catalogLog.error("StoreKit catalog request failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -656,4 +393,17 @@ struct BlossomStoragePurchaseView: View {
     private func sizeLabel(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
     }
+}
+
+private struct BlossomPrivacyPolicyView: UIViewRepresentable {
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.load(URLRequest(url: URL(string: "https://taskify.solife.me/privacy/")!))
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {}
 }
