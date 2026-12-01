@@ -62,6 +62,51 @@ final class BlossomStoragePurchaseClientTests: XCTestCase {
         XCTAssertEqual(paused.appleOffers?.count, 0)
     }
 
+    func testRenewalEligibilityIncludesTheWindowBoundaryAndExcludesExpiredAndStandardFiles() throws {
+        let now: Int64 = 1_800_000_000
+        let day: Int64 = 86_400
+        let json = #"{"total":{"usedBytes":2,"limitBytes":5},"protected":{"usedBytes":1,"limitBytes":3},"renewalWindowSeconds":7776000}"#
+        let summary = try JSONDecoder().decode(BlossomStoragePurchaseClient.Summary.self, from: Data(json.utf8))
+        let window = BlossomRenewalWindow(advertisedSeconds: summary.renewalWindowSeconds)
+        func file(_ name: String, _ expiry: Int64?, tier: BlossomStorageRetention = .protected) -> BlossomStorageBlob {
+            BlossomStorageBlob(url: name, sha256: name, size: 1, uploaded: now,
+                               lastAccessed: now, tier: tier, protectedUntil: expiry)
+        }
+        let files = [
+            file("boundary", now + 90 * day), file("too early", now + 90 * day + 1),
+            file("standard", now + day, tier: .standard), file("expired", now),
+            file("soon", now + day), file("missing", nil),
+        ]
+        XCTAssertEqual(window.eligibleFiles(in: files, now: now).map(\.sha256), ["soon", "boundary"])
+        XCTAssertEqual(BlossomRenewalWindow(advertisedSeconds: nil).seconds, 30 * day)
+    }
+
+    func testRenewalRemindersGroupAcrossTheAdvertisedWindowAndRememberPreviousCoverage() {
+        let now: Int64 = 1_800_000_000
+        let day: Int64 = 86_400
+        let window = BlossomRenewalWindow(advertisedSeconds: 90 * day)
+        let expiries = [20, 21, 95, 103, 105].map { now + Int64($0) * day }
+        let reminders = window.reminders(expiries: expiries, now: now, after: nil)
+        XCTAssertEqual(reminders.map(\.fireAt), [now + 13 * day, now + 98 * day])
+        XCTAssertEqual(reminders.map(\.coversThrough), [now + 103 * day, now + 188 * day])
+        XCTAssertEqual(window.reminders(expiries: expiries, now: now + 14 * day, after: reminders.first),
+                       Array(reminders.dropFirst()))
+    }
+
+    func testRenewalRemindersUseSixtyDaySpacingWhenPossibleAndWarnSoonerForShortWindows() {
+        let now: Int64 = 1_800_000_000
+        let day: Int64 = 86_400
+        let sixtyDayWindow = BlossomRenewalWindow(advertisedSeconds: 60 * day)
+        let sixtyDayExpiries = [now + 20 * day, now + 74 * day]
+        let sixtyDayReminders = sixtyDayWindow.reminders(expiries: sixtyDayExpiries, now: now, after: nil)
+        XCTAssertEqual(sixtyDayReminders.map(\.fireAt), [now + 13 * day, now + 73 * day])
+
+        let olderWindow = BlossomRenewalWindow(advertisedSeconds: nil)
+        let shortWindowExpiries = [now + day, now + 32 * day]
+        let shortWindowReminders = olderWindow.reminders(expiries: shortWindowExpiries, now: now, after: nil)
+        XCTAssertEqual(shortWindowReminders.map(\.fireAt), [now, now + 25 * day])
+    }
+
     func testCatalogAcceptsExactlyTheDraftedProductsAndTheirPeriods() throws {
         let expected: [(String, Int64, String)] = [
             ("standard.yearly", 1_000_000_000, "year"),
@@ -113,6 +158,19 @@ final class BlossomStoragePurchaseClientTests: XCTestCase {
         XCTAssertEqual(page.blobs.first?.tier, .protected)
         XCTAssertEqual(page.blobs.first?.size, 321)
         XCTAssertEqual(page.nextCursor, "next")
+    }
+
+    func testRenewalInventoryReadsEveryPageAndDeduplicatesProtectedFiles() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RenewalInventoryResponseStub.self]
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let client = BlossomStoragePurchaseClient(session: session)
+
+        let files = try await client.protectedInventory(privateKey: privateKey)
+
+        XCTAssertEqual(files.map(\.sha256).sorted(), ["first", "last"])
+        XCTAssertEqual(files.first { $0.sha256 == "first" }?.protectedUntil, 1_800_000_001)
     }
 
     func testLocalAttachmentInventoryJoinsTasksAndChatByCiphertextHash() throws {
@@ -243,6 +301,42 @@ private final class ActivationResponseStub: URLProtocol, @unchecked Sendable {
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(#"{"transactionId":"123","paidThrough":1700000000}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private final class RenewalInventoryResponseStub: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              url.path.hasSuffix("/blobs"), request.httpMethod == "GET",
+              queryItems.contains(URLQueryItem(name: "limit", value: "100")),
+              let response = HTTPURLResponse(
+                url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]
+              ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        let firstPage = """
+        {"blobs":[
+          {"url":"first","sha256":"first","size":1,"uploaded":1,"lastAccessed":1,"tier":"protected","protectedUntil":1800000000},
+          {"url":"standard","sha256":"standard","size":1,"uploaded":1,"lastAccessed":1,"tier":"standard"}
+        ],"nextCursor":"page-2"}
+        """
+        let lastPage = """
+        {"blobs":[
+          {"url":"first","sha256":"first","size":1,"uploaded":1,"lastAccessed":1,"tier":"protected","protectedUntil":1800000001},
+          {"url":"last","sha256":"last","size":1,"uploaded":1,"lastAccessed":1,"tier":"protected","protectedUntil":1800000002}
+        ]}
+        """
+        let body = queryItems.contains(URLQueryItem(name: "cursor", value: "page-2")) ? lastPage : firstPage
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 

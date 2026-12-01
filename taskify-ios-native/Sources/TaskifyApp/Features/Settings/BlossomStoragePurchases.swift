@@ -109,6 +109,10 @@ final class BlossomStoragePurchases {
         )
     }
 
+    func protectedInventory(for account: String, model: AppModel) async throws -> [BlossomStorageBlob] {
+        try await client.protectedInventory(privateKey: signingKey(for: account, model: model))
+    }
+
     func deleteBlob(
         _ blob: BlossomStorageBlob,
         for account: String,

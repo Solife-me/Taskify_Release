@@ -739,6 +739,10 @@ private final class NotificationPresentationDelegate: NSObject, UNUserNotificati
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
            let destination = TaskifyNotificationContract.destination(userInfo: userInfo)
             ?? remotePreviewDestination {
+            if destination == .blossomStorage, response.notification.request.trigger is UNPushNotificationTrigger {
+                completionHandler()
+                return
+            }
             Task { @MainActor in
                 TaskNotificationNavigationRouter.shared.route(
                     to: destination,

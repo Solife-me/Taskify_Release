@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import TaskifyCore
 import UIKit
@@ -31,6 +32,7 @@ struct TaskifyNativeApp: App {
         let model: AppModel
         let wallet: WalletViewModel
         let blossomPurchases: BlossomStoragePurchases
+        let blossomRenewals: BlossomRenewals
 
         @MainActor
         init() {
@@ -39,6 +41,7 @@ struct TaskifyNativeApp: App {
             model = AppModel(syncEngine: Self.makeSyncEngine())
             wallet = WalletViewModel()
             blossomPurchases = BlossomStoragePurchases()
+            blossomRenewals = BlossomRenewals(purchases: blossomPurchases)
             model.registerWalletPaymentReceiver(wallet)
             TaskNotificationActionRouter.shared.register(model: model)
             TaskifyDMPushCoordinator.shared.register(model: model)
@@ -75,7 +78,10 @@ struct TaskifyNativeApp: App {
         UIApplication.shared.unregisterForRemoteNotifications()
         workspace.wallet.appDidEnterBackground()
         workspace.wallet.resetNostrAccountScopedState()
-        Task { await workspace.model.stopForAccountSwitch() }
+        Task {
+            await workspace.blossomRenewals.selectAccount("")
+            await workspace.model.stopForAccountSwitch()
+        }
     }
 
     var body: some Scene {
@@ -105,6 +111,7 @@ struct TaskifyNativeApp: App {
         return RootTabView(requestLocalReset: { try requestLocalReset(in: workspace) })
             .environment(model)
             .environment(workspace.blossomPurchases)
+            .environment(workspace.blossomRenewals)
             .environmentObject(wallet)
             .tint(appAccent)
             .preferredColorScheme(.dark)
@@ -115,6 +122,28 @@ struct TaskifyNativeApp: App {
             .task(id: !model.isLoading && scenePhase == .active ? model.identityPublicKey : "") {
                 guard !model.isLoading, scenePhase == .active, !model.identityPublicKey.isEmpty else { return }
                 _ = try? await workspace.blossomPurchases.recover(for: model.identityPublicKey, model: model)
+            }
+            .task(id: model.identityPublicKey) {
+                guard !model.identityPublicKey.isEmpty, !Task.isCancelled else { return }
+                await workspace.blossomRenewals.selectAccount(model.identityPublicKey)
+            }
+            .task(id: !model.isLoading && !model.showsFirstRunOnboarding && scenePhase == .active
+                  ? model.identityPublicKey : "") {
+                let account = model.identityPublicKey
+                guard !account.isEmpty, !model.isLoading, !model.showsFirstRunOnboarding,
+                      scenePhase == .active, !Task.isCancelled else { return }
+                await workspace.blossomRenewals.selectAccount(account)
+                while !Task.isCancelled, model.isAccountActive, model.identityPublicKey == account {
+                    await workspace.blossomRenewals.refresh(for: account, model: model)
+                    try? await Task.sleep(for: .seconds(30 * 60))
+                }
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: TaskAttachmentUploadService.blossomStorageChanged)
+                    .receive(on: RunLoop.main)
+            ) { notification in
+                guard let account = notification.object as? String else { return }
+                workspace.blossomRenewals.attachmentUploaded(for: account, model: model)
             }
             .task(id: model.isLoading || model.showsFirstRunOnboarding) {
                 guard !model.isLoading, !model.showsFirstRunOnboarding else { return }

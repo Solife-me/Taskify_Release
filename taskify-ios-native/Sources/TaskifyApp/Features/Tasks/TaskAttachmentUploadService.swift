@@ -174,6 +174,9 @@ enum TaskAttachmentUploadError: LocalizedError {
 
 actor TaskAttachmentUploadService {
     static let shared = TaskAttachmentUploadService()
+#if os(iOS)
+    static let blossomStorageChanged = Notification.Name("TaskifyBlossomStorageChanged")
+#endif
     private let session: URLSession
     private let serverURLOverride: URL?
 
@@ -292,6 +295,7 @@ actor TaskAttachmentUploadService {
             filename: uploadFilename,
             identity: identity,
             settingsDefaults: settingsDefaults,
+            blossomRetention: ChatAttachmentSettings.retention(defaults: settingsDefaults).blossomRequest,
             progress: progress
         )
         guard let attachment = NostrDirectMessageAttachment(url: remote, mimeType: mimeType, filename: name,
@@ -318,12 +322,19 @@ actor TaskAttachmentUploadService {
         filename: String,
         identity: NostrIdentity?,
         settingsDefaults: UserDefaults,
+        blossomRetention: BlossomRetentionRequest = .preferProtected,
         progress: AttachmentProgressHandler? = nil
     ) async throws -> String {
         let entry = serverURLOverride.map {
             TaskifyFileServerEntry(url: $0.absoluteString, type: .inferred(for: $0.absoluteString))
         } ?? TaskifyMediaServerSettings.configuredEntry(defaults: settingsDefaults)
-        return try await EncryptedFileUpload.upload(file: file, filename: filename, server: entry,
-            privateKey: identity?.privateKey, session: session, progress: progress)
+        let url = try await EncryptedFileUpload.upload(file: file, filename: filename, server: entry,
+            privateKey: identity?.privateKey, blossomRetention: blossomRetention, session: session, progress: progress)
+#if os(iOS)
+        if serverURLOverride == nil, entry.type == .blossom, blossomRetention != .standard, let identity {
+            NotificationCenter.default.post(name: Self.blossomStorageChanged, object: identity.publicKeyHex)
+        }
+#endif
+        return url
     }
 }

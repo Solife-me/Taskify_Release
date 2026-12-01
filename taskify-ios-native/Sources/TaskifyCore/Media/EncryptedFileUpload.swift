@@ -28,7 +28,8 @@ public enum EncryptedFileUpload {
     }
 
     public static func prepare(file: URL, filename: String, server: TaskifyFileServerEntry,
-                               privateKey: Data?, directory: URL? = nil,
+                               privateKey: Data?, blossomRetention: BlossomRetentionRequest = .preferProtected,
+                               directory: URL? = nil,
                                session: URLSession = .shared) async throws -> EncryptedFileUploadRequest {
         guard let base = URL(string: server.url), base.scheme?.lowercased() == "https", base.host != nil else {
             throw BlossomError.invalidServer
@@ -55,7 +56,7 @@ public enum EncryptedFileUpload {
                     sha256Hex: hash,
                     action: .upload,
                     serverURL: base,
-                    retention: .preferProtected
+                    retention: blossomRetention
                 )
                 : Nip96Client.authHeader(privateKey: privateKey, url: endpoint, method: "POST", sha256Hex: hash)
             request.setValue(auth, forHTTPHeaderField: "Authorization")
@@ -74,10 +75,12 @@ public enum EncryptedFileUpload {
     }
 
     public static func upload(file: URL, filename: String, server: TaskifyFileServerEntry,
-                              privateKey: Data?, session: URLSession = .shared,
+                              privateKey: Data?, blossomRetention: BlossomRetentionRequest = .preferProtected,
+                              session: URLSession = .shared,
                               progress: AttachmentProgressHandler? = nil) async throws -> String {
         progress?(.preparingUpload)
-        let prepared = try await prepare(file: file, filename: filename, server: server, privateKey: privateKey, session: session)
+        let prepared = try await prepare(file: file, filename: filename, server: server, privateKey: privateKey,
+                                         blossomRetention: blossomRetention, session: session)
         defer { if prepared.removesBody { try? FileManager.default.removeItem(at: prepared.body) } }
         let (data, response) = try await AttachmentUploadTransport.upload(request: prepared.request,
             file: prepared.body, session: session, progress: progress)
