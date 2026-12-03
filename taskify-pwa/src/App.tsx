@@ -326,6 +326,12 @@ import {
 } from "./domains/tasks/inlineImport";
 import { isoForToday, normalizeIsoTimestamp } from "./domains/dateTime/dateUtils";
 import { TaskActionsProvider, type TaskActions, type TaskView } from "./ui/task/taskActions";
+import {
+  describeTaskCreator,
+  indexTaskCreatorContacts,
+  taskCreatorContactName,
+  useTaskCreatorProfileNames,
+} from "./ui/task/taskCreator";
 import type { TaskBountyExtension } from "./ui/task/taskBountyExtension";
 import { useUpcomingPreferences } from "./domains/upcoming/upcomingPreferences";
 import { UpdateToast } from "./ui/app/UpdateToast";
@@ -3019,9 +3025,7 @@ export default function App() {
     flyToCompleted,
     toggleItemSelection,
   };
-  const taskCreatorContacts = useMemo(() => new Map(
-    shareableContacts.map((contact) => [normalizeNostrPubkey(contact.npub), contact]),
-  ), [shareableContacts]);
+  const taskCreatorContacts = useMemo(() => indexTaskCreatorContacts(shareableContacts), [shareableContacts]);
   const collaborativeBoardIds = useMemo(() => {
     const ids = new Set<string>();
     if (!nostrPK) return ids;
@@ -3053,22 +3057,34 @@ export default function App() {
     if (author === nostrPK && !collaborativeBoardIds.has(board.id)) return null;
     return author;
   }, [boardMap, collaborativeBoardIds, nostrPK]);
-  const creatorNameFor = useCallback((task: Task) => {
+  const taskCreatorProfileAuthors = useMemo(() => {
+    if (activePage !== "boards") return [];
+    const authors = new Set<string>();
+    for (const task of tasksForBoard) {
+      const author = creatorKeyFor(task);
+      if (author && author !== nostrPK && !taskCreatorContactName(taskCreatorContacts.get(author))) {
+        authors.add(author);
+      }
+    }
+    return [...authors];
+  }, [activePage, creatorKeyFor, nostrPK, taskCreatorContacts, tasksForBoard]);
+  const fetchTaskCreatorProfiles = useCallback((authors: string[]) => (
+    ensureInboxPool().querySync(inboxRelays, { kinds: [0], authors })
+  ), [ensureInboxPool, inboxRelays]);
+  const taskCreatorProfileNames = useTaskCreatorProfileNames(taskCreatorProfileAuthors, fetchTaskCreatorProfiles);
+  const creatorFor = useCallback((task: Task) => {
     const author = creatorKeyFor(task);
     if (!author) return undefined;
-    const contact = taskCreatorContacts.get(author);
-    return contact
-      ? contact.displayName || contact.username || contactPrimaryName(contact)
-      : author === nostrPK ? "You" : shortenNpub(toNpub(author));
-  }, [creatorKeyFor, nostrPK, shortenNpub, taskCreatorContacts, toNpub]);
-  const creatorInitialsFor = useCallback((task: Task) => {
-    const author = creatorKeyFor(task);
-    if (!author) return undefined;
-    const contact = taskCreatorContacts.get(author);
-    const name = contact?.username || contact?.displayName || contact?.name;
-    const initials = name?.split(/[\s@_.-]+/u).filter(Boolean).slice(0, 2).map((word) => Array.from(word)[0]).join("");
-    return initials?.toUpperCase() || (author === nostrPK ? "Y" : "?");
-  }, [creatorKeyFor, nostrPK, taskCreatorContacts]);
+    return describeTaskCreator(
+      author,
+      nostrPK,
+      taskCreatorContacts.get(author),
+      shortenNpub(toNpub(author)),
+      taskCreatorProfileNames.get(author),
+    );
+  }, [creatorKeyFor, nostrPK, shortenNpub, taskCreatorContacts, taskCreatorProfileNames, toNpub]);
+  const creatorNameFor = useCallback((task: Task) => creatorFor(task)?.name, [creatorFor]);
+  const creatorInitialsFor = useCallback((task: Task) => creatorFor(task)?.initials, [creatorFor]);
   const taskView = useMemo<TaskView>(() => ({
     isSelectionMode,
     selectedItemIds,

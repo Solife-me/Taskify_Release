@@ -416,3 +416,8 @@ reported crash cause; these transport regressions do not replace that verificati
 
 - The relaunch UI regression covers canceling the reset and confirming it, then verifies that
   first-run onboarding returns with the old task removed and a different Nostr public key.
+
+### Web board task attribution
+
+- Regression tests cover matching a synced task creator to a saved contact, resolving an
+  unsaved creator's current public profile, and displaying a key-based badge before a name loads.
