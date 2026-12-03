@@ -50,7 +50,13 @@ public enum EncryptedFileUpload {
             guard let privateKey else { throw URLError(.userAuthenticationRequired) }
             let hash = try AttachmentFiles.sha256(file)
             let auth = try server.type == .blossom
-                ? BlossomClient.authHeader(privateKey: privateKey, sha256Hex: hash)
+                ? BlossomClient.authHeader(
+                    privateKey: privateKey,
+                    sha256Hex: hash,
+                    action: .upload,
+                    serverURL: base,
+                    retention: .preferProtected
+                )
                 : Nip96Client.authHeader(privateKey: privateKey, url: endpoint, method: "POST", sha256Hex: hash)
             request.setValue(auth, forHTTPHeaderField: "Authorization")
         }

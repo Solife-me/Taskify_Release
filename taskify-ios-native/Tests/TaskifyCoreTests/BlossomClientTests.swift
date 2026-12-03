@@ -25,6 +25,40 @@ final class BlossomClientTests: XCTestCase {
         XCTAssertTrue(event.verify())
     }
 
+    func testProtectedUploadAuthIncludesServerAndRetention() throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let server = try XCTUnwrap(URL(string: "https://blossom.solife.me"))
+        let header = try BlossomClient.authHeader(
+            privateKey: testPrivateKey,
+            sha256Hex: String(repeating: "a", count: 64),
+            action: .upload,
+            serverURL: server,
+            retention: .preferProtected,
+            now: fixedNow
+        )
+        let event = try decodedEvent(from: header)
+
+        XCTAssertTrue(event.tags.contains(["server", "blossom.solife.me"]))
+        XCTAssertTrue(event.tags.contains(["retention", "prefer-protected"]))
+    }
+
+    func testDeleteAuthUsesDeleteActionAndDoesNotSetRetention() throws {
+        let server = try XCTUnwrap(URL(string: "https://blossom.solife.me"))
+        let header = try BlossomClient.authHeader(
+            privateKey: testPrivateKey,
+            sha256Hex: String(repeating: "b", count: 64),
+            action: .delete,
+            serverURL: server,
+            retention: .protected
+        )
+        let event = try decodedEvent(from: header)
+
+        XCTAssertEqual(event.content, "Delete Blob")
+        XCTAssertTrue(event.tags.contains(["t", "delete"]))
+        XCTAssertTrue(event.tags.contains(["server", "blossom.solife.me"]))
+        XCTAssertFalse(event.tags.contains { $0.first == "retention" })
+    }
+
     func testAuthHeaderIsBase64URLEncodedWithoutPadding() throws {
         let header = try BlossomClient.authHeader(privateKey: testPrivateKey, sha256Hex: "deadbeef")
         let token = String(header.dropFirst("Nostr ".count))

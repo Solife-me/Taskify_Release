@@ -470,9 +470,26 @@ final class BibleTrackerUITests: XCTestCase {
 
         openSettings(app, group: "Nostr & Sync")
 
+        XCTAssertTrue(app.buttons["Copy private key (nsec)"].exists)
+        let copyNpub = app.buttons["Copy public key (npub)"]
+        XCTAssertTrue(copyNpub.exists)
+        XCTAssertTrue(app.buttons["taskify-icloud-key-backup"].exists)
+        copyNpub.tap()
+        XCTAssertEqual(copyNpub.value as? String, "Copied")
+        XCTAssertFalse(app.buttons["Inspect sync queue"].exists)
+        XCTAssertFalse(app.secureTextFields["Import nsec or 64-character secret"].exists)
+
+        let relaySettings = app.buttons.matching(
+            NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@", "taskify-app-relays", "App relays")
+        ).firstMatch
         let relayField = app.textFields["app-relay-input"]
+        XCTAssertFalse(relayField.exists)
+        for _ in 0..<5 where !relaySettings.isHittable { app.swipeUp() }
+        XCTAssertTrue(relaySettings.isHittable)
+        relaySettings.tap()
+
         var scrolls = 0
-        while !relayField.exists, scrolls < 12 {
+        while !relayField.isHittable, scrolls < 12 {
             app.swipeUp()
             scrolls += 1
         }
@@ -501,8 +518,44 @@ final class BibleTrackerUITests: XCTestCase {
             "An added app relay should appear in the list"
         )
 
+        let inboxSettings = app.buttons["taskify-inbox-relays"]
+        XCTAssertTrue(inboxSettings.isHittable)
+        inboxSettings.tap()
+        XCTAssertTrue(app.textFields["inbox-relay-input"].waitForExistence(timeout: 5))
+
+        let blossom = app.buttons["Manage Blossom storage"]
+        for _ in 0..<6 where !blossom.isHittable { app.swipeUp() }
+        XCTAssertTrue(blossom.isHittable)
+        XCTAssertFalse(app.buttons["Add server"].exists)
+
+        let mediaSettings = app.buttons["taskify-media-servers"]
+        XCTAssertTrue(mediaSettings.isHittable)
+        mediaSettings.tap()
+        XCTAssertTrue(app.buttons["Add server"].waitForExistence(timeout: 5))
+        app.buttons["Add server"].tap()
+        let mediaURLField = app.textFields["media-server-input"]
+        XCTAssertTrue(mediaURLField.waitForExistence(timeout: 5))
+        let customMediaHost = "media-\(UUID().uuidString.prefix(6).lowercased()).example"
+        mediaURLField.tap()
+        mediaURLField.typeText("https://\(customMediaHost)")
+        app.buttons["media-server-submit"].tap()
+        let customServer = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS[c] %@", customMediaHost)
+        ).firstMatch
+        XCTAssertTrue(customServer.waitForExistence(timeout: 5))
+        customServer.tap()
+        XCTAssertTrue(app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS[c] %@", customMediaHost)
+        ).firstMatch.waitForExistence(timeout: 5))
+
+        let developerSettings = app.buttons["Developer settings"]
+        for _ in 0..<6 where !developerSettings.isHittable { app.swipeUp() }
+        XCTAssertTrue(developerSettings.isHittable)
+        XCTAssertLessThan(app.staticTexts["Apple Watch"].frame.minY, developerSettings.frame.minY)
+        developerSettings.tap()
+
         let inspectQueue = app.buttons["Inspect sync queue"]
-        for _ in 0..<6 where !inspectQueue.isHittable { app.swipeDown() }
+        for _ in 0..<8 where !inspectQueue.isHittable { app.swipeUp() }
         XCTAssertTrue(inspectQueue.isHittable)
         inspectQueue.tap()
         let queue = app.navigationBars["Sync queue"]
@@ -544,6 +597,9 @@ final class BibleTrackerUITests: XCTestCase {
         app.launchEnvironment.removeValue(forKey: "TASKIFY_UI_TEST_FRESH_STORE")
         app.launch()
         openSettings(app, group: "Nostr & Sync")
+        app.swipeUp()
+        XCTAssertTrue(relaySettings.waitForExistence(timeout: 5))
+        relaySettings.tap()
         for _ in 0..<12 where !relayField.exists { app.swipeUp() }
         XCTAssertTrue(relayField.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["remove-app-relay-relay.example.com"].exists)

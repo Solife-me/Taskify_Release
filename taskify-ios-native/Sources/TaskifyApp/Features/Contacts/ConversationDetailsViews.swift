@@ -109,6 +109,55 @@ struct ConversationDetailsTabBar: View {
     }
 }
 
+private extension View {
+    /// Keep shared content in the same oldest-to-newest order as the chat timeline, but open
+    /// the viewport at the newest item so history is revealed by scrolling upward.
+    @ViewBuilder
+    func conversationSharedContentInitialScrollAnchor() -> some View {
+        if #available(iOS 18.0, *) {
+            defaultScrollAnchor(.bottom, for: .initialOffset)
+        } else {
+            defaultScrollAnchor(.bottom)
+        }
+    }
+}
+
+private struct ConversationSharedContentScrollAnchor<ID: Hashable>: ViewModifier {
+    let newestID: ID?
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content
+                .conversationSharedContentInitialScrollAnchor()
+                .onAppear {
+                    scrollConversationSharedContentToNewest(newestID, using: proxy)
+                }
+        }
+    }
+}
+
+private extension View {
+    func conversationSharedContentAnchored<ID: Hashable>(at newestID: ID?) -> some View {
+        modifier(ConversationSharedContentScrollAnchor(newestID: newestID))
+    }
+}
+
+@MainActor
+private func scrollConversationSharedContentToNewest<ID: Hashable>(
+    _ id: ID?,
+    using proxy: ScrollViewProxy
+) {
+    guard let id else { return }
+    Task { @MainActor in
+        await Task.yield()
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(id, anchor: .bottom)
+        }
+    }
+}
+
 struct ConversationPhotosView: View {
     @Environment(\.openURL) private var openURL
     let messages: [NostrDirectMessage]
@@ -144,41 +193,45 @@ struct ConversationPhotosView: View {
                     spacing: 12
                 ) {
                     ForEach(photos) { photo in
-                        if let attachment = photo.attachment {
-                            DirectMessageAttachmentView(attachment: attachment, compact: true)
-                        } else {
-                            Button {
-                                openURL(photo.url)
-                            } label: {
-                                AsyncImage(url: photo.url) { phase in
-                                    if let image = phase.image {
-                                        image
-                                            .resizable()
-                                            .scaledToFill()
-                                    } else if phase.error != nil {
-                                        Image(systemName: "photo.badge.exclamationmark")
-                                            .font(.title2)
-                                            .foregroundStyle(TaskifyTheme.secondaryText)
-                                    } else {
-                                        ProgressView()
+                        Group {
+                            if let attachment = photo.attachment {
+                                DirectMessageAttachmentView(attachment: attachment, compact: true)
+                            } else {
+                                Button {
+                                    openURL(photo.url)
+                                } label: {
+                                    AsyncImage(url: photo.url) { phase in
+                                        if let image = phase.image {
+                                            image
+                                                .resizable()
+                                                .scaledToFill()
+                                        } else if phase.error != nil {
+                                            Image(systemName: "photo.badge.exclamationmark")
+                                                .font(.title2)
+                                                .foregroundStyle(TaskifyTheme.secondaryText)
+                                        } else {
+                                            ProgressView()
+                                        }
                                     }
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 150)
+                                    .background(Color.black.opacity(0.2))
+                                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                            .stroke(TaskifyTheme.border, lineWidth: 0.8)
+                                    )
                                 }
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 150)
-                                .background(Color.black.opacity(0.2))
-                                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                        .stroke(TaskifyTheme.border, lineWidth: 0.8)
-                                )
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Open shared photo")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Open shared photo")
                         }
+                        .id(photo.id)
                     }
                 }
                 .padding(16)
             }
+            .conversationSharedContentAnchored(at: photos.last?.id)
         }
     }
 }
@@ -213,9 +266,11 @@ struct ConversationFilesView: View {
         } else {
             List(files) { file in
                 ConversationFileRow(file: file, unknownSenderName: unknownSenderName)
+                    .id(file.id)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .conversationSharedContentAnchored(at: files.last?.id)
         }
     }
 }
@@ -367,7 +422,10 @@ struct ConversationLinksView: View {
                         }
                         .foregroundStyle(TaskifyTheme.accent)
                         .frame(width: 42, height: 42)
-                        .background(TaskifyTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
+                        .background(
+                            TaskifyTheme.accent.opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: 11)
+                        )
 
                         VStack(alignment: .leading, spacing: 3) {
                             Text(TaskContentLinks.fallbackTitle(for: link.url))
@@ -391,8 +449,10 @@ struct ConversationLinksView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .id(link.id)
             }
             .scrollContentBackground(.hidden)
+            .conversationSharedContentAnchored(at: links.last?.id)
         }
     }
 

@@ -70,12 +70,14 @@ struct ICloudKeyRecoveryView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     let mode: Mode
+    var offersRestore = false
     var onRestored: () -> Void = {}
 
     @State private var recoveryAccounts: [String] = []
     @State private var didCheckForBackups = false
     @State private var errorMessage: String?
     @State private var showingRemoveConfirmation = false
+    @State private var showingRestore = false
     @State private var pendingRestore: String?
 
     var body: some View {
@@ -110,6 +112,9 @@ struct ICloudKeyRecoveryView: View {
                 }
             }
             .task { refresh() }
+            .sheet(isPresented: $showingRestore, onDismiss: refresh) {
+                ICloudKeyRecoveryView(mode: .restore)
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { refresh() }
             }
@@ -160,6 +165,10 @@ struct ICloudKeyRecoveryView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.identityNpub.isEmpty)
+            }
+            if offersRestore {
+                Button("Restore from iCloud") { showingRestore = true }
+                    .buttonStyle(.bordered)
             }
         }
     }

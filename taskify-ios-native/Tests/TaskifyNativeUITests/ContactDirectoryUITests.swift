@@ -59,4 +59,35 @@ final class ContactDirectoryUITests: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: contact)
         waitForExpectations(timeout: 8)
     }
+
+    func testContactSharedLinksOpenAtNewestContent() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_CONTACT_LINKS"] = "1"
+        app.launch()
+
+        app.buttons["Chat"].firstMatch.tap()
+        app.buttons["Open contacts and profile"].firstMatch.tap()
+
+        let contact = app.staticTexts["UI Test Contact"].firstMatch
+        XCTAssertTrue(contact.waitForExistence(timeout: 10))
+        contact.tap()
+
+        let linksTab = app.buttons["Links"].firstMatch
+        XCTAssertTrue(linksTab.waitForExistence(timeout: 5))
+        linksTab.tap()
+
+        let newest = app.staticTexts["fixture.example / shared-link-300"].firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 5), "Newest shared link should be visible")
+        XCTAssertTrue(newest.isHittable, "Shared links should open at the newest item")
+
+        let oldest = app.staticTexts["fixture.example / shared-link-1"].firstMatch
+        XCTAssertFalse(oldest.isHittable, "Older shared links should remain above the initial viewport")
+
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "contact-shared-links-newest"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
 }

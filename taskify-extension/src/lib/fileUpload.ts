@@ -26,8 +26,6 @@ const MANAGED_BLOSSOM_SERVER = "https://blossom.solife.me";
 
 export const DEFAULT_FILE_SERVERS: FileServer[] = [
   { url: MANAGED_BLOSSOM_SERVER, type: "blossom", label: "blossom.solife.me" },
-  { url: "https://nostr.build", type: "nip96", label: "nostr.build" },
-  { url: "https://originless.solife.me", type: "originless", label: "originless.solife.me" },
 ];
 
 /** The gateway Originless-served files are read back through. */

@@ -28,10 +28,6 @@ export const DEFAULT_ENCRYPTED_FILE_SERVER: FileServerEntry = {
 
 export const DEFAULT_FILE_SERVERS: FileServerEntry[] = [
   DEFAULT_ENCRYPTED_FILE_SERVER,
-  { url: "https://nostr.build", type: "nip96", label: "nostr.build" },
-  // originless.besoeasy.com dropped in August 2026: the hostname stopped resolving, so picking it
-  // failed at DNS with nothing to explain why.
-  { url: "https://originless.solife.me", type: "originless", label: "originless.solife.me" },
 ];
 
 function trimTrailingSlash(url: string): string {

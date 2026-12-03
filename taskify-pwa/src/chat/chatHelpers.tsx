@@ -12,7 +12,7 @@ import { idbKeyValue } from "../storage/idbKeyValue";
 import { TASKIFY_STORE_NOSTR } from "../storage/taskifyDb";
 
 
-import type { ContactProfile, Contact } from "../lib/contacts";
+import { parseProfileContent, type ContactProfile, type Contact } from "../lib/contacts";
 import type { InboxEntry } from "../domains/inbox/inboxEntries";
 import { SessionPool } from "../nostr/SessionPool";
 import type { WalletDmMessage, WalletDmThread } from "./hooks/useDmState";
@@ -118,38 +118,7 @@ export function decodeContactPayload(value: string): ContactSharePayload | null 
   return null;
 }
 
-export function parseProfileContent(content: string): ContactProfile {
-  try {
-    const parsed = JSON.parse(content);
-    if (!parsed || typeof parsed !== "object") return {};
-    const pictureRaw =
-      typeof (parsed as any).picture === "string"
-        ? (parsed as any).picture
-        : typeof (parsed as any).image === "string"
-          ? (parsed as any).image
-          : typeof (parsed as any).avatar === "string"
-            ? (parsed as any).avatar
-            : undefined;
-    return {
-      username: typeof (parsed as any).name === "string" ? (parsed as any).name.trim() : undefined,
-      displayName:
-        typeof (parsed as any).display_name === "string"
-          ? (parsed as any).display_name.trim()
-          : undefined,
-      lud16:
-        typeof (parsed as any).lud16 === "string"
-          ? (parsed as any).lud16.trim()
-          : typeof (parsed as any).lightning_address === "string"
-          ? (parsed as any).lightning_address.trim()
-          : undefined,
-      nip05: typeof (parsed as any).nip05 === "string" ? (parsed as any).nip05.trim() : undefined,
-      about: typeof (parsed as any).about === "string" ? (parsed as any).about.trim() : undefined,
-      picture: typeof pictureRaw === "string" ? pictureRaw.trim() : undefined,
-    };
-  } catch {
-    return {};
-  }
-}
+export { parseProfileContent };
 
 export type CachedProfileMetadata = {
   profile: {

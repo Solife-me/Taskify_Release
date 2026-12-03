@@ -89,7 +89,7 @@ final class FirstRunOnboardingUITests: XCTestCase {
         XCTAssertTrue(sync.waitForExistence(timeout: 5))
         if !sync.isHittable { app.swipeUp() }
         sync.tap()
-        let publicKey = app.staticTexts["taskify-current-npub"]
+        let publicKey = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH 'npub1'", "taskify-current-npub")).firstMatch
         XCTAssertTrue(publicKey.waitForExistence(timeout: 5))
         let oldKey = publicKey.label
         XCTAssertTrue(oldKey.hasPrefix("npub1"))
@@ -134,8 +134,8 @@ final class FirstRunOnboardingUITests: XCTestCase {
 
         let settings = app.buttons["Settings"].firstMatch
         let sync = app.buttons["Nostr & Sync"]
-        let publicKey = app.staticTexts["taskify-current-npub"]
-        let recoverySettings = app.buttons["iCloud key recovery"]
+        let publicKey = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH 'npub1'", "taskify-current-npub")).firstMatch
+        let recoverySettings = app.buttons["taskify-icloud-key-backup"]
         let restore = app.buttons["Restore from iCloud"]
         let done = app.buttons["Done"]
 
@@ -143,7 +143,7 @@ final class FirstRunOnboardingUITests: XCTestCase {
         settings.tap()
         if !sync.isHittable { app.swipeUp() }
         sync.tap()
-        XCTAssertTrue(publicKey.waitForExistence(timeout: 5))
+        XCTAssertTrue(publicKey.waitForExistence(timeout: 15))
         let originalNpub = publicKey.label
         XCTAssertTrue(originalNpub.hasPrefix("npub1"))
         if !recoverySettings.isHittable { app.swipeUp() }
@@ -195,7 +195,7 @@ final class FirstRunOnboardingUITests: XCTestCase {
         removeConfirmation.buttons["Remove backup"].tap()
         XCTAssertTrue(enable.waitForExistence(timeout: 5))
         done.tap()
-        if !restore.isHittable { app.swipeUp() }
+        recoverySettings.tap()
         restore.tap()
         XCTAssertTrue(app.buttons["Check again"].waitForExistence(timeout: 5))
         XCTAssertFalse(restoreOriginalAccount.exists)
