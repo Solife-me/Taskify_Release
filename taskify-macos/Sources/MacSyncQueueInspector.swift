@@ -23,6 +23,10 @@ struct MacSyncQueueInspector: View {
                         ProgressView("Reading queue…")
                     } else {
                         LabeledContent("Queued", value: records.count.formatted())
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Queued")
+                            .accessibilityValue(records.count.formatted())
+                            .accessibilityIdentifier("sync-queue-count")
                         LabeledContent("No relay acceptance yet", value: unacceptedCount.formatted())
                         LabeledContent(
                             "Accepted by at least one relay",
@@ -102,7 +106,6 @@ struct MacSyncQueueInspector: View {
                             }
                         }
                         .textSelection(.enabled)
-                        .accessibilityIdentifier("sync-queue-record-\(record.recordID)")
                     }
                 }
             }

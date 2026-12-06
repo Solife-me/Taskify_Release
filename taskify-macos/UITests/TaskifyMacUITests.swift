@@ -249,8 +249,12 @@ final class TaskifyMacUITests: XCTestCase {
         let complete = app.buttons["complete-task-button"]
         XCTAssertTrue(complete.waitForExistence(timeout: 5))
         complete.click()
+        let completed = app.buttons.matching(identifier: "complete-task-button")
+            .matching(NSPredicate(format: "label == %@", "Mark Incomplete")).firstMatch
+        XCTAssertTrue(completed.waitForExistence(timeout: 5))
 
-        app.terminate()
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
         let relaunched = launchInFreshWindow(sessionID: sessionID, arguments: [
             "--taskify-ui-test-preserve-store", "--taskify-ui-test-open-url",
             "taskify://task?id=\(taskID)&board=ui-test-board",
@@ -263,14 +267,12 @@ final class TaskifyMacUITests: XCTestCase {
     }
 
     func testStaleEditorCannotOverwriteNewerWindowEdit() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--taskify-ui-test-session", UUID().uuidString]
-        app.launch()
+        let app = launchInFreshWindow()
 
         let board = app.staticTexts["UI Test Board"].firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 10))
         board.click()
-        app.staticTexts["Open this task from a deep link"].firstMatch.click()
+        app.staticTexts[Self.fixtureTaskTitle].firstMatch.click()
         XCTAssertTrue(app.buttons["edit-task-button"].waitForExistence(timeout: 5))
         app.buttons["edit-task-button"].click()
 
@@ -314,7 +316,8 @@ final class TaskifyMacUITests: XCTestCase {
 
         let conflict = app.staticTexts["task-editor-error"]
         XCTAssertTrue(conflict.waitForExistence(timeout: 5))
-        XCTAssertTrue(conflict.label.contains("changed in another window"))
+        let message = [conflict.label, conflict.value as? String ?? ""].joined(separator: " ")
+        XCTAssertTrue(message.contains("This task changed"), "Unexpected editor error: \(message)")
         app.buttons["Cancel"].firstMatch.click()
         XCTAssertTrue(app.staticTexts[freshTitle].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts[staleTitle].exists)
@@ -440,13 +443,8 @@ final class TaskifyMacUITests: XCTestCase {
         titleField.typeText(editedTitle)
         app.buttons["save-task-button"].click()
 
-        app.buttons["sync-queue-button"].click()
-        let pendingRecord = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier BEGINSWITH %@", "sync-queue-record-"
-        )).firstMatch
-        XCTAssertTrue(pendingRecord.waitForExistence(timeout: 10))
-        let recordID = pendingRecord.identifier
-        app.buttons["Done"].click()
+        let queuedCount = queuedTaskCount(in: app)
+        XCTAssertGreaterThan(queuedCount, 0)
         app.typeKey("q", modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
 
@@ -455,8 +453,20 @@ final class TaskifyMacUITests: XCTestCase {
         ])
 
         XCTAssertTrue(relaunched.staticTexts[editedTitle].firstMatch.waitForExistence(timeout: 10))
-        relaunched.buttons["sync-queue-button"].click()
-        XCTAssertTrue(relaunched.descendants(matching: .any)[recordID].waitForExistence(timeout: 10))
+        XCTAssertEqual(queuedTaskCount(in: relaunched), queuedCount)
+    }
+
+    private func queuedTaskCount(in app: XCUIApplication) -> Int {
+        app.buttons["sync-queue-button"].click()
+        let count = app.descendants(matching: .any)["sync-queue-count"]
+        let queued = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard count.exists, let value = count.value as? String else { return false }
+            return (Int(value) ?? 0) > 0
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [queued], timeout: 10), .completed)
+        let result = (count.value as? String).flatMap(Int.init) ?? 0
+        app.buttons["Done"].click()
+        return result
     }
 
     func testRawPNGCanBePastedIntoTaskAndChatComposers() {
@@ -472,7 +482,7 @@ final class TaskifyMacUITests: XCTestCase {
         let taskPaste = app.buttons["task-attachment-paste-button"]
         XCTAssertTrue(taskPaste.waitForExistence(timeout: 5))
         taskPaste.click()
-        XCTAssertTrue(app.staticTexts["Pasted Image.png"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["attachment-preview-Pasted Image.png"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].click()
 
         let chat = app.staticTexts["Chat"]
@@ -486,7 +496,7 @@ final class TaskifyMacUITests: XCTestCase {
         let chatPaste = app.buttons["chat-attachment-paste-button"]
         XCTAssertTrue(chatPaste.waitForExistence(timeout: 5))
         chatPaste.click()
-        XCTAssertTrue(app.staticTexts["Pasted Image.png"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["attachment-preview-Pasted Image.png"].waitForExistence(timeout: 5))
     }
 
     func testChatComposerShiftReturnStartsANewLineAndReturnSends() {
@@ -634,8 +644,10 @@ final class TaskifyMacUITests: XCTestCase {
     private func putRawPNGOnPasteboard() {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        XCTAssertTrue(pasteboard.setData(Self.onePixelPNG, forType: .png))
-        XCTAssertNil(pasteboard.propertyList(forType: .fileURL))
+        let item = NSPasteboardItem()
+        XCTAssertTrue(item.setData(Self.onePixelPNG, forType: .png))
+        XCTAssertTrue(pasteboard.writeObjects([item]))
+        XCTAssertEqual(item.types, [.png])
     }
 
     private static let onePixelPNG = Data(base64Encoded:

@@ -131,6 +131,7 @@ struct MacAttachmentQueueView: View {
                 HStack {
                     Label(file.name, systemImage: file.mimeType.hasPrefix("image/") ? "photo" : "doc")
                         .lineLimit(1)
+                        .accessibilityIdentifier("attachment-preview-\(file.name)")
                     Spacer()
                     Button { queue.remove(file.id) } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).disabled(busy)
                 }.font(.caption)
