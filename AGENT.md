@@ -224,10 +224,9 @@ is public and contains both architectures before changing the StartOS image pin.
   smoke test after changing Mac sources or any shared iOS-app source in the generator manifest.
   The UI-test configuration has a different bundle id, session-scoped temporary store/outbox and
   Keychain service, and starts no relays. CI runs all four gates on the Xcode
-  27 runner; the UI gate currently contains twelve isolated smoke tests, including the local
-  Spotlight-index/open/remove lifecycle and raw-image paste in both attachment composers. The
-  first smoke also terminates the app, invokes Add Task and Remind Me out of process through
-  `AppIntentsTesting`, relaunches, and verifies the saved tasks.
+  27 runner. The unsigned UI gate covers isolated app-host smoke tests including
+  task deep links. The Spotlight and terminated-app Shortcut tests use `AppIntentsTesting`
+  on a developer Mac with the app and test runner signed by the same team.
 - Mac builds publish the shared Add Task and Remind Me App Shortcuts in every configuration
   (`TASKIFY_MAC_SHORTCUTS`, set by `generate-project.py`), and on macOS 27 the reminders App Schema
   intents too (not in `UITest`, whose store is isolated). The terminated-app smoke invokes both Add

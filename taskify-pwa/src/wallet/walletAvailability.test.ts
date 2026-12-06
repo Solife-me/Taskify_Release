@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 // In-memory wallet store; the real one writes through to IndexedDB.
 const values = new Map<string, string>();
@@ -40,11 +40,14 @@ import {
 const proof = { amount: 8, id: "009a1f293253e41e", secret: "s", C: "02ab" };
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 10, 30, 12));
   values.clear();
   nwcWallets = [];
   kv.clear();
   __resetWalletAvailabilityForTests();
 });
+afterEach(() => vi.useRealTimers());
 
 test("a fresh install has no wallet", () => {
   expect(hasWalletActivity()).toBe(false);

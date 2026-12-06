@@ -102,6 +102,7 @@ struct MacSyncQueueInspector: View {
                             }
                         }
                         .textSelection(.enabled)
+                        .accessibilityIdentifier("sync-queue-record-\(record.recordID)")
                     }
                 }
             }
