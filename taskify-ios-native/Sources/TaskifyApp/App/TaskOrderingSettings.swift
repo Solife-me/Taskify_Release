@@ -75,6 +75,19 @@ enum ChatHistorySettings {
     }
 }
 
+enum ChatAttachmentSettings {
+    private static let retentionKey = "taskify.chat.attachmentRetention"
+
+    static func retention(defaults: UserDefaults) -> ChatAttachmentRetention {
+        defaults.string(forKey: retentionKey)
+            .flatMap(ChatAttachmentRetention.init(rawValue:)) ?? .forever
+    }
+
+    static func setRetention(_ retention: ChatAttachmentRetention, defaults: UserDefaults) {
+        defaults.set(retention.rawValue, forKey: retentionKey)
+    }
+}
+
 #if os(iOS)
 /// Device-local wallet currency-display preferences, using the PWA's own field names/defaults
 /// (`walletConversionEnabled` default true, `walletPrimaryCurrency` default "sat",

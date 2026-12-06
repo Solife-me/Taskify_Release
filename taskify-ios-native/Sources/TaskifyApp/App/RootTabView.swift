@@ -1,6 +1,7 @@
 import CoreSpotlight
 import SwiftUI
 import TaskifyCore
+import UIKit
 
 enum AppTab: String, CaseIterable, Identifiable {
     case boards
@@ -35,12 +36,15 @@ enum AppTab: String, CaseIterable, Identifiable {
 struct RootTabView: View {
     private let requestLocalReset: () throws -> Void
     @Environment(AppModel.self) private var model
+    @Environment(BlossomRenewals.self) private var blossomRenewals
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var watchBridge = TaskifyWatchBridge.shared
     @State private var notificationNavigationRouter = TaskNotificationNavigationRouter.shared
     @State private var listScanRouter = TaskifyListScanRouter.shared
     @State private var listScanRequest: TaskifyListScanRequest?
+    @State private var showingBlossomRenewals = false
+    @State private var pendingBlossomRenewalReview = false
     @State private var selectedTab: AppTab
     @State private var hasPresentedInitialContent = false
     /// Set by a quick-add deep link; BoardsView clears it once it has focused its field.
@@ -79,6 +83,14 @@ struct RootTabView: View {
 
     var body: some View {
         content
+            .sheet(isPresented: $showingBlossomRenewals) {
+                BlossomRenewalReview(account: model.identityPublicKey)
+                    .id(model.identityPublicKey)
+                    .onAppear {
+                        blossomRenewals.markReminderPresented(for: model.identityPublicKey)
+                    }
+            }
+            .task(id: shouldPresentBlossomRenewals) { await presentBlossomRenewalsWhenReady() }
             .environment(\.openTaskEditor, { taskToEdit = $0 })
             .environment(\.taskifyOverPhoto, {
                 _ = appearanceRevision
@@ -116,6 +128,12 @@ struct RootTabView: View {
             }
             .onChange(of: model.isLoading) { _, _ in
                 presentRequestedListScan()
+                routePendingNotificationDestination()
+            }
+            .onChange(of: model.identityPublicKey) { _, _ in
+                showingBlossomRenewals = false
+                pendingBlossomRenewalReview = false
+                routePendingNotificationDestination()
             }
             // The Control Center button leaves its request in shared defaults rather than opening
             // a URL, so it has to be picked up on launch as well as on every return to the front.
@@ -144,6 +162,34 @@ struct RootTabView: View {
             }
     }
 
+    private var shouldPresentBlossomRenewals: Bool {
+        scenePhase == .active && !model.isLoading && !model.showsFirstRunOnboarding
+            && !model.identityPublicKey.isEmpty && !showingBlossomRenewals
+            && (pendingBlossomRenewalReview || blossomRenewals.showsReminder)
+    }
+
+    private func requestBlossomRenewalReview() {
+        if !showingBlossomRenewals { pendingBlossomRenewalReview = true }
+    }
+
+    private func presentBlossomRenewalsWhenReady() async {
+        while !Task.isCancelled, shouldPresentBlossomRenewals {
+            let hasOpenModal = UIApplication.shared.connectedScenes.contains { scene in
+                guard let scene = scene as? UIWindowScene, scene.activationState == .foregroundActive else {
+                    return false
+                }
+                return scene.keyWindow?.rootViewController?.presentedViewController != nil
+            }
+            if !hasOpenModal && taskToEdit == nil && listScanRequest == nil {
+                showingBlossomRenewals = true
+                pendingBlossomRenewalReview = false
+                return
+            }
+            // Keep the review queued until the user closes the current sheet or editor.
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
     private func presentRequestedListScan() {
         guard !model.isLoading, let request = listScanRouter.request else { return }
         listScanRouter.request = nil
@@ -163,6 +209,7 @@ struct RootTabView: View {
     }
 
     private func routePendingNotificationDestination() {
+        guard !model.isLoading, !model.identityPublicKey.isEmpty else { return }
         guard let destination = notificationNavigationRouter.consumeDestination(
             for: model.identityPublicKey
         ) else { return }
@@ -171,6 +218,8 @@ struct RootTabView: View {
             selectedTab = .chat
         case .wallet:
             if walletEnabled { selectedTab = .wallet }
+        case .blossomStorage:
+            requestBlossomRenewalReview()
         }
     }
 
@@ -451,7 +500,11 @@ struct RootTabView: View {
         case .chat:
             ContactsView()
         case .settings:
-            SettingsView(watchSetupRequestID: $pendingWatchSetupRequestID, requestLocalReset: requestLocalReset)
+            SettingsView(
+                watchSetupRequestID: $pendingWatchSetupRequestID,
+                requestLocalReset: requestLocalReset,
+                reviewExpiringAttachments: requestBlossomRenewalReview
+            )
         }
     }
 
@@ -487,7 +540,11 @@ struct RootTabView: View {
             }
             .accessibilityValue(ChatTabIcon.accessibilityValue(unreadCount: chatUnreadCount))
             Tab(AppTab.settings.title, systemImage: AppTab.settings.icon, value: .settings) {
-                SettingsView(watchSetupRequestID: $pendingWatchSetupRequestID, requestLocalReset: requestLocalReset)
+                SettingsView(
+                    watchSetupRequestID: $pendingWatchSetupRequestID,
+                    requestLocalReset: requestLocalReset,
+                    reviewExpiringAttachments: requestBlossomRenewalReview
+                )
                     .taskifyTabBackdrop(isActive: selectedTab == .settings)
             }
         }

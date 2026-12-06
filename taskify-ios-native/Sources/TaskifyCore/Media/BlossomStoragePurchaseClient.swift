@@ -99,6 +99,7 @@ public struct BlossomStoragePurchaseClient: Sendable {
         public let total: Allowance
         public let paidPlans: [PaidPlan]?
         public let serverTime: Int64?
+        public let renewalWindowSeconds: Int64?
         /// Presence indicates that Apple purchase recovery is available, even with sales paused.
         public let appleOffers: [Offer]?
         public let appleSubscription: AppleSubscription?
@@ -236,6 +237,24 @@ public struct BlossomStoragePurchaseClient: Sendable {
             privateKey: privateKey,
             now: now
         ))
+    }
+
+    public func protectedInventory(privateKey: Data) async throws -> [BlossomStorageBlob] {
+        var cursor: String?
+        var seenCursors: Set<String> = []
+        var files: [String: BlossomStorageBlob] = [:]
+        repeat {
+            try Task.checkCancellation()
+            let page = try await inventory(privateKey: privateKey, cursor: cursor, limit: 100)
+            for file in page.blobs where file.tier == .protected && file.protectedUntil != nil {
+                files[file.sha256.lowercased()] = file
+            }
+            cursor = page.nextCursor.flatMap { $0.isEmpty ? nil : $0 }
+            if let cursor, !seenCursors.insert(cursor).inserted {
+                throw RequestError.invalidResponse
+            }
+        } while cursor != nil
+        return Array(files.values)
     }
 
     public func deleteBlob(

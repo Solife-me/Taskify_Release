@@ -3,8 +3,28 @@ import Foundation
 import TaskifyWatchShared
 
 public enum BlossomRetentionRequest: String, Sendable {
+    case standard
     case protected
     case preferProtected = "prefer-protected"
+}
+
+public enum ChatAttachmentRetention: String, Codable, CaseIterable, Sendable {
+    case temporary
+    case forever
+
+    public var label: String {
+        switch self {
+        case .temporary: "Temporary"
+        case .forever: "Forever"
+        }
+    }
+
+    public var blossomRequest: BlossomRetentionRequest {
+        switch self {
+        case .temporary: .standard
+        case .forever: .protected
+        }
+    }
 }
 
 public enum BlossomAuthAction: String, Sendable {

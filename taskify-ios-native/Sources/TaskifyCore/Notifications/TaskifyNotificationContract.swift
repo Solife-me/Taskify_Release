@@ -22,6 +22,7 @@ public enum TaskifyNotificationContract {
     public enum Destination: String, Equatable, Sendable {
         case chat
         case wallet
+        case blossomStorage
     }
 
     /// Where an inline notification reply is sent. A group ID is a 64-character hash just like a

@@ -212,7 +212,8 @@ private final class ShareComposer: ObservableObject {
                     job.ciphertextName = encrypted.url.lastPathComponent
                     let prepared = try await EncryptedFileUpload.prepare(file: encrypted.url,
                         filename: try EncryptedFileUpload.opaqueFilename(ciphertextSHA256: encrypted.sha256),
-                        server: current.server, privateKey: identity.privateKey, directory: directory)
+                        server: job.server, privateKey: identity.privateKey,
+                        blossomRetention: job.blossomRetention, directory: directory)
                     ready.append((job, prepared, input.id))
                 }
                 try Task.checkCancellation()

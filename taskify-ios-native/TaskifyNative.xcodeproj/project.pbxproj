@@ -47,8 +47,10 @@
 		C80700000000000000000F01 /* Sources/TaskifyApp/Features/Upcoming/UpcomingCalendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80700000000000000000F00 /* Sources/TaskifyApp/Features/Upcoming/UpcomingCalendar.swift */; };
 		B00000000000000000000107 /* Sources/TaskifyApp/Features/Settings/SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000207 /* Sources/TaskifyApp/Features/Settings/SettingsView.swift */; };
 		E911A0B10000000000000001 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchases.swift in Sources */ = {isa = PBXBuildFile; fileRef = E911A0B10000000000000002 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchases.swift */; };
+		E911A0B10000000000000021 /* Sources/TaskifyApp/Features/Settings/BlossomRenewals.swift in Sources */ = {isa = PBXBuildFile; fileRef = E911A0B10000000000000022 /* Sources/TaskifyApp/Features/Settings/BlossomRenewals.swift */; };
 		E911A0B10000000000000003 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchaseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E911A0B10000000000000004 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchaseView.swift */; };
 		E911A0B10000000000000023 /* Sources/TaskifyApp/Features/Settings/BlossomStoredFilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E911A0B10000000000000024 /* Sources/TaskifyApp/Features/Settings/BlossomStoredFilesView.swift */; };
+		E911A0B10000000000000025 /* Sources/TaskifyApp/Features/Settings/BlossomRenewalReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E911A0B10000000000000026 /* Sources/TaskifyApp/Features/Settings/BlossomRenewalReview.swift */; };
 		B00000000000000000009A0B /* Sources/TaskifyApp/Features/Settings/SettingsSupportViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A0C /* Sources/TaskifyApp/Features/Settings/SettingsSupportViews.swift */; };
 		B00000000000000000000108 /* Sources/TaskifyApp/Features/Placeholder/MigrationPlaceholderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000208 /* Sources/TaskifyApp/Features/Placeholder/MigrationPlaceholderView.swift */; };
 		B00000000000000000000109 /* Sources/TaskifyApp/Security/KeychainIdentityStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000209 /* Sources/TaskifyApp/Security/KeychainIdentityStore.swift */; };
@@ -252,8 +254,10 @@
 		C80700000000000000000F00 /* Sources/TaskifyApp/Features/Upcoming/UpcomingCalendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Upcoming/UpcomingCalendar.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000207 /* Sources/TaskifyApp/Features/Settings/SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Settings/SettingsView.swift; sourceTree = SOURCE_ROOT; };
 		E911A0B10000000000000002 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchases.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Settings/BlossomStoragePurchases.swift; sourceTree = SOURCE_ROOT; };
+		E911A0B10000000000000022 /* Sources/TaskifyApp/Features/Settings/BlossomRenewals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Settings/BlossomRenewals.swift; sourceTree = SOURCE_ROOT; };
 		E911A0B10000000000000004 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchaseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Settings/BlossomStoragePurchaseView.swift; sourceTree = SOURCE_ROOT; };
 		E911A0B10000000000000024 /* Sources/TaskifyApp/Features/Settings/BlossomStoredFilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Settings/BlossomStoredFilesView.swift; sourceTree = SOURCE_ROOT; };
+		E911A0B10000000000000026 /* Sources/TaskifyApp/Features/Settings/BlossomRenewalReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Settings/BlossomRenewalReview.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000009A0C /* Sources/TaskifyApp/Features/Settings/SettingsSupportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Settings/SettingsSupportViews.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000208 /* Sources/TaskifyApp/Features/Placeholder/MigrationPlaceholderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Placeholder/MigrationPlaceholderView.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000209 /* Sources/TaskifyApp/Security/KeychainIdentityStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Security/KeychainIdentityStore.swift; sourceTree = SOURCE_ROOT; };
@@ -534,8 +538,10 @@
 				C80700000000000000000F00 /* Sources/TaskifyApp/Features/Upcoming/UpcomingCalendar.swift */,
 				B00000000000000000000207 /* Sources/TaskifyApp/Features/Settings/SettingsView.swift */,
 				E911A0B10000000000000002 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchases.swift */,
+				E911A0B10000000000000022 /* Sources/TaskifyApp/Features/Settings/BlossomRenewals.swift */,
 				E911A0B10000000000000004 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchaseView.swift */,
 				E911A0B10000000000000024 /* Sources/TaskifyApp/Features/Settings/BlossomStoredFilesView.swift */,
+				E911A0B10000000000000026 /* Sources/TaskifyApp/Features/Settings/BlossomRenewalReview.swift */,
 				B00000000000000000009A0C /* Sources/TaskifyApp/Features/Settings/SettingsSupportViews.swift */,
 				B00000000000000000000208 /* Sources/TaskifyApp/Features/Placeholder/MigrationPlaceholderView.swift */,
 				B00000000000000000000209 /* Sources/TaskifyApp/Security/KeychainIdentityStore.swift */,
@@ -1031,8 +1037,10 @@
 				C80700000000000000000F01 /* Sources/TaskifyApp/Features/Upcoming/UpcomingCalendar.swift in Sources */,
 				B00000000000000000000107 /* Sources/TaskifyApp/Features/Settings/SettingsView.swift in Sources */,
 				E911A0B10000000000000001 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchases.swift in Sources */,
+				E911A0B10000000000000021 /* Sources/TaskifyApp/Features/Settings/BlossomRenewals.swift in Sources */,
 				E911A0B10000000000000003 /* Sources/TaskifyApp/Features/Settings/BlossomStoragePurchaseView.swift in Sources */,
 				E911A0B10000000000000023 /* Sources/TaskifyApp/Features/Settings/BlossomStoredFilesView.swift in Sources */,
+				E911A0B10000000000000025 /* Sources/TaskifyApp/Features/Settings/BlossomRenewalReview.swift in Sources */,
 				B00000000000000000009A0B /* Sources/TaskifyApp/Features/Settings/SettingsSupportViews.swift in Sources */,
 				B00000000000000000000108 /* Sources/TaskifyApp/Features/Placeholder/MigrationPlaceholderView.swift in Sources */,
 				B00000000000000000000109 /* Sources/TaskifyApp/Security/KeychainIdentityStore.swift in Sources */,

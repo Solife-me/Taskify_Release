@@ -24,6 +24,62 @@ public struct BlossomStorageInventoryPage: Decodable, Equatable, Sendable {
     public var nextCursor: String?
 }
 
+public struct BlossomRenewalWindow: Sendable {
+    private static let day: Int64 = 86_400
+
+    public struct Reminder: Codable, Equatable, Sendable {
+        public let fireAt: Int64
+        public let coversThrough: Int64
+    }
+
+    public let seconds: Int64
+
+    public init(advertisedSeconds: Int64?) {
+        // Older storage servers don't advertise their 30-day renewal window.
+        let advertised = advertisedSeconds ?? 0
+        seconds = advertised > 0 ? advertised : 30 * Self.day
+    }
+
+    public func eligibleFiles(in files: [BlossomStorageBlob], now: Int64) -> [BlossomStorageBlob] {
+        files.compactMap { file -> (BlossomStorageBlob, Int64)? in
+            guard file.tier == .protected, let expiry = file.protectedUntil, expiry > now,
+                  expiry <= adding(seconds, to: now) else { return nil }
+            return (file, expiry)
+        }
+        .sorted { $0.1 < $1.1 }
+        .map(\.0)
+    }
+
+    public func reminders(
+        expiries: [Int64], now: Int64, after previous: Reminder?, limit: Int = 3
+    ) -> [Reminder] {
+        // Give users a week to act where possible, and leave half of very short windows open.
+        let lead = min(7 * Self.day, seconds / 2)
+        var coverage = max(now, previous?.coversThrough ?? now)
+        var lastFire = previous?.fireAt
+        var reminders: [Reminder] = []
+        for expiry in expiries.sorted() where expiry > coverage {
+            guard reminders.count < limit else { break }
+            var fireAt = max(now, expiry - lead)
+            if let lastFire {
+                let preferredSpacing = adding(60 * Self.day, to: lastFire)
+                if preferredSpacing <= expiry - min(Self.day, lead) {
+                    fireAt = max(fireAt, preferredSpacing)
+                }
+            }
+            coverage = adding(seconds, to: fireAt)
+            reminders.append(Reminder(fireAt: fireAt, coversThrough: coverage))
+            lastFire = fireAt
+        }
+        return reminders
+    }
+
+    private func adding(_ interval: Int64, to timestamp: Int64) -> Int64 {
+        let (result, overflow) = timestamp.addingReportingOverflow(interval)
+        return overflow ? .max : result
+    }
+}
+
 public enum BlossomStorageReferenceSource: String, Sendable {
     case task
     case event

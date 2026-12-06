@@ -199,6 +199,7 @@ final class AppModel {
     private(set) var weekStart: WeekdayColumn { didSet { mirrorDeviceTaskSettings() } }
     private(set) var showFullWeekRecurring: Bool
     private(set) var chatMessageRetention: ChatMessageRetention
+    private(set) var chatAttachmentRetention: ChatAttachmentRetention
 #if os(iOS)
     private(set) var walletConversionEnabled = WalletCurrencySettings.conversionEnabled
     private(set) var walletPrimaryCurrency = WalletCurrencySettings.primaryCurrency
@@ -360,6 +361,7 @@ final class AppModel {
             forKey: TaskPresentationSettings.showFullWeekRecurringKey
         ) as? Bool) ?? TaskPresentationSettings.showFullWeekRecurringDefault
         self.chatMessageRetention = ChatHistorySettings.retention(defaults: accountDefaults)
+        self.chatAttachmentRetention = ChatAttachmentSettings.retention(defaults: accountDefaults)
         self.startupTab = StartupViewSettings.tab(defaults: accountDefaults)
         self.startupBoardIDsByWeekday = StartupViewSettings.boardIDsByWeekday(defaults: accountDefaults)
         self.appRelays = AppRelaySettings.urls(defaults: accountDefaults)
@@ -1013,6 +1015,13 @@ final class AppModel {
             scheduleSave()
         }
         recordAccountBackupSettingEdit([ChatHistorySettings.pwaSettingsKey])
+    }
+
+    func setChatAttachmentRetention(_ retention: ChatAttachmentRetention) {
+        guard retention != chatAttachmentRetention else { return }
+        ChatAttachmentSettings.setRetention(retention, defaults: accountDefaults)
+        chatAttachmentRetention = retention
+        scheduleShareRefresh()
     }
 
 #if os(iOS)
@@ -7273,7 +7282,7 @@ final class AppModel {
             let account = ShareAccount(publicKey: identity.publicKeyHex, recipients: recipients,
                 server: TaskifyMediaServerSettings.configuredEntry(defaults: accountDefaults),
                 senderRelays: effectiveNIP17InboxRelayURLs,
-                taskBoards: shareTaskBoardNames())
+                taskBoards: shareTaskBoardNames(), chatAttachmentRetention: chatAttachmentRetention)
             if account != old { try ShareTransferStore.saveAccount(account) }
 #if os(iOS)
             for removed in old?.recipients ?? [] where !recipients.contains(where: { $0.id == removed.id }) {

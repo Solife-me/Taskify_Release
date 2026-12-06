@@ -207,7 +207,8 @@ final class TaskifyShareUploadSession: NSObject, URLSessionDataDelegate, @unchec
                 let uploadFilename = try job.sha256.map(EncryptedFileUpload.opaqueFilename(ciphertextSHA256:))
                     ?? EncryptedFileUpload.opaqueFilename(for: ciphertext)
                 job.remoteURL = try await EncryptedFileUpload.upload(file: ciphertext,
-                    filename: uploadFilename, server: job.server, privateKey: identity.privateKey)
+                    filename: uploadFilename, server: job.server, privateKey: identity.privateKey,
+                    blossomRetention: job.blossomRetention)
                 try ShareTransferStore.save(job)
             }
             job = try await ShareMessageDelivery.prepare(job, identity: identity, account: account)
