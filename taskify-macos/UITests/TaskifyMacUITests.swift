@@ -465,7 +465,8 @@ final class TaskifyMacUITests: XCTestCase {
     }
 
     func testRawPNGCanBePastedIntoTaskAndChatComposers() {
-        let app = launchInFreshWindow(environment: ["TASKIFY_UI_TEST_PNG_PASTEBOARD": Self.onePixelPNG])
+        let pasteboardFixture = ["TASKIFY_UI_TEST_PNG_PASTEBOARD": Self.onePixelPNG]
+        let app = launchInFreshWindow(environment: pasteboardFixture)
 
         let board = app.staticTexts["UI Test Board"].firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 10))
@@ -480,21 +481,23 @@ final class TaskifyMacUITests: XCTestCase {
             app.descendants(matching: .any)["attachment-preview-Pasted Image.png"].waitForExistence(timeout: 5),
             app.debugDescription
         )
-        app.buttons["Cancel"].click()
+        app.terminate()
 
-        let chat = app.staticTexts["Chat"]
+        // Give the chat composer a fresh clipboard fixture and app process.
+        let chatApp = launchInFreshWindow(environment: pasteboardFixture)
+        let chat = chatApp.staticTexts["Chat"]
         XCTAssertTrue(chat.waitForExistence(timeout: 5))
         chat.click()
-        let fixturePeer = app.staticTexts["Paste Test Contact"]
+        let fixturePeer = chatApp.staticTexts["Paste Test Contact"]
         XCTAssertTrue(fixturePeer.waitForExistence(timeout: 5))
         fixturePeer.click()
 
-        let chatPaste = app.buttons["chat-attachment-paste-button"]
-        assertPasteButtonEnabled(chatPaste, in: app)
+        let chatPaste = chatApp.buttons["chat-attachment-paste-button"]
+        assertPasteButtonEnabled(chatPaste, in: chatApp)
         chatPaste.click()
         XCTAssertTrue(
-            app.descendants(matching: .any)["attachment-preview-Pasted Image.png"].waitForExistence(timeout: 5),
-            app.debugDescription
+            chatApp.descendants(matching: .any)["attachment-preview-Pasted Image.png"].waitForExistence(timeout: 5),
+            chatApp.debugDescription
         )
     }
 
