@@ -107,7 +107,9 @@ async def pow_gift_wrap(ns, ephemeral_keys, recipient, seal, difficulty: int):
     tags = await asyncio.to_thread(
         mine_nonce, epk.to_hex(), created, 1059, [["p", recipient.to_hex()]], content, difficulty
     )
-    return (ns.EventBuilder(ns.Kind(1059), content) \
-        .tags([ns.Tag.parse(t) for t in tags]) \
-        .custom_created_at(ns.Timestamp.from_secs(created)) \
-        .finalize(ephemeral_keys))
+    builder = (ns.EventBuilder(ns.Kind(1059), content)
+               .tags([ns.Tag.parse(t) for t in tags])
+               .custom_created_at(ns.Timestamp.from_secs(created)))
+    if hasattr(builder, "finalize"):
+        return builder.finalize(ephemeral_keys)
+    return builder.sign_with_keys(ephemeral_keys)

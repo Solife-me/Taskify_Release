@@ -13,7 +13,7 @@ key in NOSTR_DM_OWNER_NPUB. Other senders need an explicit restricted role.
 Incoming: kind 1059 gift wraps -> unwrap -> rumor kind 14 (text),
 15 (file/media msg), 7 (reaction; e-tag = inner rumor id).
 Outgoing: rumor -> seal -> gift wrap per recipient (+ self-wrap), all
-through nostr-sdk 0.45.2 (pinned; see nip17-nostr-dm skill).
+through nostr-sdk 0.44.8+ or 0.45.x.
 """
 
 import asyncio
@@ -134,6 +134,8 @@ except ImportError:  # adapter also loads as a loose module in older Hermes rele
 log = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 60000  # rumor content cap (generous; relays vary)
+COMMAND_APPROVAL_ACTION = "command-approval"
+COMMAND_APPROVAL_DECISIONS = {"approve": "once", "deny": "deny"}
 
 DEFAULT_RELAYS = [
     "wss://push.solife.me",
@@ -290,6 +292,29 @@ def _normalize_pubkey_hex(v: str) -> str:
         return v.lower()
 
 
+def _sdk_signer(keys):
+    return ns.NostrSigner.keys(keys) if not hasattr(ns, "ReqTarget") else keys
+
+
+def _unsigned(builder, public_key):
+    if hasattr(builder, "finalize_unsigned"):
+        return builder.finalize_unsigned(public_key).ensure_id()
+    return builder.build(public_key)
+
+
+def _tag_vectors(event):
+    tags = event.tags()
+    if hasattr(tags, "to_vec"):
+        return [tag.as_vec() for tag in tags.to_vec()]
+    return [tag.to_vec() for tag in tags]
+
+
+async def _fetch_events(client, event_filter, timeout):
+    if hasattr(ns, "ReqTarget"):
+        return await client.fetch_events(ns.ReqTarget.auto([event_filter]), timeout)
+    return (await client.fetch_events(event_filter, timeout)).to_vec()
+
+
 def _private_state_dir(path):
     path.mkdir(parents=True, mode=0o700, exist_ok=True)
     if path.is_symlink() or path.stat().st_mode & 0o077:
@@ -299,7 +324,10 @@ def _private_state_dir(path):
 
 async def _build_recipient_wrap(signer, recipient_hex, rumor, relays):
     recipient = ns.PublicKey.parse(recipient_hex)
-    seal = await asyncio.to_thread(ns.nip59_make_seal, signer, recipient, rumor)
+    if hasattr(ns, "nip59_make_seal"):
+        seal = await asyncio.to_thread(ns.nip59_make_seal, signer, recipient, rumor)
+    else:
+        seal = await (await ns.EventBuilder.seal(signer, recipient, rumor)).sign(signer)
     difficulty = await asyncio.to_thread(_relay_pow_mod.nip11_min_pow, relays)
     return await _relay_pow_mod.pow_gift_wrap(ns, ns.Keys.generate(), recipient, seal, difficulty)
 
@@ -311,7 +339,37 @@ async def _publish_recipient_wrap(signer, recipient_hex, rumor, relays):
 
 
 def _relay_client(signer):
-    return ns.ClientBuilder().authenticator(ns.SignerAuthenticator(signer)).build()
+    if hasattr(ns, "ReqTarget"):
+        return ns.ClientBuilder().authenticator(ns.SignerAuthenticator(signer)).build()
+    return ns.Client(signer)
+
+
+async def _subscribe_inbox(client, event_filter, queue):
+    if hasattr(ns, "ReqTarget"):
+        notifications = client.notifications()
+        await client.subscribe(ns.ReqTarget.auto([event_filter]))
+
+        async def receive():
+            while (notification := await notifications.next()) is not None:
+                if isinstance(notification, ns.ClientNotification.SHUTDOWN):
+                    return
+                if isinstance(notification, ns.ClientNotification.NEW_EVENT):
+                    event = notification.event
+                    if event.kind().as_u16() == 1059:
+                        queue.put_nowait(("event", event))
+
+        return asyncio.create_task(receive())
+
+    class Handler(ns.HandleNotification):
+        async def handle(self, relay_url, subscription_id, event):
+            if event.kind().as_u16() == 1059:
+                queue.put_nowait(("event", event))
+
+        async def handle_msg(self, relay_url, message):
+            pass
+
+    await client.subscribe(event_filter)
+    return asyncio.create_task(client.handle_notifications(Handler()))
 
 
 async def _send_wrap(signer, wrap, relays):
@@ -363,6 +421,8 @@ def _private_msg_rumor(recipient, content):
 
 
 class NostrDmAdapter(BasePlatformAdapter):
+    MAX_MESSAGE_LENGTH = MAX_MESSAGE_LENGTH
+
     def __init__(self, config: PlatformConfig):
         extra = getattr(config, "extra", {}) or {}
         self.extra = extra
@@ -413,6 +473,9 @@ class NostrDmAdapter(BasePlatformAdapter):
         self._tasks: List[asyncio.Task] = []
         self._taskify_menus = _taskify.PickerMenus()
         self._taskify_requests = OrderedDict()
+        self._command_approvals = OrderedDict()
+        self._prompt_copies = set()
+        self._release_profile_owner = None
         self._dedup_lock = None  # created lazily inside the running loop (py3.11)
         self._processed_rumor_ids: set = set()
         self._seen_wrap_ids: set = set()
@@ -520,7 +583,7 @@ class NostrDmAdapter(BasePlatformAdapter):
         try:
             self._keys = _keys_from_secret(self._secret)
             self._my_hex = self._keys.public_key().to_hex()
-            self._signer = self._keys
+            self._signer = _sdk_signer(self._keys)
         except Exception as e:
             log.error("[nostr-dm] bad NOSTR_DM_NSEC: %s", e)
             return False
@@ -542,9 +605,9 @@ class NostrDmAdapter(BasePlatformAdapter):
         await self._client.connect()
         # subscribe to gift wraps addressed to me
         f = ns.Filter().kind(ns.Kind(1059)).pubkey(ns.PublicKey.parse(self._my_hex))
-        notifications = self._client.notifications()
-        await self._client.subscribe(ns.ReqTarget.auto([f]))
-        notif_task = asyncio.create_task(self._receive_notifications(notifications))
+        notif_task = await _subscribe_inbox(self._client, f, self._queue)
+        if _role_policy is not None:
+            self._release_profile_owner = _role_policy.bind_profile_owner(self._owner_hex())
         pump = asyncio.create_task(self._pump())
         self._tasks = [
             notif_task, pump, asyncio.create_task(self._publish_taskify_commands()),
@@ -604,10 +667,15 @@ class NostrDmAdapter(BasePlatformAdapter):
             await client.connect()
             difficulty = await asyncio.to_thread(_relay_pow_mod.nip11_min_pow, relays)
             builder = ns.EventBuilder(ns.Kind(30078), "").tags([ns.Tag.parse(t) for t in tags])
-            unsigned = builder.finalize_unsigned(self._keys.public_key())
-            if difficulty:
-                unsigned = await asyncio.to_thread(unsigned.mine, ns.SingleThreadPow(), difficulty)
-            event = unsigned.sign(self._keys)
+            if hasattr(ns, "ReqTarget"):
+                unsigned = builder.finalize_unsigned(self._keys.public_key())
+                if difficulty:
+                    unsigned = await asyncio.to_thread(unsigned.mine, ns.SingleThreadPow(), difficulty)
+                event = unsigned.sign(self._keys)
+            else:
+                if difficulty:
+                    builder = builder.pow(difficulty)
+                event = await asyncio.to_thread(builder.sign_with_keys, self._keys)
             result = await client.send_event(event)
             if not result.success:
                 log.warning("[nostr-dm] no relay accepted the Taskify command list")
@@ -621,9 +689,14 @@ class NostrDmAdapter(BasePlatformAdapter):
                     log.debug("[nostr-dm] command-list relay shutdown failed: %s", exc)
 
     async def disconnect(self) -> None:
-        for t in self._tasks:
+        if self._release_profile_owner is not None:
+            self._release_profile_owner()
+            self._release_profile_owner = None
+        self._command_approvals.clear()
+        tasks = [*self._tasks, *self._prompt_copies]
+        for t in tasks:
             t.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         try:
             await self._client.shutdown()
         except Exception:
@@ -646,22 +719,18 @@ class NostrDmAdapter(BasePlatformAdapter):
             except Exception:
                 log.exception("[nostr-dm] a message failed during dispatch")
 
-    async def _receive_notifications(self, notifications):
-        while (notification := await notifications.next()) is not None:
-            if isinstance(notification, ns.ClientNotification.SHUTDOWN):
-                return
-            if isinstance(notification, ns.ClientNotification.NEW_EVENT):
-                event = notification.event
-                if event.kind().as_u16() == 1059:
-                    self._queue.put_nowait(("event", event))
-
     async def _dispatch_wrap(self, ev) -> None:
         try:
-            ug = await asyncio.to_thread(ns.UnwrappedGift.from_gift_wrap, self._signer, ev)
+            if hasattr(ns, "ReqTarget"):
+                ug = await asyncio.to_thread(ns.UnwrappedGift.from_gift_wrap, self._signer, ev)
+            else:
+                ug = await ns.UnwrappedGift.from_gift_wrap(self._signer, ev)
         except Exception as e:
             log.warning("[nostr-dm] unwrap failed: %s", e)
             return
-        rumor = ug.rumor().ensure_id()
+        rumor = ug.rumor()
+        if hasattr(rumor, "ensure_id"):
+            rumor = rumor.ensure_id()
         sender = ug.sender().to_hex()
         rid = rumor.id().to_hex()
         # Atomically claim this rumor id — same DM published on N relays
@@ -676,16 +745,14 @@ class NostrDmAdapter(BasePlatformAdapter):
         content = rumor.content()
         e_tag_ids: List[str] = []
         try:
-            for tag in rumor.tags():
-                vec = tag.to_vec()
+            for vec in _tag_vectors(rumor):
                 if vec and vec[0] == "e" and len(vec) > 1:
                     e_tag_ids.append(vec[1])
         except Exception:
             pass
         subject = ""
         try:
-            for tag in rumor.tags():
-                vec = tag.to_vec()
+            for vec in _tag_vectors(rumor):
                 if vec and vec[0] == "subject" and len(vec) > 1:
                     subject = vec[1]
                     break
@@ -713,8 +780,7 @@ class NostrDmAdapter(BasePlatformAdapter):
         if _groups_mod is not None:
             try:
                 recipient_hexes: List[str] = []
-                for tag in rumor.tags():
-                    vec = tag.to_vec()
+                for vec in _tag_vectors(rumor):
                     if vec and vec[0] == "p" and len(vec) > 1:
                         recipient_hexes.append(vec[1])
                 # 0xchat semantics: p-tags span ALL members (sender, other
@@ -740,8 +806,12 @@ class NostrDmAdapter(BasePlatformAdapter):
         actions = []
         if k == 14:
             actions = [
-                tag.to_vec() for tag in rumor.tags() if tag.to_vec()[:1] == [_taskify.ACTION_TAG]
+                tag for tag in _tag_vectors(rumor) if tag[:1] == [_taskify.ACTION_TAG]
             ]
+            if any(tag[2:3] == [COMMAND_APPROVAL_ACTION] for tag in actions):
+                response = self._resolve_command_approval(sender, actions, e_tag_ids, content)
+                await self.send(sender, response, reply_to=rid, link_reply=True)
+                return
             if actions:
                 action_error = self._taskify_menus.validate(sender, actions, e_tag_ids, content)
                 if action_error:
@@ -752,10 +822,11 @@ class NostrDmAdapter(BasePlatformAdapter):
             if role_reply is not None:
                 await self.send(sender, role_reply[:MAX_MESSAGE_LENGTH])
                 return
-            approval_reply = _role_policy.parse_approval_command(content, sender, self._owner_hex())
-            if approval_reply is not None:
-                await self.send(sender, approval_reply[:MAX_MESSAGE_LENGTH])
-                return
+            if not self._is_native_approval_command(sender, content):
+                approval_reply = _role_policy.parse_approval_command(content, sender, self._owner_hex())
+                if approval_reply is not None:
+                    await self.send(sender, approval_reply[:MAX_MESSAGE_LENGTH])
+                    return
         if not self._check_loop_guard(sender, sender, is_group=False):
             return
         if role == "friend":
@@ -810,6 +881,45 @@ class NostrDmAdapter(BasePlatformAdapter):
             if token is not None:
                 _role_policy.reset_actor(token)
 
+    def _is_native_approval_command(self, sender, content):
+        if sender != self._owner_hex() or content.strip().lower() not in ("/approve", "/deny"):
+            return False
+        try:
+            from tools.approval import has_blocking_approval
+        except ImportError:
+            return False
+        if not hasattr(self, "_source_session_key"):
+            return False
+        source = self.build_source(chat_id=sender, chat_type="dm", user_id=sender)
+        return has_blocking_approval(self._source_session_key(source))
+
+    def _resolve_command_approval(self, sender, actions, parents, content):
+        if sender != self._owner_hex():
+            return "Command approvals are owner-only."
+        if len(actions) != 1 or len(parents) != 1:
+            return "This command approval reply is invalid."
+        parent = parents[0]
+        action = actions[0]
+        decision = action[4] if len(action) == 5 else ""
+        if (action[:4] != [_taskify.ACTION_TAG, _taskify.VERSION, COMMAND_APPROVAL_ACTION, parent]
+                or not _taskify.RUMOR_ID.fullmatch(parent) or decision not in COMMAND_APPROVAL_DECISIONS
+                or content != f"/{decision}"):
+            return "This command approval reply is invalid."
+        binding = self._command_approvals.get((sender, parent))
+        if binding is None:
+            return "This command approval is no longer pending."
+        session_key, request_id = binding
+        try:
+            from tools.approval import resolve_gateway_approval_card
+        except ImportError:
+            return "This Hermes gateway cannot handle approval buttons."
+        if not resolve_gateway_approval_card(
+            session_key, COMMAND_APPROVAL_DECISIONS[decision], request_id, actor_id=sender, extra=self.config.extra,
+        ):
+            return "Hermes could not apply this decision. The request may have expired or already been answered."
+        self._command_approvals.pop((sender, parent), None)
+        return "Command approved once." if decision == "approve" else "Command denied."
+
     async def _reply_as_friend(self, sender, content, room_id=None, reply_to=None):
         token = _role_policy.set_actor(sender, owner=self._owner_hex())
         try:
@@ -827,7 +937,7 @@ class NostrDmAdapter(BasePlatformAdapter):
         """Stream verified media to a private file before exposing it to Hermes."""
         path = None
         try:
-            tags = {tag[0]: tag[1] for tag in (t.to_vec() for t in rumor.tags())
+            tags = {tag[0]: tag[1] for tag in _tag_vectors(rumor)
                     if len(tag) > 1}
             is_url = content.startswith(("https://", "http://"))
             url = content if is_url else tags.get("url", "")
@@ -1116,15 +1226,14 @@ class NostrDmAdapter(BasePlatformAdapter):
         probe = self._relays_client or self._client
         timeout = timedelta(seconds=10)
         try:
-            events = await probe.fetch_events(
-                ns.ReqTarget.auto([ns.Filter().kind(ns.Kind(10050)).author(ns.PublicKey.parse(recipient_hex)).limit(1)]),
+            events = await _fetch_events(
+                probe, ns.Filter().kind(ns.Kind(10050)).author(ns.PublicKey.parse(recipient_hex)).limit(1),
                 timeout,
             )
             for ev in events:
                 if ev.author().to_hex() != recipient_hex or ev.kind().as_u16() != 10050 or not ev.verify():
                     continue
-                for tag in ev.tags():
-                    vec = tag.to_vec()
+                for vec in _tag_vectors(ev):
                     if vec and vec[0] == "relay" and len(vec) > 1:
                         found.append(vec[1].strip())
                 break
@@ -1133,16 +1242,15 @@ class NostrDmAdapter(BasePlatformAdapter):
         # NIP-65 fallback
         if not found:
             try:
-                events = await probe.fetch_events(
-                    ns.ReqTarget.auto([ns.Filter().kind(ns.Kind(10002)).author(ns.PublicKey.parse(recipient_hex)).limit(1)]),
+                events = await _fetch_events(
+                    probe, ns.Filter().kind(ns.Kind(10002)).author(ns.PublicKey.parse(recipient_hex)).limit(1),
                     timeout,
                 )
                 evs = sorted(events, key=lambda e: e.created_at().as_secs(), reverse=True)
                 for ev in evs:
                     if ev.author().to_hex() != recipient_hex or ev.kind().as_u16() != 10002 or not ev.verify():
                         continue
-                    for tag in ev.tags():
-                        vec = tag.to_vec()
+                    for vec in _tag_vectors(ev):
                         if vec and vec[0] == "relay" and len(vec) > 1:
                             # NIP-65: relay/perm; perm optional. write/read both acceptable for DM delivery
                             url = vec[1].strip()
@@ -1176,9 +1284,46 @@ class NostrDmAdapter(BasePlatformAdapter):
             return SendResult(success=False, error="No models available.")
         return await self.send(chat_id, content, metadata=metadata, picker=("model", options))
 
+    async def _send_exec_approval_prompt(self, prompt) -> SendResult:
+        """Bridge a gateway-owned request to the NIP-17 rumor that displays it."""
+        sender = _normalize_pubkey_hex(prompt.chat_id)
+        if sender != self._owner_hex() or not prompt.session_key or not prompt.request_id:
+            return SendResult(success=False, error="No bound owner DM approval")
+
+        instructions = "Reply `/approve` to run it once, or `/deny` to cancel."
+        fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", prompt.command)), default=0))
+        from gateway.platforms.base_exec_approval import approval_timeout_seconds
+
+        seconds = approval_timeout_seconds()
+        scale, unit = next((scale, unit) for scale, unit in ((3600, "hour"), (60, "minute"), (1, "second"))
+                           if seconds % scale == 0)
+        count = seconds // scale
+        window = f"{count} {unit}" + ("" if count == 1 else "s")
+        deadline = f"If you don't answer within {window} it will NOT run."
+        reason = prompt.description
+        if prompt.smart_denied:
+            reason = f"{reason}\n\nSmart DENY: owner override applies to this one operation only."
+        full = (f"⚠️ **Hermes wants to run a command that needs your OK**\n\n"
+                f"{instructions}\n{deadline}\n\nWhy it was flagged: {reason}\n"
+                f"{fence}\n{prompt.command}\n{fence}")
+        # Never put an Approve button beside a clipped command or a Deny-only gateway prompt.
+        if "once" not in prompt.choices or len(full) > MAX_MESSAGE_LENGTH:
+            try:
+                from tools.approval import restrict_gateway_approval_card_to_deny
+            except ImportError:
+                return SendResult(success=False, error="Gateway approval display cannot be verified")
+            restrict_gateway_approval_card_to_deny(prompt.session_key, prompt.request_id)
+            text = "Reply `/deny` to cancel.\n\n" + prompt.text
+            return await self.send(sender, text, metadata={"is_approval_prompt": True})
+
+        return await self.send(
+            sender, full, metadata={"is_approval_prompt": True},
+            command_approval=(prompt.session_key, prompt.request_id),
+        )
+
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[Dict[str, Any]] = None, *, picker=None,
-                   link_reply: bool = False) -> SendResult:
+                   link_reply: bool = False, command_approval=None) -> SendResult:
         # group room chat_id (64-hex sha256, not a pubkey) -> group fanout
         if _groups_mod is not None and self._groups is not None:
             cid = (chat_id or "").strip().lower()
@@ -1199,15 +1344,29 @@ class NostrDmAdapter(BasePlatformAdapter):
             tags = []
             if picker:
                 tags.append(ns.Tag.parse([_taskify.MENU_TAG, _taskify.VERSION, picker[0]]))
+            if command_approval:
+                # Identical prompts raised in the same second must have different rumor IDs.
+                tags.append(ns.Tag.parse(["taskify-approval-request", command_approval[1]]))
             if (link_reply or picker or request_kind == "action") and reply_to and _taskify.RUMOR_ID.fullmatch(reply_to):
                 tags.append(ns.Tag.parse(["e", reply_to]))
-            unsigned = (
-                _private_msg_rumor(rp, text)
-                .tags(tags)
-                .custom_created_at(ns.Timestamp.from_secs(int(time.time())))
-                .finalize_unsigned(ns.PublicKey.parse(sh)).ensure_id()
-            )
+            builder = _private_msg_rumor(rp, text).tags(tags).custom_created_at(ns.Timestamp.from_secs(int(time.time())))
+            unsigned = _unsigned(builder, ns.PublicKey.parse(sh))
             rumor_id = unsigned.id().to_hex()
+            if command_approval or (metadata or {}).get("is_approval_prompt"):
+                if command_approval:
+                    self._command_approvals[(rp_hex, rumor_id)] = command_approval
+                    while len(self._command_approvals) > 128:
+                        self._command_approvals.popitem(last=False)
+                try:
+                    relays = await asyncio.wait_for(self._target_relays(rp_hex), timeout=2)
+                except asyncio.TimeoutError:
+                    relays = self._fallback_relays or DEFAULT_RELAYS
+                # The gateway's approval timer is live. Do not queue stale prompts for retry.
+                await _publish_recipient_wrap(self._signer, rp_hex, unsigned, relays)
+                copy = asyncio.create_task(self._publish_sender_copy(unsigned))
+                self._prompt_copies.add(copy)
+                copy.add_done_callback(self._prompt_copies.discard)
+                return SendResult(success=True, message_id=rumor_id)
             relays = await self._target_relays(rp_hex)
             if picker:
                 # Picker state lives in this gateway process. Report immediate delivery so
@@ -1292,13 +1451,14 @@ class NostrDmAdapter(BasePlatformAdapter):
         unsigned = (ns.EventBuilder(ns.Kind(24242), "Upload Blob")
                     .tags([ns.Tag.parse(t) for t in auth_tags])
                     .custom_created_at(ns.Timestamp.from_secs(int(time.time()))))
-        signed = unsigned.finalize(self._signer)
+        signed = (unsigned.finalize(self._signer) if hasattr(unsigned, "finalize")
+                  else unsigned.sign_with_keys(self._keys))
         auth_event = {
             "id": signed.id().to_hex(),
             "pubkey": self._my_hex,
             "created_at": signed.created_at().as_secs(),
             "kind": signed.kind().as_u16(),
-            "tags": [t.to_vec() for t in signed.tags()],
+            "tags": _tag_vectors(signed),
             "content": signed.content(),
             "sig": signed.signature(),
         }
@@ -1410,10 +1570,10 @@ class NostrDmAdapter(BasePlatformAdapter):
             if reply_to:
                 tag_list.append(["e", reply_to])
             # NIP-17 file rumors use kind 15 and carry the attachment metadata as tags.
-            unsigned = (ns.EventBuilder(ns.Kind(15), url)
+            builder = (ns.EventBuilder(ns.Kind(15), url)
                         .tags([ns.Tag.parse(t) for t in tag_list])
-                        .custom_created_at(ns.Timestamp.from_secs(int(time.time())))
-                        .finalize_unsigned(ns.PublicKey.parse(self._my_hex)).ensure_id())
+                        .custom_created_at(ns.Timestamp.from_secs(int(time.time()))))
+            unsigned = _unsigned(builder, ns.PublicKey.parse(self._my_hex))
             rumor_id = unsigned.id().to_hex()
 
             recipients = [member for member in members if member != self._my_hex]
@@ -1501,10 +1661,10 @@ class NostrDmAdapter(BasePlatformAdapter):
                 tag_list.append(["e", reply_to])
             if room.get("subject"):
                 tag_list.append(["subject", room["subject"]])
-            unsigned = (ns.EventBuilder(ns.Kind(14), content[:MAX_MESSAGE_LENGTH])
+            builder = (ns.EventBuilder(ns.Kind(14), content[:MAX_MESSAGE_LENGTH])
                         .tags([ns.Tag.parse(t) for t in tag_list])
-                        .custom_created_at(ns.Timestamp.from_secs(int(time.time())))
-                        .finalize_unsigned(ns.PublicKey.parse(sh)).ensure_id())
+                        .custom_created_at(ns.Timestamp.from_secs(int(time.time()))))
+            unsigned = _unsigned(builder, ns.PublicKey.parse(sh))
             rumor_id = unsigned.id().to_hex()
             recipients = [member for member in members if member != sh]
             failure = await self._publish_multiple_recipients(unsigned, recipients)
@@ -1542,11 +1702,11 @@ def _standalone_send(pconfig=None, chat_id: str = "", message: str = "", **kwarg
         if not secret:
             return {"error": "NOSTR_DM_NSEC not set"}
         keys = _keys_from_secret(secret)
-        signer = keys
+        signer = _sdk_signer(keys)
         rp = ns.PublicKey.parse(_normalize_pubkey_hex(chat_id))
-        unsigned = _private_msg_rumor(rp, message[:MAX_MESSAGE_LENGTH]) \
-            .custom_created_at(ns.Timestamp.from_secs(int(time.time()))) \
-            .finalize_unsigned(keys.public_key()).ensure_id()
+        builder = _private_msg_rumor(rp, message[:MAX_MESSAGE_LENGTH]) \
+            .custom_created_at(ns.Timestamp.from_secs(int(time.time())))
+        unsigned = _unsigned(builder, keys.public_key())
         relays_env = _get_scoped_secret("NOSTR_DM_RELAYS") or ",".join(DEFAULT_RELAYS)
         relays = [r.strip() for r in relays_env.split(",") if r.strip()]
 
@@ -1593,7 +1753,7 @@ def register(ctx) -> None:
         adapter_factory=lambda cfg: NostrDmAdapter(cfg),
         check_fn=check_requirements,
         required_env=["NOSTR_DM_NSEC", "NOSTR_DM_OWNER_NPUB"],
-        install_hint="pip install 'nostr-sdk==0.45.2'",
+        install_hint="Install 'nostr-sdk>=0.44.8,<0.46' through the Hermes package manager",
         env_enablement_fn=_env_enablement,
         cron_deliver_env_var="NOSTR_DM_HOME_CHANNEL",
         allowed_users_env="NOSTR_DM_OWNER_NPUB",

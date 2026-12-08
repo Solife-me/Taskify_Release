@@ -397,7 +397,7 @@ reported crash cause; these transport regressions do not replace that verificati
   and explicit requirements share a variant at the highest confirmed floor, a saved variant
   survives reopening the outbox, and the Watch learns explicit gateway refusals.
 - The [Hermes plugin](../../integrations/hermes/README.md) and its regression tests live in the Taskify repo. The plugin retains its own manifest version and standalone ZIP. Plugin tests cover command argument tags, binding actions to encrypted replies, approval, delivery retries, and attachment cleanup.
-- iOS shows Approve and Deny beneath the latest matching Hermes command warning in a known bot DM. The warning stays readable and the buttons expire after ten minutes. Native tests cover matching the prompt and sending either decision. The Hermes integration must still validate and consume the encrypted `taskify-bot-ui` action `command-approval`, using the prompt rumor ID in both the action and the reply tag. The last action field is `approve` or `deny`, matching the slash command in the message.
+- iOS shows Approve and Deny beneath the latest Hermes command warning in a known bot DM and reads the expiry from the prompt. The Hermes plugin binds the encrypted reply to the prompt rumor and settles only its original native gateway request. Tests cover encrypted decisions, mismatches, replays, owner identity recovery within a profile, and SDK 0.44.8 and 0.45.2 compatibility.
 
 
 ### Independent relay retries

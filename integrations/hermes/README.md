@@ -28,7 +28,7 @@ fallback) over operator-approved routes, with configurable fallback relays.
 
 1. Copy (or symlink) this directory to `~/.hermes/plugins/nostr-dm-platform`.
 2. `python_dependencies` is declared in `plugin.yaml`:
-   `nostr-sdk>=0.45.2,<0.46` (skipped on Android: no wheels).
+   `nostr-sdk>=0.44.8,<0.46` (skipped on Android: no wheels).
    Install through Hermes' package manager, not raw pip.
 3. Set the options you need in `~/.hermes/.env`. Use [the environment template](.env.example) as a starting point.
    - `NOSTR_DM_NSEC` — bot private key (nsec or hex). **Required.**
@@ -57,6 +57,18 @@ tools, and the existing approval flow for gated tools. The owner retains full co
 
 ## Approval, delivery, and attachments
 
+In an owner DM, a current Hermes gateway can send Taskify an Approve or Deny prompt
+for its native command gate. Each button reply is encrypted and tied to the exact
+prompt and pending gateway request. Approve grants one execution. A late or repeated
+reply cannot settle a different request. Start a fresh approval after upgrading or
+restarting the gateway.
+
+The gateway needs its native `ExecApprovalPrompt` hook and request-bound approval
+resolver for the buttons. Plain `/approve` and `/deny` can still reach the gateway
+when the plugin has no family approval to handle. Taskify 1.0.1 build 238 recognizes
+the ten-minute wording, so set `approvals.timeout: 600` in the Hermes profile if
+using that build. The updated iOS client reads the configured time from the prompt.
+
 Use `/pending <id>` to review the complete operation, then `/approve <id>` to authorize
 one call with the same arguments in the original conversation. Credential fields are masked
 in the review and still bound to the approval. Older pending approvals and grants need to
@@ -66,7 +78,8 @@ Ordinary DMs, group replies, file messages, and scheduled sends persist a signed
 encrypted wrap for each recipient before trying delivery. The gateway retries only copies
 without a relay acknowledgement, with exponential backoff and seven days of retention.
 If the gateway is down when a scheduled send fails, pending copies wait for its next startup.
-Interactive picker listings remain immediate so the gateway can fall back to readable text.
+Interactive picker listings and live command approvals are sent immediately. Expired
+command prompts do not enter the durable retry queue.
 A relay acknowledgement records acceptance by the relay.
 
 Inbound plaintext is staged privately. It becomes available to Hermes only after the
@@ -111,7 +124,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.1.2
+version=0.1.3
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

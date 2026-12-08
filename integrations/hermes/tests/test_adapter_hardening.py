@@ -2,6 +2,7 @@ import asyncio
 import importlib.util
 import os
 import tempfile
+import threading
 import time
 import unittest
 from collections import OrderedDict
@@ -27,7 +28,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app = object.__new__(adapter.NostrDmAdapter)
         self.app._configured_owner = self.owner
         self.app._my_hex = self.bot.public_key().to_hex()
-        self.app._signer = self.bot
+        self.app._signer = adapter._sdk_signer(self.bot)
         self.app._roles = None
         self.app._fallback_relays = ["wss://relay.example"]
         self.app._peer_relays = []
@@ -110,16 +111,101 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(policy._module_level_pre_tool_call("terminal"))
 
         self.app.handle_message = AsyncMock(side_effect=receive_command)
-        rumor = adapter._private_msg_rumor(
-            self.bot.public_key(), "/sessions",
-        ).finalize_unsigned(self.owner_keys.public_key()).ensure_id()
+        rumor = adapter._unsigned(adapter._private_msg_rumor(self.bot.public_key(), "/sessions"),
+                                  self.owner_keys.public_key())
         with patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
             wrap = await adapter._build_recipient_wrap(
-                self.owner_keys, self.app._my_hex, rumor, self.app._fallback_relays,
+                adapter._sdk_signer(self.owner_keys), self.app._my_hex, rumor, self.app._fallback_relays,
             )
         await self.app._dispatch_wrap(wrap)
         self.app.handle_message.assert_awaited_once()
         self.assertIsNone(policy.get_actor())
+
+    async def test_encrypted_command_approval_settles_only_the_displayed_gateway_request(self):
+        from tools import approval
+
+        self.app._boot_ts = int(time.time())
+        self.app._groups = None
+        self.app._dedup_lock = None
+        self.app._processed_rumor_ids = set()
+        self.app._taskify_requests = OrderedDict()
+        self.app._command_approvals = OrderedDict()
+        self.app._prompt_copies = set()
+        self.app.config = SimpleNamespace(extra={})
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        session = "agent:main:nostr:dm:" + self.owner
+        entries = [SimpleNamespace(data={"request_id": request_id}, card_deny_only=True,
+                                   authority={"requester_id": self.owner, "approvers": []},
+                                   event=threading.Event(), result=None)
+                   for request_id in ("older-approval", "newer-approval")]
+
+        async def deliver_reply(parent, choice, *, text=None):
+            builder = adapter._private_msg_rumor(self.bot.public_key(), text or f"/{choice}")
+            rumor = adapter._unsigned(builder.tags([
+                ns.Tag.parse(["p", self.app._my_hex]), ns.Tag.parse(["e", parent]),
+                ns.Tag.parse(["taskify-bot-ui", "v1", "command-approval", parent, choice]),
+            ]), self.owner_keys.public_key())
+            wrap = await adapter._build_recipient_wrap(
+                adapter._sdk_signer(self.owner_keys), self.app._my_hex, rumor, self.app._fallback_relays,
+            )
+            await self.app._dispatch_wrap(wrap)
+
+        publish = AsyncMock(return_value="accepted")
+        with patch.dict(approval._gateway_queues, {session: entries.copy()}), \
+             patch.object(adapter, "_publish_recipient_wrap", publish), \
+             patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0), \
+             patch("gateway.platforms.base_exec_approval.approval_timeout_seconds", return_value=300), \
+             patch.object(adapter.time, "time", return_value=self.app._boot_ts):
+            self.assertTrue(self.app.supports_exec_approval_buttons())
+            prompts = []
+            for entry in entries:
+                result = await self.app.send_exec_approval(
+                    chat_id=self.owner, session_key=session, request_id=entry.data["request_id"],
+                    command="review this harmless test command", description="fixture",
+                    allow_permanent=False, allow_session=False,
+                )
+                self.assertTrue(result.success, result.error)
+                prompts.append(result.message_id)
+            self.assertNotEqual(*prompts)
+            self.app._publish_multiple_recipients.assert_not_awaited()
+            self.assertIn("If you don't answer within 5 minutes", publish.await_args.args[2].content())
+            self.app._source_session_key = lambda _: session
+            self.app.build_source = Mock()
+            self.assertTrue(self.app._is_native_approval_command(self.owner, "/approve"))
+            self.assertFalse(self.app._is_native_approval_command(self.owner, "/approve family-request"))
+            self.assertFalse(self.app._is_native_approval_command(self.peer, "/approve"))
+
+            await deliver_reply(prompts[1], "approve", text="/deny")
+            self.assertIsNone(entries[1].result)
+            await deliver_reply(prompts[1], "approve")
+            self.assertEqual(entries[1].result, "once")
+            self.assertTrue(entries[1].event.is_set())
+            self.assertIsNone(entries[0].result)
+            await deliver_reply(prompts[1], "deny")
+            self.assertIsNone(entries[0].result)
+            await deliver_reply(prompts[0], "deny")
+            self.assertEqual(entries[0].result, "deny")
+            await asyncio.gather(*self.app._prompt_copies)
+
+    async def test_owner_binding_recovers_only_for_authenticated_gateway_identity_in_its_profile(self):
+        from gateway.session_context import clear_session_vars, set_session_vars
+
+        with patch.object(policy, "_profile_key", return_value="test-profile") as profile:
+            release = policy.bind_profile_owner(self.owner)
+            tokens = set_session_vars(platform="nostr", user_id=self.owner)
+            try:
+                self.assertIsNone(policy._module_level_pre_tool_call("read_file"))
+                profile.return_value = "other-profile"
+                self.assertEqual(policy._module_level_pre_tool_call("read_file")["action"], "block")
+                profile.return_value = "test-profile"
+                token = policy.set_actor(self.peer, owner=self.owner)
+                try:
+                    self.assertEqual(policy._module_level_pre_tool_call("read_file")["action"], "block")
+                finally:
+                    policy.reset_actor(token)
+            finally:
+                clear_session_vars(tokens)
+                release()
 
     async def test_group_attachment_passes_its_rumor_id(self):
         room = "room"
@@ -160,14 +246,16 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
     async def test_discovery_uses_signed_approved_routes_and_configured_fallback(self):
         keys = ns.Keys.generate()
         recipient = keys.public_key().to_hex()
-        event = ns.EventBuilder(ns.Kind(10050), "").tags([
+        builder = ns.EventBuilder(ns.Kind(10050), "").tags([
             ns.Tag.parse(["relay", "wss://unknown.example"]),
             ns.Tag.parse(["relay", "wss://approved.example/inbox"]),
-        ]).finalize(keys)
+        ])
+        event = builder.finalize(keys) if hasattr(builder, "finalize") else builder.sign_with_keys(keys)
         self.app._peer_relays = ["wss://approved.example/inbox"]
-        self.app._relays_client = SimpleNamespace(fetch_events=AsyncMock(return_value=[event]))
+        self.app._relays_client = SimpleNamespace()
         self.app._inbox_relay_cache, self.app._inbox_cache_ts = {}, {}
-        relays = await adapter.NostrDmAdapter._target_relays(self.app, recipient)
+        with patch.object(adapter, "_fetch_events", AsyncMock(return_value=[event])):
+            relays = await adapter.NostrDmAdapter._target_relays(self.app, recipient)
         self.assertEqual(relays, ["wss://approved.example/inbox", "wss://relay.example"])
 
     async def test_payload_delivery_requires_ack_and_closes_relay_client(self):
@@ -192,7 +280,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._target_relays = AsyncMock(side_effect=[["wss://owner.example"], ["wss://peer.example"]])
         publish = AsyncMock(side_effect=["wrap-one", OSError("rejected")])
         with patch.object(adapter, "_send_wrap", publish), patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
-            rumor = adapter._private_msg_rumor(self.bot.public_key(), "test").finalize_unsigned(self.bot.public_key()).ensure_id()
+            rumor = adapter._unsigned(adapter._private_msg_rumor(self.bot.public_key(), "test"), self.bot.public_key())
             status = await self.app._publish_multiple_recipients(rumor, [self.owner, self.peer])
         self.assertIn("1 of 2", status)
         self.assertEqual([call.args[-1] for call in publish.await_args_list],

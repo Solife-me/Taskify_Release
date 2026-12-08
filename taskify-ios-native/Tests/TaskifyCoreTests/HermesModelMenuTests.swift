@@ -133,6 +133,13 @@ extension HermesModelMenuTests {
         XCTAssertEqual(approval.actionTag(for: .deny), ["taskify-bot-ui", "v1", "command-approval", latest.id, "deny"])
         XCTAssertNil(HermesCommandApproval.latest(in: [latest], botPublicKey: "untrusted"))
 
+        for (window, seconds) in [("5 minutes", 300.0), ("90 seconds", 90), ("1 hour", 3_600)] {
+            var configured = latest
+            configured.content = warning.replacingOccurrences(of: "10 minutes", with: window)
+            XCTAssertEqual(HermesCommandApproval.latest(in: [configured], botPublicKey: Self.peer)?.expiresAt,
+                           Date(timeIntervalSince1970: 2 + seconds))
+        }
+
         let quote = message(id: "quote", content: "Here is the warning:\n\(warning)", incoming: true, createdAt: 3)
         XCTAssertNil(HermesCommandApproval.latest(in: [quote], botPublicKey: Self.peer))
 

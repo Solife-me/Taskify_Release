@@ -60,6 +60,30 @@ def get_actor() -> Optional[str]:
     return _actor_context.get()[0]
 
 
+_profile_owners: dict[str, tuple[str, object]] = {}
+
+
+def _profile_key() -> str:
+    try:
+        from hermes_constants import hermes_home_key
+    except ImportError:
+        return os.path.realpath(ROLES_DIR)
+    return hermes_home_key()
+
+
+def bind_profile_owner(owner: str):
+    """Register the adapter's configured owner for authenticated gateway turns in this profile."""
+    profile = _profile_key()
+    binding = (owner, object())
+    _profile_owners[profile] = binding
+
+    def release():
+        if _profile_owners.get(profile) is binding:
+            del _profile_owners[profile]
+
+    return release
+
+
 def restricted_role(hex_pk: Optional[str]) -> Optional[str]:
     """The stored restricted role of a pubkey, or None (owner/unknown)."""
     if not hex_pk:
@@ -729,24 +753,35 @@ def hook_registered() -> bool:
 
 
 def _nostr_tool_actor(task_id, session_id, platform):
-    actor = get_actor()
+    actor, owner, _ = _actor_context.get()
+    if actor:
+        return actor, owner, True
     ids = [str(value or "") for value in (session_id, task_id)]
     is_nostr = platform in ("nostr", "nostr-friend") or any(
         "nostr" in value.split(":") or value.startswith("friend-lane-") for value in ids
     )
     try:
-        from gateway.session_context import get_session_env
-        current_platform = get_session_env("HERMES_SESSION_PLATFORM")
-        if current_platform in ("nostr", "nostr-friend"):
-            source_actor = get_session_env("HERMES_SESSION_ACTOR_ID") or get_session_env("HERMES_SESSION_USER_ID")
-            return source_actor or actor, True
+        from gateway.session_context import bound_session_env
     except ImportError:
-        pass
-    if actor:
-        return actor, True
+        # Older gateways also expose a ContextVar-backed reader, but it can fall back to os.environ.
+        try:
+            from gateway.session_context import get_session_env
+        except ImportError:
+            return None, None, is_nostr
+
+        def bound_session_env(name):
+            value = get_session_env(name)
+            return value if value != os.environ.get(name) else ""
+
+    current_platform = bound_session_env("HERMES_SESSION_PLATFORM")
+    if current_platform in ("nostr", "nostr-friend"):
+        source_actor = bound_session_env("HERMES_SESSION_ACTOR_ID") or bound_session_env("HERMES_SESSION_USER_ID")
+        # The isolated friend lane never inherits owner authority from a profile.
+        binding = _profile_owners.get(_profile_key()) if current_platform == "nostr" else None
+        return _norm_hex(source_actor), binding[0] if binding else None, True
     # Without a gateway actor or propagated ContextVar, a session key is not
     # enough to prove who initiated this tool call, especially in shared rooms.
-    return None, is_nostr
+    return None, None, is_nostr
 
 
 FAMILY_UNATTENDED_TOOLS = {"read_file", "search_files", "web_search", "web_extract"}
@@ -754,10 +789,10 @@ FAMILY_UNATTENDED_TOOLS = {"read_file", "search_files", "web_search", "web_extra
 
 def _module_level_pre_tool_call(tool_name: str, args=None, task_id="", session_id="", **kw):
     platform = kw.get("platform") or kw.get("session_platform")
-    actor, is_nostr = _nostr_tool_actor(task_id, session_id, getattr(platform, "value", platform))
+    actor, owner, is_nostr = _nostr_tool_actor(task_id, session_id, getattr(platform, "value", platform))
     if not is_nostr:
         return None
-    role = resolve_role(actor, _actor_context.get()[1])
+    role = resolve_role(actor, owner)
     if role == "owner":
         return None
     if role == "friend" and tool_name in FRIEND_ALLOWED:
@@ -919,6 +954,9 @@ def parse_approval_command(text: str, sender_hex: str, owner_hex: Optional[str])
         # A non-owner's "yes"/"no" is ordinary chat and must reach the agent; only an
         # explicit /approve or /deny from them earns the refusal.
         return None if bare else "Approvals are owner-only."
+
+    if len(parts) == 1 and parts[0] in ("/approve", "/deny") and not store.pending():
+        return None  # Let the gateway handle its separate native command approval.
 
     if parts[0] in ("/pending", "/approvals"):
         try:
