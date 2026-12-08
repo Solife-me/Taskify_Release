@@ -112,6 +112,43 @@ final class HermesModelMenuTests: XCTestCase {
 }
 
 extension HermesModelMenuTests {
+    func testCommandApprovalUsesTheLatestPromptAndBindsTheDecision() throws {
+        let warning = """
+        ⚠️ **Hermes wants to run a command that needs your OK**
+
+        Reply `/approve` to run it once, or `/deny` to cancel.
+        If you don't answer within 10 minutes it will NOT run.
+
+        Why it was flagged: Write to protected agent-instruction file(s): SOUL.md.
+        ```
+        <write to SOUL.md>
+        ```
+        """
+        let earlier = message(id: String(repeating: "d", count: 64), content: warning, incoming: true, createdAt: 1)
+        let latest = message(id: Self.menuID, content: warning, incoming: true, createdAt: 2)
+        let approval = try XCTUnwrap(HermesCommandApproval.latest(in: [earlier, latest], botPublicKey: Self.peer))
+        XCTAssertEqual(approval.messageID, latest.id)
+        XCTAssertEqual(approval.expiresAt, Date(timeIntervalSince1970: 602))
+        XCTAssertEqual(approval.actionTag(for: .approve), ["taskify-bot-ui", "v1", "command-approval", latest.id, "approve"])
+        XCTAssertEqual(approval.actionTag(for: .deny), ["taskify-bot-ui", "v1", "command-approval", latest.id, "deny"])
+        XCTAssertNil(HermesCommandApproval.latest(in: [latest], botPublicKey: "untrusted"))
+
+        let quote = message(id: "quote", content: "Here is the warning:\n\(warning)", incoming: true, createdAt: 3)
+        XCTAssertNil(HermesCommandApproval.latest(in: [quote], botPublicKey: Self.peer))
+
+        var decision = message(id: "decision", content: "/deny", incoming: false, createdAt: 3)
+        decision.replyToEventID = earlier.id
+        XCTAssertEqual(HermesCommandApproval.latest(in: [earlier, latest, decision], botPublicKey: Self.peer), approval)
+        decision.replyToEventID = latest.id
+        decision.deliveryState = .queued
+        XCTAssertNil(HermesCommandApproval.latest(in: [earlier, latest, decision], botPublicKey: Self.peer))
+        decision.deliveryState = .failed
+        XCTAssertEqual(HermesCommandApproval.latest(in: [earlier, latest, decision], botPublicKey: Self.peer), approval)
+        decision.deliveryState = .sent
+        decision.replyToEventID = nil
+        XCTAssertNil(HermesCommandApproval.latest(in: [earlier, latest, decision], botPublicKey: Self.peer))
+    }
+
     private static let listingText = """
     Current: `deepseek-v4.1-flash:cloud` on custom:local
 

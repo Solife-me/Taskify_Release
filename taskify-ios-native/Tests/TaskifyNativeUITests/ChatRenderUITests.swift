@@ -27,6 +27,32 @@ final class ChatRenderUITests: XCTestCase {
 }
 
 extension ChatRenderUITests {
+    func testHermesCommandApprovalButtonsSendDecisionAndCloseThePrompt() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_INITIAL_TAB"] = "chat"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_LOCAL_SENDS"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_HERMES_APPROVAL"] = "1"
+
+        for (title, command) in [("Approve", "/approve"), ("Deny", "/deny")] {
+            app.launch()
+            let contact = app.staticTexts["UI Test Contact"].firstMatch
+            XCTAssertTrue(contact.waitForExistence(timeout: 15))
+            contact.tap()
+
+            let button = app.buttons[title]
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons[title == "Approve" ? "Deny" : "Approve"].exists)
+            button.tap()
+
+            XCTAssertTrue(app.staticTexts[command].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.buttons["Approve"].exists)
+            XCTAssertFalse(app.buttons["Deny"].exists)
+            app.terminate()
+        }
+    }
+
     func testHermesModelMenuUsesStockPreviewAndSwitchesModel() throws {
         let app = XCUIApplication()
         app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"

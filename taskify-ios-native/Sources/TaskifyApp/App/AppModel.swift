@@ -5869,6 +5869,33 @@ final class AppModel {
             ))
             snapshot.directMessages = messages
         }
+        if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_HERMES_APPROVAL"] == "1" {
+            botCommandsCache.save([BotCommand(name: "status", description: "Show session status")], for: peerPublicKey)
+            botCommandsVersion += 1
+            let now = Int(Date.now.timeIntervalSince1970)
+            let warning = """
+            ⚠️ **Hermes wants to run a command that needs your OK**
+
+            Reply `/approve` to run it once, or `/deny` to cancel.
+            If you don't answer within 10 minutes it will NOT run.
+
+            Why it was flagged: Write to protected agent-instruction file(s): SOUL.md.
+            ```
+            <write to SOUL.md>
+            ```
+            """
+            var messages = snapshot.directMessages ?? []
+            messages.append(NostrDirectMessage(
+                rumorEventID: String(repeating: "e", count: 64),
+                wrapEventID: String(repeating: "f", count: 64),
+                peerPublicKey: peerPublicKey,
+                senderPublicKey: peerPublicKey,
+                content: warning,
+                createdAt: now,
+                isIncoming: true
+            ))
+            snapshot.directMessages = messages
+        }
         snapshot.directMessageReadAt = [:]
         snapshot.directMessageArchivedAt = [:]
         snapshot.directMessageDeletedEventIDs = [:]

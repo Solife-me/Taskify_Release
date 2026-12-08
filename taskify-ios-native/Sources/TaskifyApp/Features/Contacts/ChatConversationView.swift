@@ -76,6 +76,7 @@ struct ChatConversationPresentation {
     let hermesMenusByListingMessageID: [String: HermesModelMenuProjection]
     /// Verified-bot Hermes session listings keyed by the visible `/sessions` response.
     let hermesSessionsByListingMessageID: [String: HermesSessionListing]
+    let hermesCommandApproval: HermesCommandApproval?
 }
 
 /// A conversation owns only its current snapshot projection and a bounded amount of parsed
@@ -87,6 +88,7 @@ final class ChatConversationRenderCache: Equatable {
         let revision: Int
         let identity: String
         let peer: String
+        let isBotConversation: Bool
     }
 
     private final class DocumentBox: NSObject {
@@ -121,9 +123,10 @@ final class ChatConversationRenderCache: Equatable {
         revision: Int,
         identity: String,
         peer: String,
+        isBotConversation: Bool,
         build: () -> ChatConversationPresentation
     ) -> ChatConversationPresentation {
-        let nextKey = Key(revision: revision, identity: identity, peer: peer)
+        let nextKey = Key(revision: revision, identity: identity, peer: peer, isBotConversation: isBotConversation)
         if key == nextKey, let currentPresentation { return currentPresentation }
         if let key, key.identity != identity || key.peer != peer { clear() }
         let value = build()
@@ -496,6 +499,7 @@ struct DirectMessageConversationView: View {
     }
     @State private var botCommandMenuHeight: CGFloat = 0
     @State private var botCommandMenuOverride: Bool?
+    @State private var isSendingHermesApproval = false
     let peerPublicKey: String
     let initialTimelineItemID: String?
     var onClose: (() -> Void)? = nil
@@ -554,12 +558,15 @@ struct DirectMessageConversationView: View {
             }
     }
     private var presentation: ChatConversationPresentation {
-        renderCache.presentation(
+        let isBotConversation = group == nil && !isSelfConversation && model.isBot(publicKey: peerPublicKey)
+        return renderCache.presentation(
             revision: model.conversationRevision,
             identity: model.identityPublicKey,
             peer: peerPublicKey,
-            build: makePresentation
-        )
+            isBotConversation: isBotConversation
+        ) {
+            makePresentation(isBotConversation: isBotConversation)
+        }
     }
 
     private var timeline: [ChatTimelineItem] { presentation.timeline }
@@ -575,7 +582,7 @@ struct DirectMessageConversationView: View {
         return Array(completeTimeline.suffix(min(requestedCount, completeTimeline.count)))
     }
 
-    private func makePresentation() -> ChatConversationPresentation {
+    private func makePresentation(isBotConversation: Bool) -> ChatConversationPresentation {
         let buildStart = CACurrentMediaTime()
         defer { TaskifyPerfMonitor.shared.recordChatTimelineBuild(seconds: CACurrentMediaTime() - buildStart) }
         let messages = messages
@@ -589,7 +596,7 @@ struct DirectMessageConversationView: View {
         )
         let hermesProjection = HermesModelPickerProjection.project(
             messages: messages,
-            enabled: group == nil && model.isBot(publicKey: peerPublicKey)
+            enabled: isBotConversation
         )
         let items =
             messages.filter {
@@ -668,7 +675,9 @@ struct DirectMessageConversationView: View {
             photoStacks: photoStacks.stacks,
             stackedMessageIDs: photoStacks.stackedMessageIDs,
             hermesMenusByListingMessageID: hermesProjection.menusByListingMessageID,
-            hermesSessionsByListingMessageID: hermesProjection.sessionsByListingMessageID
+            hermesSessionsByListingMessageID: hermesProjection.sessionsByListingMessageID,
+            hermesCommandApproval: isBotConversation
+                ? HermesCommandApproval.latest(in: messages, botPublicKey: peerPublicKey) : nil
         )
     }
     private var isStranger: Bool {
@@ -1362,6 +1371,10 @@ struct DirectMessageConversationView: View {
                         }
                     }
                 }
+                    if let approval = presentation.hermesCommandApproval,
+                       approval.messageID == message.id, !isBlocked {
+                        hermesApprovalButtons(for: approval)
+                    }
                 }
             case let .sharedTask(sharedTask):
                 SharedTaskChatCard(
@@ -1392,6 +1405,69 @@ struct DirectMessageConversationView: View {
         }
         .id(item.id)
     }
+
+    private func hermesApprovalButtons(for approval: HermesCommandApproval) -> some View {
+        TimelineView(.explicit([Date.now, approval.expiresAt].sorted())) { _ in
+            if Date.now < approval.expiresAt {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        hermesApprovalButton("Approve", icon: "checkmark", decision: .approve, for: approval)
+                        hermesApprovalButton("Deny", icon: "xmark", decision: .deny, for: approval)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        hermesApprovalButton("Approve", icon: "checkmark", decision: .approve, for: approval)
+                        hermesApprovalButton("Deny", icon: "xmark", decision: .deny, for: approval)
+                    }
+                }
+                .disabled(isSendingHermesApproval)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 4)
+            }
+        }
+    }
+
+    private func hermesApprovalButton(
+        _ title: LocalizedStringKey,
+        icon: String,
+        decision: HermesCommandApproval.Decision,
+        for approval: HermesCommandApproval
+    ) -> some View {
+        Button {
+            sendHermesApproval(decision, for: approval)
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 6)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+    }
+
+    private func sendHermesApproval(_ decision: HermesCommandApproval.Decision, for approval: HermesCommandApproval) {
+        guard !isSendingHermesApproval, !isBlocked, Date.now < approval.expiresAt,
+              presentation.hermesCommandApproval == approval else { return }
+
+        isSendingHermesApproval = true
+        let account = model.identityPublicKey
+        Task {
+            defer { isSendingHermesApproval = false }
+            guard model.identityPublicKey == account, !isBlocked, Date.now < approval.expiresAt,
+                  presentation.hermesCommandApproval == approval else { return }
+            do {
+                try await model.sendDirectMessage(
+                    to: peerPublicKey,
+                    content: decision.rawValue,
+                    replyToEventID: approval.messageID,
+                    additionalTags: [approval.actionTag(for: decision)],
+                    onLocalEcho: { sentMessageScrollRequest += 1 }
+                )
+            } catch {
+                model.errorMessage = error.localizedDescription
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+            }
+        }
+    }
+
     private func earlierTimelineLoader(
         completeTimeline: [ChatTimelineItem],
         currentTimeline: [ChatTimelineItem],
