@@ -153,6 +153,7 @@ function CardComponent({
   trailing,
   creatorName,
   creatorInitials,
+  creatorPicture,
   onComplete,
   onEdit,
   onDropBefore,
@@ -177,6 +178,7 @@ function CardComponent({
   trailing?: React.ReactNode;
   creatorName?: string;
   creatorInitials?: string;
+  creatorPicture?: string;
   syncPending?: boolean;
   onComplete: (from?: DOMRect) => void;
   onEdit: () => void;
@@ -203,6 +205,8 @@ function CardComponent({
   const titleRef = useRef<HTMLDivElement>(null);
   const [overBefore, setOverBefore] = useState(false);
   const [isStacked, setIsStacked] = useState(false);
+  const [failedCreatorPicture, setFailedCreatorPicture] = useState<string>();
+  const visibleCreatorPicture = creatorPicture === failedCreatorPicture ? undefined : creatorPicture;
   const iconSizeStyle = useMemo(() => ({ '--icon-size': '1.85rem' } as React.CSSProperties), []);
   const visibleSubtasks = useMemo(() => (
     hideCompletedSubtasks
@@ -475,12 +479,21 @@ function CardComponent({
             ) : null}
             {creatorName && (
               <span
-                className="contact-avatar !w-6 !h-6 !text-xs"
+                className={`contact-avatar !w-6 !h-6 !text-xs${visibleCreatorPicture ? " contact-avatar--image" : ""}`}
                 role="img"
                 aria-label={`Created by ${creatorName}`}
                 title={`Created by ${creatorName}`}
               >
-                {creatorInitials}
+                {visibleCreatorPicture ? (
+                  <img
+                    className="contact-avatar__img"
+                    src={visibleCreatorPicture}
+                    alt=""
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    onError={() => setFailedCreatorPicture(visibleCreatorPicture)}
+                  />
+                ) : creatorInitials}
               </span>
             )}
             {trailing}

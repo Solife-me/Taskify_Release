@@ -420,4 +420,5 @@ reported crash cause; these transport regressions do not replace that verificati
 ### Web board task attribution
 
 - Regression tests cover matching a synced task creator to a saved contact, resolving an
-  unsaved creator's current public profile, and displaying a key-based badge before a name loads.
+  unsaved creator's current public profile, showing contact photos on task cards, and
+  falling back to initials or a public-key badge when profile details are unavailable.

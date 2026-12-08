@@ -238,8 +238,10 @@ App.tsx (mount)
 ```
 
 On shared boards, the web app resolves the creator from the task's saved public key.
-The badge uses the saved contact name, then the creator's public profile. If neither
-has a name, the badge and tooltip identify the creator by their public key.
+The badge displays the photo from the saved contact or the creator's public profile.
+Initials appear when the photo is missing or fails to load. The tooltip uses the saved
+contact name or the public profile name. When no name is available, the public key
+identifies the creator.
 
 ### Step-by-Step (Agent path)
 

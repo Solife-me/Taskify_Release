@@ -330,7 +330,7 @@ import {
   describeTaskCreator,
   indexTaskCreatorContacts,
   taskCreatorContactName,
-  useTaskCreatorProfileNames,
+  useTaskCreatorProfiles,
 } from "./ui/task/taskCreator";
 import type { TaskBountyExtension } from "./ui/task/taskBountyExtension";
 import { useUpcomingPreferences } from "./domains/upcoming/upcomingPreferences";
@@ -3062,7 +3062,9 @@ export default function App() {
     const authors = new Set<string>();
     for (const task of tasksForBoard) {
       const author = creatorKeyFor(task);
-      if (author && author !== nostrPK && !taskCreatorContactName(taskCreatorContacts.get(author))) {
+      if (!author) continue;
+      const contact = taskCreatorContacts.get(author);
+      if (!contact?.picture?.trim() || (author !== nostrPK && !taskCreatorContactName(contact))) {
         authors.add(author);
       }
     }
@@ -3071,7 +3073,7 @@ export default function App() {
   const fetchTaskCreatorProfiles = useCallback((authors: string[]) => (
     ensureInboxPool().querySync(inboxRelays, { kinds: [0], authors })
   ), [ensureInboxPool, inboxRelays]);
-  const taskCreatorProfileNames = useTaskCreatorProfileNames(taskCreatorProfileAuthors, fetchTaskCreatorProfiles);
+  const taskCreatorProfiles = useTaskCreatorProfiles(taskCreatorProfileAuthors, fetchTaskCreatorProfiles);
   const creatorFor = useCallback((task: Task) => {
     const author = creatorKeyFor(task);
     if (!author) return undefined;
@@ -3080,11 +3082,12 @@ export default function App() {
       nostrPK,
       taskCreatorContacts.get(author),
       shortenNpub(toNpub(author)),
-      taskCreatorProfileNames.get(author),
+      taskCreatorProfiles.get(author),
     );
-  }, [creatorKeyFor, nostrPK, shortenNpub, taskCreatorContacts, taskCreatorProfileNames, toNpub]);
+  }, [creatorKeyFor, nostrPK, shortenNpub, taskCreatorContacts, taskCreatorProfiles, toNpub]);
   const creatorNameFor = useCallback((task: Task) => creatorFor(task)?.name, [creatorFor]);
   const creatorInitialsFor = useCallback((task: Task) => creatorFor(task)?.initials, [creatorFor]);
+  const creatorPictureFor = useCallback((task: Task) => creatorFor(task)?.picture, [creatorFor]);
   const taskView = useMemo<TaskView>(() => ({
     isSelectionMode,
     selectedItemIds,
@@ -3093,6 +3096,7 @@ export default function App() {
     runningStreakFor,
     creatorNameFor,
     creatorInitialsFor,
+    creatorPictureFor,
     showStreaks: settings.streaksEnabled,
     hideCompletedSubtasks: settings.hideCompletedSubtasks,
     completedTab: settings.completedTab,
@@ -3102,6 +3106,7 @@ export default function App() {
     boardMap,
     creatorNameFor,
     creatorInitialsFor,
+    creatorPictureFor,
     isSelectionMode,
     pendingNostrCalendarEventIds,
     pendingNostrTaskIds,
