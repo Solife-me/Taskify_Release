@@ -103,7 +103,6 @@ export function RailBoardList({
               >
                 <BoardGlyph kind={board.kind} />
                 <span className="rail-boards__name">{board.name}</span>
-                {board.nostr?.boardId && <span className="rail-boards__shared" title="Shared board" aria-label="Shared" />}
               </button>
             );
           })
