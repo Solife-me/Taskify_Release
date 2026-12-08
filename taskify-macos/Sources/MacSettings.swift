@@ -88,6 +88,14 @@ struct MacSettingsView: View {
                     }
                     Text("Older messages are removed from this device's local history. This does not affect what other clients or relays retain.")
                         .font(.caption).foregroundStyle(.secondary)
+                    Picker("Keep message attachments", selection: Binding(
+                        get: { model.chatAttachmentRetention },
+                        set: { model.setChatAttachmentRetention($0) }
+                    )) {
+                        ForEach(ChatAttachmentRetention.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    Text("For new Blossom uploads, Temporary uses the server’s standard retention. Forever requires protected storage.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Devotional") {
                     Toggle("Scripture Memory", isOn: Binding(get: { model.scriptureMemoryEnabled },

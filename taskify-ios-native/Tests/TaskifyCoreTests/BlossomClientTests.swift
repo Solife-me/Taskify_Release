@@ -59,6 +59,40 @@ final class BlossomClientTests: XCTestCase {
         XCTAssertFalse(event.tags.contains { $0.first == "retention" })
     }
 
+    func testEncryptedUploadSignsStandardAndProtectedChatRetention() async throws {
+        let file = try AttachmentFiles.write(Data("ciphertext fixture".utf8))
+        defer { try? FileManager.default.removeItem(at: file) }
+        let server = TaskifyFileServerList.defaultEncryptedServer
+
+        for (policy, tag) in [(ChatAttachmentRetention.temporary, "standard"), (.forever, "protected")] {
+            let prepared = try await EncryptedFileUpload.prepare(file: file, filename: "blob.bin", server: server,
+                privateKey: testPrivateKey, blossomRetention: policy.blossomRequest)
+            let header = try XCTUnwrap(prepared.request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertEqual(try decodedEvent(from: header).tags.filter { $0.first == "retention" }, [["retention", tag]])
+        }
+
+        let prepared = try await EncryptedFileUpload.prepare(file: file, filename: "blob.bin", server: server,
+            privateKey: testPrivateKey)
+        let header = try XCTUnwrap(prepared.request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertTrue(try decodedEvent(from: header).tags.contains(["retention", "prefer-protected"]))
+    }
+
+    func testShareTransferPersistsChatRetentionAndDecodesLegacyJobs() throws {
+        let recipient = ShareRecipient(id: "recipient", name: "Recipient", members: [], isGroup: false,
+            discoveryRelays: [])
+        let account = ShareAccount(publicKey: "sender", recipients: [recipient],
+            server: TaskifyFileServerList.defaultEncryptedServer, senderRelays: [], chatAttachmentRetention: .temporary)
+        let job = ShareTransfer(account: account, recipient: recipient)
+        let encoded = try JSONEncoder().encode(job)
+        let decoded = try JSONDecoder().decode(ShareTransfer.self, from: encoded)
+        XCTAssertEqual(decoded.blossomRetention, .standard)
+
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "chatAttachmentRetention")
+        let legacyJob = try JSONDecoder().decode(ShareTransfer.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertEqual(legacyJob.blossomRetention, .preferProtected)
+    }
+
     func testAuthHeaderIsBase64URLEncodedWithoutPadding() throws {
         let header = try BlossomClient.authHeader(privateKey: testPrivateKey, sha256Hex: "deadbeef")
         let token = String(header.dropFirst("Nostr ".count))

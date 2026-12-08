@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import TaskifyCore
 
@@ -9,7 +10,16 @@ enum MacUITestFixture {
     static let taskTitle = "Open this task from a deep link"
     static let chatPeerPublicKey = String(repeating: "2", count: 64)
 
+    @MainActor
     static func prepare(_ configuration: MacUITestRuntimeConfiguration) throws {
+        if let value = ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_PNG_PASTEBOARD"],
+           let png = Data(base64Encoded: value) {
+            // Keep the raw PNG fixture in the test host's own pasteboard session.
+            let item = NSPasteboardItem()
+            item.setData(png, forType: .png)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects([item])
+        }
         let files = FileManager.default
         if configuration.resetsStore,
            files.fileExists(atPath: configuration.rootDirectory.path) {

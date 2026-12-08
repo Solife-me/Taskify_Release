@@ -67,7 +67,7 @@ The panel's identity is tied to the extension's ID, so the key you sign in with 
 is. To keep the same ID across machines, put the public key in `public/manifest.json`:
 
 ```json
-"key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKC..."
+"key": "<base64-encoded public key>"
 ```
 
 ---

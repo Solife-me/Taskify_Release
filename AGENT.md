@@ -224,10 +224,9 @@ is public and contains both architectures before changing the StartOS image pin.
   smoke test after changing Mac sources or any shared iOS-app source in the generator manifest.
   The UI-test configuration has a different bundle id, session-scoped temporary store/outbox and
   Keychain service, and starts no relays. CI runs all four gates on the Xcode
-  27 runner; the UI gate currently contains twelve isolated smoke tests, including the local
-  Spotlight-index/open/remove lifecycle and raw-image paste in both attachment composers. The
-  first smoke also terminates the app, invokes Add Task and Remind Me out of process through
-  `AppIntentsTesting`, relaunches, and verifies the saved tasks.
+  27 runner. The unsigned UI gate covers isolated app-host smoke tests including
+  task deep links. The Spotlight and terminated-app Shortcut tests use `AppIntentsTesting`
+  on a developer Mac with the app and test runner signed by the same team.
 - Mac builds publish the shared Add Task and Remind Me App Shortcuts in every configuration
   (`TASKIFY_MAC_SHORTCUTS`, set by `generate-project.py`), and on macOS 27 the reminders App Schema
   intents too (not in `UITest`, whose store is isolated). The terminated-app smoke invokes both Add
@@ -326,7 +325,7 @@ is public and contains both architectures before changing the StartOS image pin.
 | `taskify-core/tests/taskify-links-core.test.ts`, `taskify-ios-native/Tests/TaskifyCoreTests/TaskifyWidgetLinkTests.swift` | Cross-client links | Both read `taskify-core/fixtures/taskify-link-vectors.json`: the upcoming, boards, task, event and quick-add app-link grammar; core also round-trips their canonical web paths |
 | `taskify-core/tests/file-servers-core.test.ts`, `taskify-ios-native/Tests/TaskifyCoreTests/FileServerUploadVectorTests.swift` | Cross-client encrypted file uploads | Shared vectors cover the Blossom default, legacy server matching, fixed upload routes, Originless response URL resolution, and publishing an https server's cleartext blob URLs as https |
 | `src/ui/settings/StorageSection.test.tsx`, `src/lib/blossomStorage.test.ts` | PWA Blossom storage | Prepaid purchases, top-ups, restarts, quantity limits, invoice recovery, settlement refresh, and exact NIP-98 payloads for both checkout versions |
-| `Tests/TaskifyCoreTests/BlossomStoragePurchaseClientTests.swift` | Native Blossom storage | Signed storage requests, catalog compatibility and a separate HTTPS origin for Apple Sandbox checkout |
+| `Tests/TaskifyCoreTests/BlossomStoragePurchaseClientTests.swift` | Native Blossom storage | Signed storage requests, catalog compatibility, renewal windows, and a separate HTTPS origin for Apple Sandbox checkout |
 | `src/domains/tasks/settingsHook.test.tsx`, `taskify-cli/tests/config-command.test.ts` | Encrypted file server upgrade | Upgrades the former Originless default, preserves custom servers, and allows an explicit return to Originless. The PWA also covers older synced settings and a new synced selection. |
 | `taskify-core/tests/event-invitation-vectors.test.ts`, `taskify-ios-native/Tests/TaskifyCoreTests/EventInvitationVectorTests.swift` | Calendar invitation secrets across clients | Both read `taskify-core/fixtures/event-invitation-vectors.json`: a token per invitee (sender excluded, spellings merged, removed invitees dropped, existing tokens kept) and the event key kept unless malformed; the PWA and CLI call `planEventInvitations` |
 | `taskify-core/tests/calendar-rsvp-vectors.test.ts`, `taskify-ios-native/Tests/TaskifyCoreTests/CalendarRsvpVectorTests.swift` | Event RSVPs across clients | Both read `taskify-core/fixtures/calendar-rsvp-vectors.json`: an attendee's kind 30312 tags and payload, the organizer's acceptance check (kind, author, address, payload, event id, then the event's or the board-derived token), the board-derived token, and the newest response per attendee; the PWA and CLI call `calendarRsvp.ts` |

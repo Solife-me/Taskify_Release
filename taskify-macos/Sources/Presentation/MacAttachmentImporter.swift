@@ -16,6 +16,11 @@ struct MacAttachmentTransferPayload: Transferable, Sendable {
         ProxyRepresentation(importing: { (url: URL) in
             MacAttachmentTransferPayload(source: .file(url))
         })
+        // PasteButton queries the pasteboard before it loads the transfer. List PNG explicitly
+        // for applications that advertise only the concrete clipboard type.
+        DataRepresentation(importedContentType: .png) {
+            MacAttachmentTransferPayload(source: .rawImage($0))
+        }
         DataRepresentation(importedContentType: .image) {
             MacAttachmentTransferPayload(source: .rawImage($0))
         }

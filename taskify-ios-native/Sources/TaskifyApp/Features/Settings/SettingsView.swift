@@ -13,12 +13,14 @@ struct SettingsView: View {
     private static let developerGroupTitle = "Developer settings"
 
     @Environment(AppModel.self) private var model
+    @Environment(BlossomRenewals.self) private var blossomRenewals
     @EnvironmentObject private var wallet: WalletViewModel
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var watchBridge = TaskifyWatchBridge.shared
     @Binding private var watchSetupRequestID: UUID?
     private let requestLocalReset: () throws -> Void
+    private let reviewExpiringAttachments: () -> Void
     @State private var confirmingLocalReset = false
     @State private var showingLocalResetError = false
     @State private var newBoardName = ""
@@ -90,9 +92,14 @@ struct SettingsView: View {
     @AppStorage(WalletPhaseOut.walletEnabledKey)
     private var walletEnabled = false
 
-    init(watchSetupRequestID: Binding<UUID?> = .constant(nil), requestLocalReset: @escaping () throws -> Void) {
+    init(
+        watchSetupRequestID: Binding<UUID?> = .constant(nil),
+        requestLocalReset: @escaping () throws -> Void,
+        reviewExpiringAttachments: @escaping () -> Void
+    ) {
         _watchSetupRequestID = watchSetupRequestID
         self.requestLocalReset = requestLocalReset
+        self.reviewExpiringAttachments = reviewExpiringAttachments
         _dmPushSelection = State(initialValue: TaskifyDMPushSettings.selection)
         _dmPushRelayURL = State(initialValue: TaskifyDMPushSettings.relayURL)
         _dmPushServerURL = State(initialValue: TaskifyDMPushSettings.serverURL)
@@ -1067,6 +1074,17 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(TaskifyTheme.secondaryText)
 
+            if !blossomRenewals.eligibleFiles.isEmpty || blossomRenewals.checkFailed {
+                Button(action: reviewExpiringAttachments) {
+                    Label("Review expiring attachments", systemImage: "lock.shield")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(TaskifyTheme.accent)
+            }
+
             Button {
                 showingBlossomStorage = true
             } label: {
@@ -1325,6 +1343,27 @@ struct SettingsView: View {
             .disabled(model.storedDirectMessageCount == 0)
 
             Text("Retention and clearing are local privacy controls. They do not publish deletion events or erase messages from other participants' devices.")
+                .font(.caption2)
+                .foregroundStyle(TaskifyTheme.tertiaryText)
+
+            HStack {
+                Text("Keep message attachments")
+                Spacer()
+                Picker(
+                    "Keep message attachments",
+                    selection: Binding(
+                        get: { model.chatAttachmentRetention },
+                        set: { model.setChatAttachmentRetention($0) }
+                    )
+                ) {
+                    ForEach(ChatAttachmentRetention.allCases, id: \.self) { retention in
+                        Text(retention.label).tag(retention)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+
+            Text("For new Blossom uploads, Temporary uses the server’s standard retention. Forever requires protected storage.")
                 .font(.caption2)
                 .foregroundStyle(TaskifyTheme.tertiaryText)
         }

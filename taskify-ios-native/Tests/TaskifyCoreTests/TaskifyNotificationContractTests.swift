@@ -215,6 +215,12 @@ final class TaskifyNotificationContractTests: XCTestCase {
             ]),
             .wallet
         )
+        XCTAssertEqual(
+            TaskifyNotificationContract.destination(userInfo: [
+                TaskifyNotificationContract.destinationKey: "blossomStorage",
+            ]),
+            .blossomStorage
+        )
     }
 
     func testNotificationTapDestinationRejectsMissingOrUnknownValues() {

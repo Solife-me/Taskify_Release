@@ -13,3 +13,6 @@
 142a4e94e289aa5edef4f189dbe5ccd931a895a2:taskify-ios/.build/plugins/outputs/swift-secp256k1/ZKP/destination/SharedSourcesPlugin/PKCS8PrivateKey.swift:generic-api-key:52
 142a4e94e289aa5edef4f189dbe5ccd931a895a2:taskify-ios/.build/plugins/outputs/swift-secp256k1/ZKP/destination/SharedSourcesPlugin/PKCS8PrivateKey.swift:generic-api-key:59
 142a4e94e289aa5edef4f189dbe5ccd931a895a2:taskify-ios/.build/plugins/outputs/swift-secp256k1/ZKP/destination/SharedSourcesPlugin/SEC1PrivateKey.swift:generic-api-key:56
+
+# Historical README example of a truncated public key for a Chromium extension ID.
+4c678c86422bfc37726f94c68da9b9f00cbec671:taskify-extension/README.md:generic-api-key:70

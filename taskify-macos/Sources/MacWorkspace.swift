@@ -586,6 +586,7 @@ private struct MacWorkspaceSidebar: View {
             .background(.bar)
             .help("Inspect sync queue")
             .accessibilityIdentifier("sync-queue-button")
+            .accessibilityValue(String(model.pendingSyncChangeCount))
         }
         .sheet(isPresented: $showingSyncQueue) {
             MacSyncQueueInspector().environment(model)

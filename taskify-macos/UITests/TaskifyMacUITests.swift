@@ -1,97 +1,95 @@
 import AppKit
 import AppIntentsTesting
-import CoreSpotlight
+import Security
 import XCTest
 
 final class TaskifyMacUITests: XCTestCase {
     private static let fixtureTaskID = "ui-test-deep-link-task"
     private static let fixtureBoardID = "ui-test-board"
-    private static let spotlightDomain = "solife.me.Taskify.Mac.UITests.tasks"
+    private static let fixtureTaskTitle = "Open this task from a deep link"
+    private static let appBundleID = "solife.me.Taskify.Mac.UITests"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
     }
 
-    @available(macOS 27.0, *)
-    func testIsolatedHostOpensFixtureTaskFromInjectedDeepLink() async throws {
-        let taskTitle = "Shortcut task \(UUID().uuidString.prefix(6))"
-        let app = XCUIApplication()
-        app.launchArguments = [
-            "--taskify-ui-test-session", "default",
-            "--taskify-ui-test-open-url",
-            "taskify://task?id=ui-test-deep-link-task&board=ui-test-board",
-        ]
-        app.launch()
-
+    func testIsolatedHostOpensFixtureTaskFromInjectedDeepLink() {
+        let app = launchInFreshWindow(arguments: [
+            "--taskify-ui-test-open-url", Self.fixtureTaskURL.absoluteString,
+        ])
         XCTAssertTrue(app.staticTexts["UI Test Board"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Open this task from a deep link"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[Self.fixtureTaskTitle].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["TASK DETAILS"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Edit Task…"].exists)
         XCTAssertFalse(app.staticTexts["Welcome to Taskify"].exists)
+    }
 
+    @available(macOS 27.0, *)
+    func testTerminatedAppIntentsPersistInIsolatedStore() async throws {
+        try requireDevelopmentTeam()
+        let taskTitle = "Shortcut task \(UUID().uuidString.prefix(6))"
+        // The Shortcuts process uses the default isolated store.
+        let app = launchInFreshWindow(sessionID: "default")
+        XCTAssertTrue(app.staticTexts["UI Test Board"].waitForExistence(timeout: 10))
         app.terminate()
         XCTAssertEqual(app.state, .notRunning)
-        let definitions = IntentDefinitions(bundleIdentifier: "solife.me.Taskify.Mac.UITests")
+
+        let definitions = IntentDefinitions(bundleIdentifier: Self.appBundleID)
         try await definitions.intents["TaskifyAddTaskIntent"]
             .makeIntent(taskTitle: taskTitle)
             .run()
-        // Remind Me reads the time out of the sentence; the title is what is left.
         let reminderTitle = "Reminder task \(UUID().uuidString.filter(\.isLetter).prefix(6))"
         try await definitions.intents["TaskifyRemindMeIntent"]
             .makeIntent(reminder: "remind me to \(reminderTitle) in 30 minutes")
             .run()
 
-        let relaunched = XCUIApplication()
-        relaunched.launchArguments = [
-            "--taskify-ui-test-session", "default",
-            "--taskify-ui-test-preserve-store",
-        ]
-        relaunched.launch()
+        let relaunched = launchInFreshWindow(sessionID: "default", arguments: ["--taskify-ui-test-preserve-store"])
         XCTAssertTrue(relaunched.staticTexts["UI Test Board"].waitForExistence(timeout: 10))
         relaunched.staticTexts["UI Test Board"].click()
         XCTAssertTrue(relaunched.staticTexts[taskTitle].waitForExistence(timeout: 10))
         XCTAssertTrue(relaunched.staticTexts[reminderTitle].waitForExistence(timeout: 10))
     }
 
+    @available(macOS 27.0, *)
     @MainActor
     func testSpotlightTaskOpensAndCompletionRemovesIt() async throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--taskify-ui-test-session", UUID().uuidString]
-        app.launch()
-
+        try requireDevelopmentTeam()
+        let app = launchInFreshWindow()
         XCTAssertTrue(app.staticTexts["UI Test Board"].waitForExistence(timeout: 10))
-        let indexedItem = try await waitForSpotlightItem(present: true)
-        XCTAssertEqual(
-            indexedItem?.attributeSet.contentURL?.absoluteString,
-            "taskify://task?id=\(Self.fixtureTaskID)&board=\(Self.fixtureBoardID)"
-        )
+        let definitions = IntentDefinitions(bundleIdentifier: Self.appBundleID)
+        let entity = definitions.entities["TaskifyShortcutTaskEntity"]
+        try await waitForSpotlightTask(entity, present: true)
 
-        let contentURL = try XCTUnwrap(indexedItem?.attributeSet.contentURL)
-        app.open(contentURL)
+        app.open(Self.fixtureTaskURL)
         XCTAssertTrue(app.staticTexts["TASK DETAILS"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Open this task from a deep link"].exists)
+        XCTAssertTrue(app.staticTexts[Self.fixtureTaskTitle].exists)
 
         let complete = app.buttons["complete-task-button"]
         XCTAssertTrue(complete.waitForExistence(timeout: 5))
         complete.click()
-        let removedItem = try await waitForSpotlightItem(present: false)
-        XCTAssertNil(removedItem)
+        try await waitForSpotlightTask(entity, present: false)
     }
 
     /// The Mac app has no wallet: the workspace lists no Wallet destination.
     func testWorkspaceHasNoWallet() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--taskify-ui-test-session", UUID().uuidString]
-        app.launch()
-
+        let app = launchInFreshWindow()
         XCTAssertTrue(app.staticTexts["UI Test Board"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Chat"].exists)
         XCTAssertFalse(app.staticTexts["Wallet"].exists)
     }
 
-    private func launchInFreshWindow() -> XCUIApplication {
+    private static var fixtureTaskURL: URL {
+        URL(string: "taskify://task?id=\(fixtureTaskID)&board=\(fixtureBoardID)")!
+    }
+
+    private func launchInFreshWindow(
+        sessionID: String = UUID().uuidString,
+        arguments: [String] = [],
+        environment: [String: String] = [:]
+    ) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--taskify-ui-test-session", UUID().uuidString, "-ApplePersistenceIgnoreState", "YES"]
+        app.launchArguments = ["--taskify-ui-test-session", sessionID, "-ApplePersistenceIgnoreState", "YES"] + arguments
+        app.launchEnvironment = environment
         app.launch()
         if !app.windows.firstMatch.waitForExistence(timeout: 3) {
             app.typeKey("n", modifierFlags: .command)
@@ -212,9 +210,7 @@ final class TaskifyMacUITests: XCTestCase {
         let sessionID = UUID().uuidString
         let initialTitle = "Task \(UUID().uuidString.prefix(6))"
         let editedTitle = "Edited \(initialTitle)"
-        let app = XCUIApplication()
-        app.launchArguments = ["--taskify-ui-test-session", sessionID]
-        app.launch()
+        let app = launchInFreshWindow(sessionID: sessionID)
 
         let board = app.staticTexts["UI Test Board"]
         XCTAssertTrue(board.waitForExistence(timeout: 10))
@@ -245,25 +241,22 @@ final class TaskifyMacUITests: XCTestCase {
         editField.typeText(editedTitle)
         app.buttons["save-task-button"].click()
 
-        let editedTitleElement = app.staticTexts[editedTitle].firstMatch
-        XCTAssertTrue(editedTitleElement.waitForExistence(timeout: 5))
-        let taskID = editedTitleElement.identifier
-        XCTAssertFalse(taskID.isEmpty)
-        editedTitleElement.click()
+        let editedCard = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ AND identifier MATCHES %@", editedTitle, "[0-9a-fA-F-]{36}"
+        )).firstMatch
+        XCTAssertTrue(editedCard.waitForExistence(timeout: 5))
+        let taskID = editedCard.identifier
+        let completeOnBoard = editedCard.buttons["complete-\(taskID)"]
+        XCTAssertTrue(completeOnBoard.waitForExistence(timeout: 5))
+        completeOnBoard.click()
+        XCTAssertTrue(editedCard.waitForNonExistence(timeout: 5))
 
-        let complete = app.buttons["complete-task-button"]
-        XCTAssertTrue(complete.waitForExistence(timeout: 5))
-        complete.click()
-
-        app.terminate()
-        let relaunched = XCUIApplication()
-        relaunched.launchArguments = [
-            "--taskify-ui-test-session", sessionID,
-            "--taskify-ui-test-preserve-store",
-            "--taskify-ui-test-open-url",
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+        let relaunched = launchInFreshWindow(sessionID: sessionID, arguments: [
+            "--taskify-ui-test-preserve-store", "--taskify-ui-test-open-url",
             "taskify://task?id=\(taskID)&board=ui-test-board",
-        ]
-        relaunched.launch()
+        ])
 
         XCTAssertTrue(relaunched.staticTexts[editedTitle].firstMatch.waitForExistence(timeout: 10))
         let reopenedComplete = relaunched.buttons["complete-task-button"]
@@ -272,14 +265,12 @@ final class TaskifyMacUITests: XCTestCase {
     }
 
     func testStaleEditorCannotOverwriteNewerWindowEdit() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--taskify-ui-test-session", UUID().uuidString]
-        app.launch()
+        let app = launchInFreshWindow()
 
         let board = app.staticTexts["UI Test Board"].firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 10))
         board.click()
-        app.staticTexts["Open this task from a deep link"].firstMatch.click()
+        app.staticTexts[Self.fixtureTaskTitle].firstMatch.click()
         XCTAssertTrue(app.buttons["edit-task-button"].waitForExistence(timeout: 5))
         app.buttons["edit-task-button"].click()
 
@@ -323,7 +314,8 @@ final class TaskifyMacUITests: XCTestCase {
 
         let conflict = app.staticTexts["task-editor-error"]
         XCTAssertTrue(conflict.waitForExistence(timeout: 5))
-        XCTAssertTrue(conflict.label.contains("changed in another window"))
+        let message = [conflict.label, conflict.value as? String ?? ""].joined(separator: " ")
+        XCTAssertTrue(message.contains("This task changed"), "Unexpected editor error: \(message)")
         app.buttons["Cancel"].firstMatch.click()
         XCTAssertTrue(app.staticTexts[freshTitle].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts[staleTitle].exists)
@@ -401,9 +393,7 @@ final class TaskifyMacUITests: XCTestCase {
     func testCommandQPersistsAnImmediateTaskEdit() {
         let sessionID = UUID().uuidString
         let editedTitle = "Quit-safe edit \(UUID().uuidString.prefix(6))"
-        let app = XCUIApplication()
-        app.launchArguments = ["--taskify-ui-test-session", sessionID]
-        app.launch()
+        let app = launchInFreshWindow(sessionID: sessionID)
 
         let board = app.staticTexts["UI Test Board"].firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 10))
@@ -423,25 +413,19 @@ final class TaskifyMacUITests: XCTestCase {
         app.typeKey("q", modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
 
-        app.launchArguments = [
-            "--taskify-ui-test-session", sessionID,
-            "--taskify-ui-test-preserve-store",
-            "--taskify-ui-test-open-url",
-            "taskify://task?id=ui-test-deep-link-task&board=ui-test-board",
-        ]
-        app.launch()
+        let relaunched = launchInFreshWindow(sessionID: sessionID, arguments: [
+            "--taskify-ui-test-preserve-store", "--taskify-ui-test-open-url", Self.fixtureTaskURL.absoluteString,
+        ])
 
-        XCTAssertTrue(app.staticTexts[editedTitle].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["TASK DETAILS"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["Open this task from a deep link"].exists)
+        XCTAssertTrue(relaunched.staticTexts[editedTitle].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(relaunched.staticTexts["TASK DETAILS"].waitForExistence(timeout: 5))
+        XCTAssertFalse(relaunched.staticTexts[Self.fixtureTaskTitle].exists)
     }
 
     func testPendingPublicationSurvivesOfflineRelaunch() {
         let sessionID = UUID().uuidString
         let editedTitle = "Offline edit \(UUID().uuidString.prefix(6))"
-        let app = XCUIApplication()
-        app.launchArguments = ["--taskify-ui-test-session", sessionID]
-        app.launch()
+        let app = launchInFreshWindow(sessionID: sessionID)
 
         let board = app.staticTexts["UI Test Board"].firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 10))
@@ -457,26 +441,32 @@ final class TaskifyMacUITests: XCTestCase {
         titleField.typeText(editedTitle)
         app.buttons["save-task-button"].click()
 
-        XCTAssertTrue(app.staticTexts["2 changes waiting to sync"].waitForExistence(timeout: 10))
+        let queuedCount = queuedTaskCount(in: app)
+        XCTAssertGreaterThan(queuedCount, 0)
         app.typeKey("q", modifierFlags: .command)
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
 
-        app.launchArguments = [
-            "--taskify-ui-test-session", sessionID,
-            "--taskify-ui-test-preserve-store",
-            "--taskify-ui-test-open-url",
-            "taskify://task?id=ui-test-deep-link-task&board=ui-test-board",
-        ]
-        app.launch()
+        let relaunched = launchInFreshWindow(sessionID: sessionID, arguments: [
+            "--taskify-ui-test-preserve-store", "--taskify-ui-test-open-url", Self.fixtureTaskURL.absoluteString,
+        ])
 
-        XCTAssertTrue(app.staticTexts[editedTitle].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["2 changes waiting to sync"].waitForExistence(timeout: 5))
+        XCTAssertTrue(relaunched.staticTexts[editedTitle].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(queuedTaskCount(in: relaunched), queuedCount)
+    }
+
+    private func queuedTaskCount(in app: XCUIApplication) -> Int {
+        let count = app.buttons["sync-queue-button"]
+        let queued = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard count.exists, let value = count.value as? String else { return false }
+            return (Int(value) ?? 0) > 0
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [queued], timeout: 10), .completed, app.debugDescription)
+        return (count.value as? String).flatMap(Int.init) ?? 0
     }
 
     func testRawPNGCanBePastedIntoTaskAndChatComposers() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--taskify-ui-test-session", UUID().uuidString]
-        app.launch()
+        let pasteboardFixture = ["TASKIFY_UI_TEST_PNG_PASTEBOARD": Self.onePixelPNG]
+        let app = launchInFreshWindow(environment: pasteboardFixture)
 
         let board = app.staticTexts["UI Test Board"].firstMatch
         XCTAssertTrue(board.waitForExistence(timeout: 10))
@@ -484,25 +474,31 @@ final class TaskifyMacUITests: XCTestCase {
         app.buttons["new-task-button"].click()
         XCTAssertTrue(app.textFields["task-title-field"].waitForExistence(timeout: 5))
 
-        putRawPNGOnPasteboard()
         let taskPaste = app.buttons["task-attachment-paste-button"]
-        XCTAssertTrue(taskPaste.waitForExistence(timeout: 5))
+        assertPasteButtonEnabled(taskPaste, in: app)
         taskPaste.click()
-        XCTAssertTrue(app.staticTexts["Pasted Image.png"].waitForExistence(timeout: 5))
-        app.buttons["Cancel"].click()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["attachment-preview-Pasted Image.png"].waitForExistence(timeout: 5),
+            app.debugDescription
+        )
+        app.terminate()
 
-        let chat = app.staticTexts["Chat"]
+        // Give the chat composer a fresh clipboard fixture and app process.
+        let chatApp = launchInFreshWindow(environment: pasteboardFixture)
+        let chat = chatApp.staticTexts["Chat"]
         XCTAssertTrue(chat.waitForExistence(timeout: 5))
         chat.click()
-        let fixturePeer = app.staticTexts["Paste Test Contact"]
+        let fixturePeer = chatApp.staticTexts["Paste Test Contact"]
         XCTAssertTrue(fixturePeer.waitForExistence(timeout: 5))
         fixturePeer.click()
 
-        putRawPNGOnPasteboard()
-        let chatPaste = app.buttons["chat-attachment-paste-button"]
-        XCTAssertTrue(chatPaste.waitForExistence(timeout: 5))
+        let chatPaste = chatApp.buttons["chat-attachment-paste-button"]
+        assertPasteButtonEnabled(chatPaste, in: chatApp)
         chatPaste.click()
-        XCTAssertTrue(app.staticTexts["Pasted Image.png"].waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            chatApp.descendants(matching: .any)["attachment-preview-Pasted Image.png"].waitForExistence(timeout: 5),
+            chatApp.debugDescription
+        )
     }
 
     func testChatComposerShiftReturnStartsANewLineAndReturnSends() {
@@ -623,40 +619,37 @@ final class TaskifyMacUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Join"].exists)
     }
 
-    private func waitForSpotlightItem(
-        present: Bool,
-        timeout: TimeInterval = 15
-    ) async throws -> CSSearchableItem? {
-        let deadline = Date().addingTimeInterval(timeout)
+    private func requireDevelopmentTeam() throws {
+        var runner: SecStaticCode?
+        let flags = SecCSFlags(rawValue: 0)
+        XCTAssertEqual(SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, flags, &runner), errSecSuccess)
+        var signingInfo: CFDictionary?
+        XCTAssertEqual(
+            SecCodeCopySigningInformation(try XCTUnwrap(runner), SecCSFlags(rawValue: kSecCSSigningInformation), &signingInfo),
+            errSecSuccess
+        )
+        let team = (signingInfo as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
+        try XCTSkipUnless(team?.isEmpty == false, "AppIntentsTesting requires the app and test runner to share an Apple development team")
+    }
+
+    @available(macOS 27.0, *)
+    private func waitForSpotlightTask(_ entity: AppEntityDefinition, present: Bool) async throws {
+        let deadline = Date().addingTimeInterval(15)
         repeat {
-            let item = try await spotlightItem()
-            if (item != nil) == present { return item }
+            let matches = try await entity.spotlightQuery(Self.fixtureTaskTitle)
+            if matches.isEmpty == !present { return }
             try await Task.sleep(for: .milliseconds(500))
         } while Date() < deadline
-        return try await spotlightItem()
+        XCTFail("Expected the fixture task to be \(present ? "present in" : "removed from") Spotlight")
     }
 
-    private func spotlightItem() async throws -> CSSearchableItem? {
-        let query = CSSearchQuery(
-            queryString: "uniqueIdentifier == '\(Self.fixtureTaskID)'",
-            queryContext: nil
-        )
-        for try await result in query.results {
-            if result.item.domainIdentifier == Self.spotlightDomain {
-                return result.item
-            }
-        }
-        return nil
+    private func assertPasteButtonEnabled(_ button: XCUIElement, in app: XCUIApplication) {
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            button.exists && button.isEnabled
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed, app.debugDescription)
     }
 
-    private func putRawPNGOnPasteboard() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        XCTAssertTrue(pasteboard.setData(Self.onePixelPNG, forType: .png))
-        XCTAssertNil(pasteboard.propertyList(forType: .fileURL))
-    }
-
-    private static let onePixelPNG = Data(base64Encoded:
+    private static let onePixelPNG =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )!
 }

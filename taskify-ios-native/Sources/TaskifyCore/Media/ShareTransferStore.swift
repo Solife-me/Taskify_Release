@@ -26,10 +26,12 @@ public struct ShareAccount: Codable, Equatable, Sendable {
     /// Names of the boards a shared item can be saved to as a task, default first. Names only:
     /// the share group never holds board ids, which are board keys (C10-6).
     public let taskBoards: [String]?
+    public let chatAttachmentRetention: ChatAttachmentRetention?
     public init(publicKey: String, recipients: [ShareRecipient], server: TaskifyFileServerEntry, senderRelays: [String],
-                taskBoards: [String]? = nil) {
+                taskBoards: [String]? = nil, chatAttachmentRetention: ChatAttachmentRetention? = nil) {
         self.publicKey = publicKey; self.recipients = recipients; self.server = server; self.senderRelays = senderRelays
         self.taskBoards = taskBoards
+        self.chatAttachmentRetention = chatAttachmentRetention
     }
 }
 
@@ -46,6 +48,8 @@ public struct ShareTransfer: Codable, Identifiable, Sendable {
     public let account: String
     public let recipient: ShareRecipient
     public let server: TaskifyFileServerEntry
+    /// Optional so transfers queued by earlier versions keep their original upload policy.
+    public let chatAttachmentRetention: ChatAttachmentRetention?
     public let createdAt: Date
     public var filename: String?
     public var mimeType: String?
@@ -68,6 +72,11 @@ public struct ShareTransfer: Codable, Identifiable, Sendable {
     public init(account: ShareAccount, recipient: ShareRecipient, text: String? = nil) {
         self.id = UUID(); self.account = account.publicKey; self.recipient = recipient
         self.server = account.server; self.createdAt = Date(); self.text = text
+        self.chatAttachmentRetention = account.chatAttachmentRetention ?? .forever
+    }
+
+    public var blossomRetention: BlossomRetentionRequest {
+        chatAttachmentRetention?.blossomRequest ?? .preferProtected
     }
 
     public var messages: [NostrDirectMessage] {

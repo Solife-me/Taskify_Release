@@ -37,7 +37,6 @@ xcodebuild test -project taskify-macos/TaskifyMac.xcodeproj -scheme TaskifyMac \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testAccountSwitchClosesEditorsAndResetsEveryWindow \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testCommandQPersistsAnImmediateTaskEdit \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testPendingPublicationSurvivesOfflineRelaunch \
-  -only-testing:TaskifyMacUITests/TaskifyMacUITests/testSpotlightTaskOpensAndCompletionRemovesIt \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testRawPNGCanBePastedIntoTaskAndChatComposers \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testChatComposerShiftReturnStartsANewLineAndReturnSends \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testChatComposerLongDraftScrollsWithoutCrashing \
@@ -48,12 +47,16 @@ Commands run from the repository root. Project generation is deterministic and
 requires Python 3 only. `--check` is read-only and fails if the committed project
 does not match the source/product manifest; run the script without `--check` after
 adding a Mac source or changing the explicit shared-source list. CI runs the check,
-the 50 presentation/runtime tests, the unsigned app build and the thirteen isolated app-host smoke tests on
-the Xcode 27 runner. The smoke tests use the `UITest` configuration: a separate bundle identifier,
+the presentation/runtime tests, the unsigned app build and the isolated app-host smoke tests
+listed in the CI workflow on the Xcode 27 runner. The smoke tests use the `UITest` configuration: a separate bundle identifier,
 a session-scoped temporary store/outbox and Keychain service, and no relay startup. They
 inject fixtures and an initial URL through immutable runtime dependencies rather than changing
-process-global environment. The first smoke also terminates Taskify, invokes Add Task and Remind Me out of
-process through `AppIntentsTesting`, relaunches, and verifies both tasks in the same isolated store. Every configuration publishes the Siri and Shortcuts intents (Add Task, Remind
+process-global environment. On a Mac with an Apple Development identity, run
+`testTerminatedAppIntentsPersistInIsolatedStore` and `testSpotlightTaskOpensAndCompletionRemovesIt`
+with the same `DEVELOPMENT_TEAM` for the app and UI runner. The Shortcuts test terminates
+Taskify, invokes Add Task and Remind Me, and verifies both tasks after relaunch. The Spotlight
+test checks that completing a task removes it from the index. Both use `AppIntentsTesting`,
+which requires matching signing teams. The signed tests skip when the runner has no development team. Every configuration publishes the Siri and Shortcuts intents (Add Task, Remind
 Me, and on macOS 27 the reminders App Schema); see the iOS README's Siri section. The attachment smoke puts raw PNG data without a file URL on the real
 pasteboard and stages it in both task and chat composers. A developer Mac must allow Xcode UI automation before the test runner
 can execute. `Local` retains

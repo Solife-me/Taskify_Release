@@ -85,7 +85,6 @@ final class TaskifyWatchAudioPlayback {
                     return
                 }
                 self.localFile = file
-                try self.activatePlaybackSession()
                 let asset = ChatAudioPlayback.asset(file: file, mimeType: attachment.mimeType)
                 let loadedDuration = try? await asset.load(.duration)
                 try Task.checkCancellation()
@@ -110,7 +109,8 @@ final class TaskifyWatchAudioPlayback {
 
     private func activatePlaybackSession() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio)
+        // Keep chat audio playing alongside short system sounds.
+        try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
         try session.setActive(true)
     }
 
@@ -267,10 +267,13 @@ final class TaskifyWatchAudioRecorder {
     }
 
     func cancel() {
-        recorder?.stop()
+        // The conversation view also calls cancel on disappearance. Only release
+        // the shared audio session when this recorder was using it.
+        guard let recorder else { return }
+        recorder.stop()
         timer?.cancel()
         if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
-        recorder = nil
+        self.recorder = nil
         timer = nil
         fileURL = nil
         isRecording = false

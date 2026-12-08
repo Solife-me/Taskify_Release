@@ -7,6 +7,7 @@ import WebKit
 struct BlossomStoragePurchaseView: View {
     @Environment(AppModel.self) private var model
     @Environment(BlossomStoragePurchases.self) private var purchases
+    @Environment(BlossomRenewals.self) private var renewals
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -135,7 +136,9 @@ struct BlossomStoragePurchaseView: View {
                 }
             }
             .task(id: purchases.revision) { await reload() }
+            .task { await renewals.refresh(for: account, model: model) }
             .refreshable {
+                await renewals.refresh(for: account, model: model, force: true)
                 await reload()
             }
             .sheet(isPresented: $showingPrivacyPolicy) {
@@ -160,6 +163,7 @@ struct BlossomStoragePurchaseView: View {
     private var filesManager: some View {
         BlossomStoredFilesView(account: account) {
             await reload()
+            await renewals.refresh(for: account, model: model, force: true)
         }
     }
 
