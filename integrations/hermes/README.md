@@ -49,7 +49,9 @@ fallback) over operator-approved routes, with configurable fallback relays.
    - `NOSTR_DM_HOME_CHANNEL` / `NOSTR_DM_HOME_CHANNEL_NAME` — cron delivery target.
    - `NOSTR_DM_ROLES` — `npub=family,npub=friend` seed roles (persisted to
      `~/.hermes/nostr_roles.json`; `/role` DM commands update that file).
-4. Restart the gateway so the platform loads.
+4. Restart the gateway after installing, including when upgrading from 0.1.3.
+   Once 0.1.4 has connected, subsequent plugin reloads retain the live adapter's
+   owner and approval delivery bindings.
 
 Assign additional senders the `family` or `friend` role. Restricted senders are refused if role
 enforcement is unavailable. Family members can use read-only slash commands, known read-only
@@ -65,14 +67,17 @@ restarting the gateway.
 
 The gateway needs its native `ExecApprovalPrompt` hook and request-bound approval
 resolver for the buttons. Plain `/approve` and `/deny` can still reach the gateway
-when the plugin has no family approval to handle. Taskify 1.0.1 build 238 recognizes
+when the plugin has no family approval to handle. Gateway modifiers such as
+`/approve session`, `/approve always`, and `/deny all` also reach the gateway.
+Taskify 1.0.1 build 238 recognizes
 the ten-minute wording, so set `approvals.timeout: 600` in the Hermes profile if
 using that build. The updated iOS client reads the configured time from the prompt.
 
 Use `/pending <id>` to review the complete operation, then `/approve <id>` to authorize
 one call with the same arguments in the original conversation. Credential fields are masked
-in the review and still bound to the approval. Older pending approvals and grants need to
-be recreated. Explicit standing `/role allow` grants retain their existing meaning.
+in the review and still bound to the approval. Family approvals are scoped to the
+authenticated conversation. Re-request any pending family approval or unused grant
+from before 0.1.4. Explicit standing `/role allow` grants retain their existing meaning.
 
 Ordinary DMs, group replies, file messages, and scheduled sends persist a signed,
 encrypted wrap for each recipient before trying delivery. The gateway retries only copies
@@ -124,7 +129,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.1.3
+version=0.1.4
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

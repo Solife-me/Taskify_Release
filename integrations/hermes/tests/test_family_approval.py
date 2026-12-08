@@ -56,7 +56,7 @@ class ApprovalFlowTest(unittest.TestCase):
         # that do not care get a fixed one so pages/resume have something to carry
         self._saved = (policy.APPROVALS._prompt_fn, policy.APPROVALS.resume_approval,
                        policy.APPROVALS.notify_actor)
-        policy.APPROVALS._prompt_fn = lambda actor: "please convert this audio to m4b"
+        policy.APPROVALS._prompt_fn = lambda actor, conversation: "please convert this audio to m4b"
         policy._resumed = []
         policy.APPROVALS.resume_approval = lambda rec: policy._resumed.append(rec) or True
 
@@ -113,6 +113,7 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(self._gate(FAMILY, "execute_code", {"code": "1"})["action"], "block",
                          "approval covers the approved tool only")
 
+    @patch.dict(os.environ, {"HERMES_SESSION_PLATFORM": "nostr", "HERMES_SESSION_CHAT_ID": "chat-a"})
     def test_approval_rejects_changed_args_and_conversation(self):
         original = {"command": "ls", "env": {"mode": "read"}}
         self._gate(FAMILY, "terminal", original, conversation="chat-a")
@@ -124,6 +125,33 @@ class ApprovalFlowTest(unittest.TestCase):
                                         conversation="chat-a"))
         self.assertIsNone(self._gate(FAMILY, "terminal", {"env": {"mode": "read"}, "command": "ls"},
                                      conversation="chat-a"))
+
+    def test_native_approval_modifiers_bypass_the_family_store(self):
+        for text in ("/approve", "/approve session", "/approve all always", "/deny", "/deny all risky command"):
+            with self.subTest(text=text):
+                self.assertIsNone(self._owner_says(text))
+        self._gate(FAMILY, "terminal", {"command": "ls"})
+        self.assertIsNone(self._owner_says("/approve always"))
+        self.assertIsNone(self._owner_says("/deny leave this for later"))
+        self.assertEqual(len(policy._approval_store().pending()), 1)
+
+    def test_legacy_family_grant_has_to_be_requested_again(self):
+        args = {"command": "ls"}
+        self._gate(FAMILY, "terminal", args, conversation="chat-a")
+        store = policy._approval_store()
+        rec = store.pending()[0]
+        self._owner_says(f"/approve {rec['id']}")
+        with store._transaction():
+            saved = store._read()
+            saved["grants"][0].pop("scope_version")
+            store._write(saved)
+        self.assertEqual(self._gate(FAMILY, "terminal", args, conversation="chat-a")["action"], "block")
+        with store._transaction():
+            saved = store._read()
+            pending = next(request for request in saved["requests"] if request["status"] == "pending")
+            pending.pop("scope_version")
+            store._write(saved)
+        self.assertIn("submitted again", self._owner_says(f"/approve {pending['id']}"))
 
     def test_approval_burns_after_its_use_budget(self):
         self._gate(FAMILY, "terminal", {"command": "ls"})

@@ -52,12 +52,12 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             path = Path(directory) / "roles.json"
             self.app._roles = policy.RoleStore(str(path))
             self.assertTrue(self.app._roles.set(self.peer, "family"))
-            with patch.object(policy, "_HOOK_REGISTERED", True):
+            with patch.object(policy, "hook_registered", return_value=True):
                 self.assertEqual(self.app._sender_role(self.peer), "family")
                 path.write_text("invalid JSON")
                 self.assertIsNone(self.app._sender_role(self.peer))
                 self.assertEqual(self.app._sender_role(self.owner), "owner")
-            with patch.object(policy, "_HOOK_REGISTERED", False):
+            with patch.object(policy, "hook_registered", return_value=False):
                 self.assertIsNone(self.app._sender_role(self.peer))
 
     async def test_hook_blocks_unresolved_nostr_context_and_unknown_family_tools(self):
@@ -172,6 +172,8 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.app._source_session_key = lambda _: session
             self.app.build_source = Mock()
             self.assertTrue(self.app._is_native_approval_command(self.owner, "/approve"))
+            self.assertTrue(self.app._is_native_approval_command(self.owner, "/approve all session"))
+            self.assertTrue(self.app._is_native_approval_command(self.owner, "/deny all do not run this"))
             self.assertFalse(self.app._is_native_approval_command(self.owner, "/approve family-request"))
             self.assertFalse(self.app._is_native_approval_command(self.peer, "/approve"))
 

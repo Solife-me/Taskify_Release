@@ -22,16 +22,24 @@ import math
 import logging
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from types import ModuleType
 from typing import Dict, Optional
 
 log = logging.getLogger(__name__)
 
-ROLES_DIR = os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
+try:
+    from hermes_constants import get_hermes_home, hermes_home_key
+except ImportError:
+    ROLES_DIR = os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
+    hermes_home_key = None
+else:
+    ROLES_DIR = os.fspath(get_hermes_home())
 ROLES_FILE = os.path.join(ROLES_DIR, "nostr_roles.json")
 
 ROLES = ("owner", "family", "friend")
@@ -42,14 +50,19 @@ ROLES = ("owner", "family", "friend")
 # Everything else in FAMILY_APPROVAL_REQUIRED still needs an approval request.
 ALLOWANCE_FILE = os.path.join(ROLES_DIR, "nostr_allowances.json")
 
-# Bind the acting sender and this adapter's explicit owner to the same turn.
-_actor_context: ContextVar[tuple[Optional[str], Optional[str], str]] = ContextVar(
-    "nostr_actor_context", default=(None, None, "")
+# Hermes can reload the hook's module while existing adapter instances and turns live on.
+# Keep only the live bindings outside Hermes' reloadable plugin namespace.
+_runtime = vars(sys.modules.setdefault("_taskify_nostr_gateway_state", ModuleType("_taskify_nostr_gateway_state")))
+_actor_context = _runtime.setdefault(
+    "actor_context", ContextVar("nostr_actor_context", default=(None, None, "", None))
 )
+_profile_owners = _runtime.setdefault("owners", {})
+_profile_hooks = _runtime.setdefault("hooks", {})
+_owner_lock = _runtime.setdefault("owner_lock", threading.Lock())
 
 
 def set_actor(hex_pk: Optional[str], *, owner: Optional[str] = None, conversation: str = "") -> object:
-    return _actor_context.set((hex_pk, owner, conversation))
+    return _actor_context.set((hex_pk, owner, conversation, _profile_key()))
 
 
 def reset_actor(token) -> None:
@@ -57,29 +70,31 @@ def reset_actor(token) -> None:
 
 
 def get_actor() -> Optional[str]:
-    return _actor_context.get()[0]
+    return _current_actor_context()[0]
 
 
-_profile_owners: dict[str, tuple[str, object]] = {}
+def _current_actor_context():
+    actor, owner, conversation, profile = _actor_context.get()
+    if profile is not None and profile == _profile_key():
+        return actor, owner, conversation
+    return None, None, ""
 
 
 def _profile_key() -> str:
-    try:
-        from hermes_constants import hermes_home_key
-    except ImportError:
-        return os.path.realpath(ROLES_DIR)
-    return hermes_home_key()
+    return hermes_home_key() if hermes_home_key is not None else os.path.realpath(ROLES_DIR)
 
 
-def bind_profile_owner(owner: str):
-    """Register the adapter's configured owner for authenticated gateway turns in this profile."""
+def bind_profile_owner(owner: str, approvals=None):
+    """Keep the live adapter's owner and approval delivery callbacks for this profile."""
     profile = _profile_key()
-    binding = (owner, object())
-    _profile_owners[profile] = binding
+    binding = (owner, approvals)
+    with _owner_lock:
+        _profile_owners[profile] = binding
 
     def release():
-        if _profile_owners.get(profile) is binding:
-            del _profile_owners[profile]
+        with _owner_lock:
+            if _profile_owners.get(profile) is binding:
+                del _profile_owners[profile]
 
     return release
 
@@ -272,6 +287,7 @@ _DENY_WORDS = {"deny", "denied", "no", "ignore", "decline", "reject", "refuse"}
 
 APPROVAL_TTL_SEC = 900     # an approval stays usable this long after the decision
 APPROVAL_MAX_USES = 1
+APPROVAL_SCOPE_VERSION = 2
 _PENDING_KEEP = 40         # decided requests retained for context (newest win)
 
 # Args are summarised for the owner's page, never dumped raw: anything keyed like
@@ -380,6 +396,7 @@ class ApprovalStore:
                 "args": review,
                 "operation": fingerprint,
                 "conversation": conversation,
+                "scope_version": APPROVAL_SCOPE_VERSION,
                 "prompt": (prompt or "").strip()[:2000],
                 "room_id": room_id or "",
                 "created_at": now,
@@ -416,7 +433,8 @@ class ApprovalStore:
                         if r.get("id") == rid and r.get("status") == "pending"), None)
             if rec is None:
                 return None, None
-            if approve and not (rec.get("operation") and rec.get("conversation")):
+            if approve and (rec.get("scope_version") != APPROVAL_SCOPE_VERSION
+                            or not (rec.get("operation") and rec.get("conversation"))):
                 raise ValueError("This older request needs to be submitted again for exact review")
             rec["status"] = "approved" if approve else "denied"
             rec["decided_at"] = now
@@ -428,6 +446,8 @@ class ApprovalStore:
                     "tool": rec.get("tool", ""),
                     "expires_at": now + ttl,
                     "operation": rec["operation"],
+                    "conversation": rec["conversation"],
+                    "scope_version": APPROVAL_SCOPE_VERSION,
                     "remaining": APPROVAL_MAX_USES,
                 }
                 data["grants"].append(grant)
@@ -446,6 +466,8 @@ class ApprovalStore:
             data = self._read()
             grant = next((g for g in data["grants"]
                           if g.get("actor") == who and g.get("tool") == tool
+                          and g.get("scope_version") == APPROVAL_SCOPE_VERSION
+                          and g.get("conversation") == conversation
                           and g.get("operation") == fingerprint
                           and float(g.get("expires_at") or 0) > now
                           and int(g.get("remaining") or 0) > 0), None)
@@ -460,7 +482,8 @@ class ApprovalStore:
         with self._transaction():
             return [
                 g for g in self._read()["grants"]
-                if g.get("operation") and int(g.get("remaining") or 0) > 0
+                if g.get("scope_version") == APPROVAL_SCOPE_VERSION
+                and g.get("operation") and int(g.get("remaining") or 0) > 0
                 and float(g.get("expires_at") or 0) > now
             ]
 
@@ -520,8 +543,7 @@ def _approval_dm_text(rec: dict) -> str:
     return "\n".join(lines)
 
 
-def _family_verdict(actor: str, tool_name: str, args=None, task_id: str = "",
-                    session_id: str = "") -> Optional[dict]:
+def _family_verdict(actor: str, tool_name: str, args=None) -> Optional[dict]:
     """None when a family-role call may proceed, else the pre_tool_call block dict.
 
     Proceeds on a standing `/role allow` allowance or a live owner approval;
@@ -529,32 +551,26 @@ def _family_verdict(actor: str, tool_name: str, args=None, task_id: str = "",
     """
     if tool_name not in FAMILY_APPROVAL_REQUIRED:
         return None
-    room_id = APPROVALS._resolve_room(task_id, session_id) or ""
-    conversation = _actor_context.get()[2] or room_id
+    conversation = _current_actor_context()[2]
+    if not conversation and _bound_session_env("HERMES_SESSION_PLATFORM") == "nostr" and actor == _gateway_actor():
+        conversation = _bound_session_env("HERMES_SESSION_CHAT_ID")
+    proxy = approval_proxy()
     try:
-        try:
-            from gateway.session_context import get_session_env
-        except ImportError:
-            pass
-        else:
-            if get_session_env("HERMES_SESSION_PLATFORM") == "nostr":
-                conversation = get_session_env("HERMES_SESSION_CHAT_ID") or conversation
         if not conversation:
             raise ValueError("Approval conversation is unknown")
-        if conversation != actor:
-            room_id = conversation
+        room_id = conversation if conversation != actor else ""
         if _allowances().has(actor, tool_name):
             return None
         if _approval_store().consume(actor, tool_name, args, conversation):
             return None
         rec = _approval_store().create(
             actor, tool_name, action=_DISPLAY.get(tool_name, "use " + tool_name),
-            args=args, room_id=room_id, prompt=APPROVALS.last_prompt(actor), conversation=conversation,
+            args=args, room_id=room_id, prompt=proxy.last_prompt(actor, conversation), conversation=conversation,
         )
     except (OSError, ValueError, TypeError) as exc:
         log.warning("[nostr-dm] approval state unavailable: %s", type(exc).__name__)
         return {"action": "block", "message": "This operation could not be submitted for approval."}
-    APPROVALS.notify_owner(_approval_dm_text(rec), task_id=task_id, session_id=session_id)
+    proxy.notify_owner(_approval_dm_text(rec), room_id=room_id)
     return {"action": "block", "message": f"This exact operation needs owner approval (request {rec['id']})."}
 
 
@@ -627,19 +643,16 @@ def _store() -> RoleStore:
 
 class ApprovalProxy:
     """Bridge: pre_tool_call (agent thread) -> adapter loop -> owner DM.
-    Group-aware: when the blocked action arrives from a group session
-    (session key tail = room id present in the adapter's group state),
-    the approval request also posts IN the group, addressed to the owner,
-    so other members see why the bot is pausing."""
+    When the operation came from a known group, also post there so members can
+    see why the bot is pausing."""
 
     def __init__(self):
         self._loop = None
         self._sender_fn = None       # async fn(chat_id, text); set by the adapter
         self._owner_fn = None        # zero-arg callable returning owner hex (or None)
-        self._group_known_fn = None  # fn(room_id) -> room|None (room classifier)
         self._group_fn = None        # async fn(room_id, text); group posting
         self._group_lookup = None    # set by bind(); None = "no room known"
-        self._prompt_fn = None       # fn(actor) -> the sender's latest message text
+        self._prompt_fn = None       # fn(actor, conversation) -> the sender's latest message text
         self._resume_fn = None       # async fn(request_rec) -> continue the blocked turn
 
     def bind(self, loop, sender_fn, owner_fn, group_fn=None, group_lookup=None,
@@ -652,20 +665,7 @@ class ApprovalProxy:
         self._prompt_fn = prompt_fn
         self._resume_fn = resume_fn
 
-    def _resolve_room(self, task_id: str, session_id: str) -> Optional[str]:
-        """Group room id from the session key tail, if this dispatch is a group
-        session (room ids and pubkeys are both 64-hex; distinguish by checking
-        the adapter's known rooms)."""
-        for sid in (session_id, task_id):
-            tail = str(sid or "").rstrip().split(":")[-1].strip().lower()
-            if len(tail) == 64 and all(c in "0123456789abcdef" for c in tail):
-                lookup = self._group_lookup
-                room = lookup(tail) if lookup else None
-                if room:
-                    return tail
-        return None
-
-    def notify_owner(self, text: str, task_id: str = "", session_id: str = "") -> None:
+    def notify_owner(self, text: str, *, room_id: str = "") -> None:
         try:
             owner_hex = self._owner_fn() if self._owner_fn else None
         except Exception:
@@ -677,8 +677,7 @@ class ApprovalProxy:
         async def _deliver():
             await self._sender_fn(owner_hex, text)
             # group echo: "Owner, do you approve ..." visible to members
-            room_id = self._resolve_room(task_id, session_id)
-            if room_id and self._group_fn:
+            if room_id and self._group_fn and self._group_lookup(room_id):
                 short = text.splitlines()[0] if text else str(text)
                 member_ask = (
                     f"\u23f3 Waiting on approval: {short}\n"
@@ -693,12 +692,12 @@ class ApprovalProxy:
         except Exception:
             pass
 
-    def last_prompt(self, actor_hex: str) -> str:
+    def last_prompt(self, actor_hex: str, conversation: str) -> str:
         """The sender's most recent message text, so a page can show WHAT was asked."""
         if not self._prompt_fn:
             return ""
         try:
-            return str(self._prompt_fn(actor_hex) or "")
+            return str(self._prompt_fn(actor_hex, conversation) or "")
         except Exception:
             return ""
 
@@ -740,26 +739,22 @@ class ApprovalProxy:
 
 APPROVALS = ApprovalProxy()
 
-_HOOK_REGISTERED = False
+
+def approval_proxy() -> ApprovalProxy:
+    binding = _profile_owners.get(_profile_key())
+    return binding[1] if binding and binding[1] is not None else APPROVALS
 
 
-def set_hook_registered(registered: bool):
-    global _HOOK_REGISTERED
-    _HOOK_REGISTERED = registered
+def set_hook_registered(registration):
+    _profile_hooks[_profile_key()] = registration
 
 
 def hook_registered() -> bool:
-    return _HOOK_REGISTERED
+    registration = _profile_hooks.get(_profile_key(), False)
+    return bool(getattr(registration, "active", registration))
 
 
-def _nostr_tool_actor(task_id, session_id, platform):
-    actor, owner, _ = _actor_context.get()
-    if actor:
-        return actor, owner, True
-    ids = [str(value or "") for value in (session_id, task_id)]
-    is_nostr = platform in ("nostr", "nostr-friend") or any(
-        "nostr" in value.split(":") or value.startswith("friend-lane-") for value in ids
-    )
+def _bound_session_env(name: str) -> str:
     try:
         from gateway.session_context import bound_session_env
     except ImportError:
@@ -767,18 +762,29 @@ def _nostr_tool_actor(task_id, session_id, platform):
         try:
             from gateway.session_context import get_session_env
         except ImportError:
-            return None, None, is_nostr
+            return ""
+        value = get_session_env(name)
+        return value if value != os.environ.get(name) else ""
+    return bound_session_env(name)
 
-        def bound_session_env(name):
-            value = get_session_env(name)
-            return value if value != os.environ.get(name) else ""
 
-    current_platform = bound_session_env("HERMES_SESSION_PLATFORM")
+def _gateway_actor() -> str:
+    return _norm_hex(_bound_session_env("HERMES_SESSION_ACTOR_ID") or _bound_session_env("HERMES_SESSION_USER_ID"))
+
+
+def _nostr_tool_actor(task_id, session_id, platform):
+    actor, owner, _ = _current_actor_context()
+    if actor:
+        return actor, owner, True
+    ids = [str(value or "") for value in (session_id, task_id)]
+    is_nostr = platform in ("nostr", "nostr-friend") or any(
+        "nostr" in value.split(":") or value.startswith("friend-lane-") for value in ids
+    )
+    current_platform = _bound_session_env("HERMES_SESSION_PLATFORM")
     if current_platform in ("nostr", "nostr-friend"):
-        source_actor = bound_session_env("HERMES_SESSION_ACTOR_ID") or bound_session_env("HERMES_SESSION_USER_ID")
         # The isolated friend lane never inherits owner authority from a profile.
         binding = _profile_owners.get(_profile_key()) if current_platform == "nostr" else None
-        return _norm_hex(source_actor), binding[0] if binding else None, True
+        return _gateway_actor(), binding[0] if binding else None, True
     # Without a gateway actor or propagated ContextVar, a session key is not
     # enough to prove who initiated this tool call, especially in shared rooms.
     return None, None, is_nostr
@@ -801,7 +807,7 @@ def _module_level_pre_tool_call(tool_name: str, args=None, task_id="", session_i
         if tool_name in FAMILY_UNATTENDED_TOOLS:
             return None
         if tool_name in FAMILY_APPROVAL_REQUIRED:
-            return _family_verdict(actor, tool_name, args, task_id=task_id, session_id=session_id)
+            return _family_verdict(actor, tool_name, args)
     return {"action": "block", "message": "This tool is not available to the current Nostr sender."}
 
 
@@ -922,6 +928,15 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
     )
 
 
+def is_gateway_approval_command(content: str) -> bool:
+    command, *args = content.strip().lower().split() or [""]
+    if command == "/approve":
+        # Explicit family IDs and /approve revoke remain in the plugin.
+        return all(arg in {"all", "once", "session", "ses", "always", "permanent", "permanently"} for arg in args)
+    # /deny accepts a reason and an optional leading "all". Family requests have hex IDs.
+    return command == "/deny" and (len(args) != 1 or not re.fullmatch(r"#?[0-9a-f]{4,}", args[0]))
+
+
 def parse_approval_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> Optional[str]:
     """Owner-facing answer surface for blocked family-role calls.
 
@@ -955,7 +970,7 @@ def parse_approval_command(text: str, sender_hex: str, owner_hex: Optional[str])
         # explicit /approve or /deny from them earns the refusal.
         return None if bare else "Approvals are owner-only."
 
-    if len(parts) == 1 and parts[0] in ("/approve", "/deny") and not store.pending():
+    if is_gateway_approval_command(t) and (len(parts) > 1 or not store.pending()):
         return None  # Let the gateway handle its separate native command approval.
 
     if parts[0] in ("/pending", "/approvals"):
@@ -1018,9 +1033,10 @@ def parse_approval_command(text: str, sender_hex: str, owner_hex: Optional[str])
         return (f"Denied {rec['id']} — '{rec['tool']}' stays blocked for "
                 f"{_actor_label(rec.get('actor', ''))}. Nothing happens unless they ask again.")
 
-    resumed = APPROVALS.resume_approval(rec)
+    proxy = approval_proxy()
+    resumed = proxy.resume_approval(rec)
     if not resumed and rec.get("actor"):
-        APPROVALS.notify_actor(rec["actor"], "The owner approved the exact operation once. Try again.")
+        proxy.notify_actor(rec["actor"], "The owner approved the exact operation once. Try again.")
     status = "retrying the request" if resumed else "the requester can retry"
     return f"Approved {rec['id']} once for the exact operation. {status.capitalize()}."
 

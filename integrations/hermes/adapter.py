@@ -503,9 +503,9 @@ class NostrDmAdapter(BasePlatformAdapter):
                 self._roles = None
         # ---- group chat state (groups.py) -------------------------------
         self._groups = None
-        # Latest message text per sender: an owner-approval page shows WHAT was
+        # Latest message text per sender and conversation: an owner-approval page shows WHAT was
         # asked, and after an approval the blocked turn is resumed from it.
-        self._last_prompt: Dict[str, str] = {}
+        self._last_prompt: Dict[tuple[str, str], str] = {}
         if _groups_mod is None:
             log.info("[nostr-dm] groups module unavailable; group support off")
         # ---- bot-to-bot loop guard (loop_guard.py) ----------------------
@@ -606,8 +606,6 @@ class NostrDmAdapter(BasePlatformAdapter):
         # subscribe to gift wraps addressed to me
         f = ns.Filter().kind(ns.Kind(1059)).pubkey(ns.PublicKey.parse(self._my_hex))
         notif_task = await _subscribe_inbox(self._client, f, self._queue)
-        if _role_policy is not None:
-            self._release_profile_owner = _role_policy.bind_profile_owner(self._owner_hex())
         pump = asyncio.create_task(self._pump())
         self._tasks = [
             notif_task, pump, asyncio.create_task(self._publish_taskify_commands()),
@@ -628,6 +626,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                 self._groups = None
         # bind the approval-DM bridge (agent thread -> adapter loop -> owner DM);
         # when the blocked action came from a GROUP room, also post the ask there
+        approval_proxy = None
         if _role_policy is not None and self._roles is not None:
             try:
                 loop = asyncio.get_running_loop()
@@ -635,16 +634,20 @@ class NostrDmAdapter(BasePlatformAdapter):
                     return self.send_group(room_id, text[:MAX_MESSAGE_LENGTH])
                 def _is_known_room(cid: str):
                     return self._groups.rooms.get(cid) if self._groups else None
-                _role_policy.APPROVALS.bind(
+                approval_proxy = _role_policy.ApprovalProxy()
+                approval_proxy.bind(
                     loop,
                     lambda chat_id, text: self.send(chat_id, text[:MAX_MESSAGE_LENGTH]),
                     self._owner_hex,
-                    group_fn=lambda rid, text: _post_group(rid, text) if _is_known_room(rid) else None,
-                    prompt_fn=self._last_prompt.get,
+                    group_fn=_post_group,
+                    group_lookup=_is_known_room,
+                    prompt_fn=lambda actor, conversation: self._last_prompt.get((actor, conversation)),
                     resume_fn=self._resume_family_request,
                 )
             except Exception as e:
                 log.warning("[nostr-dm] approval proxy not bound: %s", e)
+        if _role_policy is not None:
+            self._release_profile_owner = _role_policy.bind_profile_owner(self._owner_hex(), approval_proxy)
         log.info("[nostr-dm] connected as %s on %s", self._my_hex[:12], relays)
         return True
 
@@ -836,7 +839,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             if k == 14 and not _role_policy.family_slash_allowed(content):
                 await self.send(sender, "This command is available to the Nostr bot owner.")
                 return
-            self._last_prompt[sender] = content
+            self._last_prompt[(sender, sender)] = content
         caption, media_urls, mtype, media_types = (
             await asyncio.to_thread(self._process_file_rumor, rumor, content, rid, role == "owner")
             if k == 15 else ("", [], MessageType.TEXT, [])
@@ -882,7 +885,8 @@ class NostrDmAdapter(BasePlatformAdapter):
                 _role_policy.reset_actor(token)
 
     def _is_native_approval_command(self, sender, content):
-        if sender != self._owner_hex() or content.strip().lower() not in ("/approve", "/deny"):
+        if (sender != self._owner_hex() or _role_policy is None
+                or not _role_policy.is_gateway_approval_command(content)):
             return False
         try:
             from tools.approval import has_blocking_approval
@@ -1059,7 +1063,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                 what, sender[:12], reason,
             )
             if entered and _role_policy is not None:
-                _role_policy.APPROVALS.notify_owner(
+                _role_policy.approval_proxy().notify_owner(
                     f"🛑 Bot loop guard: {self._loop_guard.max_events} messages in "
                     f"{self._loop_guard.window_sec}s from …{sender[-12:]} in a "
                     f"{'group' if is_group else 'DM'} — dispatch paused "
@@ -1137,7 +1141,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             if kind_u16 == 14 and not _role_policy.family_slash_allowed(dispatch_text):
                 await self.send_group(room_id, "This command is available to the Nostr bot owner.", reply_to=rumor_id)
                 return
-            self._last_prompt[sender] = dispatch_text
+            self._last_prompt[(sender, room_id)] = dispatch_text
         caption, media_urls, mtype, media_types = (
             await asyncio.to_thread(self._process_file_rumor, rumor, content, rumor_id, role == "owner")
             if kind_u16 == 15 else ("", [], MessageType.TEXT, [])
@@ -1170,12 +1174,16 @@ class NostrDmAdapter(BasePlatformAdapter):
             return
         tool = str(rec.get("tool") or "")
         room_id = str(rec.get("room_id") or "").strip().lower()
+        conversation = room_id or actor
+        if rec.get("conversation") != conversation:
+            return
         in_room = bool(room_id) and self._groups is not None and room_id in self._groups.rooms
         if room_id and not in_room:
             return
         # the grant is the authority, not the request: read its live budget
         grant = next((g for g in _role_policy._approval_store().grants()
-                      if str(g.get("id")) == str(rec.get("id"))), {})
+                      if g.get("id") == rec.get("id") and g.get("actor") == actor
+                      and g.get("tool") == tool and g.get("conversation") == conversation), {})
         if not grant:
             return
         note = (
@@ -1737,7 +1745,7 @@ def register(ctx) -> None:
         except Exception:
             log.exception("[nostr-dm] role hook registration failed. Restricted senders will be refused.")
         else:
-            _role_policy.set_hook_registered(True)
+            _role_policy.set_hook_registered(registered if registered is not None else True)
     # Audiobook requests: friends get this ONE narrow tool instead of terminal.
     # It validates the attachment and queues it; a cron worker renders and sends
     # the m4b back as a kind-15 file message (see ~/.hermes/scripts/

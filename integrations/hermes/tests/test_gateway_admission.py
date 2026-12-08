@@ -18,6 +18,7 @@ Run:  venv-python -m pytest tests/test_gateway_admission.py -q   (from the plugi
 import importlib.util as _ilu
 import json
 import os
+from pathlib import Path
 import sys
 import tempfile
 import types
@@ -143,6 +144,52 @@ class AdmissionTest(unittest.TestCase):
         # The owner-only flat allowlist is configured by Hermes, while the
         # adapter still independently enforces assigned roles on message intake.
         self.assertIs(self._admitted(_source(self.platform, FAMILY)), False)
+
+
+class PluginReloadTest(unittest.TestCase):
+    def test_live_owner_survives_forced_plugin_discovery(self):
+        from gateway.session_context import clear_session_vars, set_session_vars
+        from hermes_cli.plugins import PluginManager
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        with tempfile.TemporaryDirectory(prefix="nostr-reload-") as directory:
+            home = Path(directory)
+            (home / "plugins").mkdir()
+            (home / "plugins" / "nostr-dm-platform").symlink_to(PLUGIN_DIR, target_is_directory=True)
+            (home / "config.yaml").write_text("plugins:\n  enabled:\n    - nostr-dm-platform\n")
+            token = set_hermes_home_override(home)
+            manager = PluginManager(scope_key=str(home))
+            old_policy = None
+            try:
+                manager.discover_and_load()
+                original = manager._hooks["pre_tool_call"][0]
+                old_policy = original.__globals__
+                proxy = old_policy["ApprovalProxy"]()
+                release = old_policy["bind_profile_owner"](OWNER, proxy)
+                try:
+                    session = set_session_vars(platform="nostr", user_id=OWNER)
+                    try:
+                        self.assertIsNone(original("read_file"))
+                        manager.discover_and_load(force=True)
+                        replacement = manager._hooks["pre_tool_call"][0]
+                        self.assertIsNot(original, replacement)
+                        self.assertIsNone(replacement("read_file"))
+                        self.assertIs(replacement.__globals__["approval_proxy"](), proxy)
+                        self.assertTrue(old_policy["hook_registered"]())
+                        actor = old_policy["set_actor"](OWNER, owner=OWNER, conversation=OWNER)
+                        try:
+                            self.assertEqual(replacement.__globals__["_current_actor_context"](), (OWNER, OWNER, OWNER))
+                        finally:
+                            old_policy["reset_actor"](actor)
+                    finally:
+                        clear_session_vars(session)
+                finally:
+                    release()
+            finally:
+                manager.unload()
+                if old_policy is not None:
+                    self.assertFalse(old_policy["hook_registered"]())
+                reset_hermes_home_override(token)
 
 
 if __name__ == "__main__":
