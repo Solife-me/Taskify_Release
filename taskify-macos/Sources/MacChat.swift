@@ -835,7 +835,13 @@ private struct MacChatComposer: View {
                         }
                         MacChatComposerTextView(
                             text: $composer,
-                            onSubmit: { if canSend { send() } }
+                            onSubmit: { if canSend { send() } },
+                            onPasteFiles: { urls in
+                                guard !sending, !attachments.importing,
+                                      !model.isDirectMessagePeerBlocked(peer),
+                                      !model.hasLeftDirectMessageGroup(peer) else { return }
+                                attachments.stage(urls)
+                            }
                         )
                         .onChange(of: composer) { _, _ in commandMenuOverride = nil }
                     }
@@ -1033,6 +1039,7 @@ private struct MacChatScrollMetricsKey: PreferenceKey {
 private struct MacChatComposerTextView: NSViewRepresentable {
     @Binding var text: String
     let onSubmit: () -> Void
+    let onPasteFiles: ([URL]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -1053,6 +1060,7 @@ private struct MacChatComposerTextView: NSViewRepresentable {
         view.isHorizontallyResizable = false
         view.autoresizingMask = [.width]
         view.onSubmit = { [weak coordinator] in coordinator?.parent.onSubmit() }
+        view.onPasteFiles = { [weak coordinator] urls in coordinator?.parent.onPasteFiles(urls) }
         view.setAccessibilityIdentifier("chat-composer")
 
         let scrollView = NSScrollView()
@@ -1113,6 +1121,27 @@ private struct MacChatComposerTextView: NSViewRepresentable {
 
 final class MacChatComposerField: NSTextView {
     var onSubmit: (() -> Void)?
+    var onPasteFiles: (([URL]) -> Void)?
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), isEditable, onPasteFiles != nil,
+           NSPasteboard.general.availableType(from: [.fileURL]) != nil {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    override func paste(_ sender: Any?) {
+        let pasteboard = NSPasteboard.general
+        guard isEditable, let onPasteFiles, pasteboard.availableType(from: [.fileURL]) != nil,
+              let urls = pasteboard.readObjects(
+                  forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+              ) as? [URL], !urls.isEmpty else {
+            super.paste(sender)
+            return
+        }
+        onPasteFiles(urls)
+    }
 
     override func keyDown(with event: NSEvent) {
         switch MacChatComposerKeyCommand.command(

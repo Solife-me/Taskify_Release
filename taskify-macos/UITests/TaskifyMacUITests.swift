@@ -501,6 +501,37 @@ final class TaskifyMacUITests: XCTestCase {
         )
     }
 
+    func testChatComposerPastesCopiedFilesWithoutReplacingDraft() {
+        let app = launchInFreshWindow(environment: ["TASKIFY_UI_TEST_FILE_PASTEBOARD": "1"])
+
+        let chat = app.staticTexts["Chat"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 10))
+        chat.click()
+        let fixturePeer = app.staticTexts["Paste Test Contact"]
+        XCTAssertTrue(fixturePeer.waitForExistence(timeout: 5))
+        fixturePeer.click()
+
+        let composer = app.textViews["chat-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.click()
+        composer.typeText("Draft")
+        composer.typeKey("v", modifierFlags: .command)
+
+        for filename in ["Copied notes.txt", "Copied data.csv"] {
+            XCTAssertTrue(
+                app.descendants(matching: .any)["attachment-preview-\(filename)"].waitForExistence(timeout: 5),
+                app.debugDescription
+            )
+        }
+        XCTAssertEqual(composer.value as? String, "Draft")
+
+        composer.typeKey("a", modifierFlags: .command)
+        composer.typeKey("c", modifierFlags: .command)
+        composer.typeKey(.rightArrow, modifierFlags: [])
+        composer.typeKey("v", modifierFlags: .command)
+        XCTAssertEqual(composer.value as? String, "DraftDraft")
+    }
+
     func testChatComposerShiftReturnStartsANewLineAndReturnSends() {
         let app = launchInFreshWindow()
 

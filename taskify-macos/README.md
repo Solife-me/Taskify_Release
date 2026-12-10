@@ -38,6 +38,7 @@ xcodebuild test -project taskify-macos/TaskifyMac.xcodeproj -scheme TaskifyMac \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testCommandQPersistsAnImmediateTaskEdit \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testPendingPublicationSurvivesOfflineRelaunch \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testRawPNGCanBePastedIntoTaskAndChatComposers \
+  -only-testing:TaskifyMacUITests/TaskifyMacUITests/testChatComposerPastesCopiedFilesWithoutReplacingDraft \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testChatComposerShiftReturnStartsANewLineAndReturnSends \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testChatComposerLongDraftScrollsWithoutCrashing \
   -only-testing:TaskifyMacUITests/TaskifyMacUITests/testChatAttachmentsRenderInThreadWithRecordButton
@@ -142,10 +143,10 @@ published to Nostr relays remain available there.
   message with only the latest 100 timeline items loaded. Reaching the top loads
   another 100 while preserving the reader's position. Conversation search still covers the complete retained
   history, and closing search keeps the matched older message in the loaded
-  window. Drag-and-drop and
-  clipboard paste (a `PasteButton`, since Cmd-V while the composer is focused
-  goes to the text field first) for file attachments, also available in the
-  task editor's Attachments section; a bot "/" slash-command menu. Inline
+  window. Copy files in Finder and press ⌘V in the chat message field to stage
+  them as attachments while keeping your draft. Chat and the task editor
+  also have a paste button and accept files by drag-and-drop. Chat includes
+  a bot "/" slash-command menu. Inline
   image previews for image attachments; other attachments keep the
   save-to-disk button. An in-flight attachment encrypt/upload (chat send or
   task save) can be cancelled mid-flight rather than only waited out.

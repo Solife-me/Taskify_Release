@@ -29,6 +29,16 @@ enum MacUITestFixture {
             at: configuration.rootDirectory,
             withIntermediateDirectories: true
         )
+        if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_FILE_PASTEBOARD"] == "1" {
+            let urls = ["Copied notes.txt", "Copied data.csv"].map {
+                configuration.rootDirectory.appendingPathComponent($0)
+            }
+            for url in urls {
+                try Data("clipboard fixture".utf8).write(to: url)
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects(urls.map { $0 as NSURL })
+        }
 
         let splitMarker = configuration.rootDirectory
             .appendingPathComponent(JSONTaskStore.splitDirectoryName, isDirectory: true)
