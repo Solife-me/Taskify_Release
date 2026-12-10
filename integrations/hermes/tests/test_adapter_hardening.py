@@ -1,6 +1,7 @@
 import asyncio
 import importlib.util
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -30,6 +31,22 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._my_hex = self.bot.public_key().to_hex()
         self.app._signer = adapter._sdk_signer(self.bot)
         self.app._roles = None
+        self.app.extra = {}
+        self.app._taskify_menus = adapter._taskify.PickerMenus()
+        self.app._command_approvals = OrderedDict()
+        self.app._groups = None
+        self.app._loop_guard = None
+        self.app._boot_ts = int(time.time())
+        self.app._processed_rumor_ids = set()
+        self.app._recent_messages = OrderedDict()
+        self.app._reply_history = None
+        self.app._pending_messages = {}
+        self.app._pending_files = {}
+        self.app._queue = asyncio.Queue()
+        self.app._taskify_requests = OrderedDict()
+        self.app._last_prompt = {}
+        self.app.build_source = Mock(side_effect=lambda **fields: SimpleNamespace(**fields))
+        self.app.handle_message = AsyncMock()
         self.app._fallback_relays = ["wss://relay.example"]
         self.app._peer_relays = []
         self.app._target_relays = AsyncMock(return_value=self.app._fallback_relays)
@@ -99,7 +116,6 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._boot_ts = int(time.time())
         self.app._groups = None
         self.app._loop_guard = None
-        self.app._dedup_lock = None
         self.app._processed_rumor_ids = set()
         self.app._taskify_requests = OrderedDict()
         self.app.build_source = Mock(return_value=SimpleNamespace(chat_id=self.owner))
@@ -126,7 +142,6 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
 
         self.app._boot_ts = int(time.time())
         self.app._groups = None
-        self.app._dedup_lock = None
         self.app._processed_rumor_ids = set()
         self.app._taskify_requests = OrderedDict()
         self.app._command_approvals = OrderedDict()
@@ -177,6 +192,8 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.app._is_native_approval_command(self.owner, "/approve family-request"))
             self.assertFalse(self.app._is_native_approval_command(self.peer, "/approve"))
 
+            await deliver_reply(prompts[1], "session", text="/approve session")
+            self.assertIsNone(entries[1].result, "session approval must have been offered by Hermes")
             await deliver_reply(prompts[1], "approve", text="/deny")
             self.assertIsNone(entries[1].result)
             await deliver_reply(prompts[1], "approve")
@@ -187,6 +204,101 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(entries[0].result)
             await deliver_reply(prompts[0], "deny")
             self.assertEqual(entries[0].result, "deny")
+            await asyncio.gather(*self.app._prompt_copies)
+
+    async def test_family_tool_request_delivers_owner_card_and_accepts_only_bound_once_decisions(self):
+        worker = ns.Keys.generate()
+        actor = worker.public_key().to_hex()
+        with tempfile.TemporaryDirectory() as directory:
+            store_path = Path(directory) / "approval.json"
+            store = policy.ApprovalStore(str(store_path))
+            sent = asyncio.Event()
+            published = []
+
+            async def publish(rumor, recipients, routes):
+                published.append((rumor, recipients))
+                sent.set()
+                return None
+
+            self.app._publish_multiple_recipients = AsyncMock(side_effect=publish)
+            self.app._roles = Mock()
+            self.app._roles.get.return_value = "family"
+            proxy = policy.ApprovalProxy()
+            proxy.bind(asyncio.get_running_loop(), self.app.send, self.app._owner_hex,
+                       request_fn=self.app._send_family_approval)
+            args = {"path": "/tmp/example", "content": "review this"}
+            with patch.object(policy, "_approval_store", return_value=store), \
+                 patch.object(policy, "approval_proxy", return_value=proxy), \
+                 patch.object(policy, "restricted_role", return_value="family"), \
+                 patch.object(policy, "hook_registered", return_value=True):
+                def gated_call():
+                    token = policy.set_actor(actor, owner=self.owner, conversation=actor)
+                    try:
+                        return policy._module_level_pre_tool_call("write_file", args)
+                    finally:
+                        policy.reset_actor(token)
+
+                self.assertEqual((await asyncio.to_thread(gated_call))["action"], "block")
+                await asyncio.wait_for(sent.wait(), 2)
+                prompt, recipients = published[0]
+                self.assertEqual(recipients, [self.owner])
+                request_id = store.pending()[0]["id"]
+                parent = prompt.id().to_hex()
+                self.assertIn(f"Hermes family approval {request_id}", prompt.content())
+                self.assertIn("review this", prompt.content())
+                self.assertEqual(policy.ApprovalStore(str(store_path)).find_card(self.owner, parent), request_id)
+
+                async def tap(request, target, *, keys=None, decision="approve"):
+                    return await self._receive(self._rumor(14, f"/{decision} {request}", [
+                        ["e", target], ["taskify-bot-ui", "v1", "command-approval", target, decision, request],
+                    ], sender=keys), sender=keys)
+
+                await tap(request_id, parent, keys=worker)
+                await tap(request_id, "f" * 64)
+                await self._receive(self._rumor(14, "/approve session", [["e", parent]]))
+                self.assertEqual(store.grants(), [])
+                self.assertIn("one operation at a time", published[-1][0].content())
+
+                await tap(request_id, parent)
+                self.assertEqual(len(store.grants()), 1)
+                self.assertIsNone(store.consume(actor, "write_file", args, self.owner))
+                self.assertEqual(store.consume(actor, "write_file", args, actor), request_id)
+                await tap(request_id, parent, decision="deny")
+                self.assertIsNone(store.consume(actor, "write_file", args, actor))
+                self.assertIn("No open request", published[-1][0].content())
+
+                later = store.create(actor, "write_file", args=args, conversation=actor)
+                result = await self.app._send_family_approval(self.owner, later)
+                await self._receive(self._rumor(14, "/approve", [["e", result.message_id]]))
+                self.assertEqual(store.consume(actor, "write_file", args, actor), later["id"])
+
+    async def test_session_button_answers_native_request_when_hermes_offers_it(self):
+        from tools import approval
+
+        self.app.config = SimpleNamespace(extra={})
+        self.app._prompt_copies = set()
+        session = "agent:main:nostr:dm:" + self.owner
+        entry = SimpleNamespace(data={"request_id": "native-session"}, card_deny_only=True,
+                                authority={"requester_id": self.owner, "approvers": []},
+                                event=threading.Event(), result=None)
+        publish = AsyncMock(return_value="accepted")
+        with patch.dict(approval._gateway_queues, {session: [entry]}), \
+             patch.object(adapter, "_publish_recipient_wrap", publish):
+            result = await self.app.send_exec_approval(
+                chat_id=self.owner, session_key=session, request_id="native-session",
+                command="review this harmless test command", allow_permanent=False, allow_session=True,
+            )
+            self.assertTrue(result.success, result.error)
+            self.assertIn(adapter.NATIVE_SESSION_HINT, publish.await_args.args[2].content())
+            self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+            self.app._source_session_key = lambda _: session
+            self.assertTrue(self.app._is_native_approval_command(self.owner, "/approve session"))
+            await self._receive(self._rumor(14, "/approve session", [
+                ["e", result.message_id],
+                ["taskify-bot-ui", "v1", "command-approval", result.message_id, "session"],
+            ]))
+            self.assertEqual(entry.result, "session")
+            self.assertTrue(entry.event.is_set())
             await asyncio.gather(*self.app._prompt_copies)
 
     async def test_owner_binding_recovers_only_for_authenticated_gateway_identity_in_its_profile(self):
@@ -209,27 +321,291 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
                 clear_session_vars(tokens)
                 release()
 
+    def _rumor(self, kind, text, tags=(), *, sender=None, other_recipients=()):
+        builder = ns.EventBuilder(ns.Kind(kind), text).tags([
+            ns.Tag.parse(tag) for tag in [["p", self.app._my_hex], *(
+                ["p", recipient] for recipient in other_recipients
+            ), *tags]
+        ])
+        return adapter._unsigned(builder, (sender or self.owner_keys).public_key())
+
+    async def _receive(self, rumor, *, sender=None):
+        with patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
+            wrap = await adapter._build_recipient_wrap(
+                adapter._sdk_signer(sender or self.owner_keys), self.app._my_hex, rumor, self.app._fallback_relays,
+            )
+        await self.app._dispatch_wrap(wrap)
+
     async def test_group_attachment_passes_its_rumor_id(self):
-        room = "room"
-        self.app._groups = SimpleNamespace(
-            rooms={room: {"backlog": adapter._groups_mod.Backlog(), "members": [self.owner, self.peer]}},
-            gate=SimpleNamespace(should_dispatch=Mock(return_value=True)),
-        )
-        self.app._loop_guard = None
-        self.app.build_source = Mock(return_value=SimpleNamespace(chat_id=self.owner))
-        self.app._dispatch_as_sender = AsyncMock()
+        self.app._groups = adapter._groups_mod.GroupState(self.app._my_hex)
         self.app._process_file_rumor = Mock(
             return_value=("[file: notes.pdf]", ["/tmp/fixture.pdf"], adapter.MessageType.DOCUMENT, ["application/pdf"]),
         )
-        rumor = object()
-        await self.app._handle_group_message(
-            None, rumor, 15, self.owner, "rumor-id", "https://files.example/blob", [], "", room,
-        )
-        self.app._process_file_rumor.assert_called_once_with(rumor, "https://files.example/blob", "rumor-id", True)
-        event, sender = self.app._dispatch_as_sender.await_args.args
-        self.assertEqual(sender, self.owner)
+        url = "https://files.example/blob"
+        rumor = self._rumor(15, url, [["caption", "@Hermes read this"], ["filename", "notes.pdf"]],
+                            other_recipients=[self.peer])
+        await self._receive(rumor)
+        _, received_url, rumor_id, is_owner = self.app._process_file_rumor.call_args.args
+        self.assertEqual((received_url, rumor_id, is_owner), (url, rumor.id().to_hex(), True))
+        event = self.app.handle_message.await_args.args[0]
+        self.assertEqual(event.source.chat_type, "group")
         self.assertEqual(event.media_urls, ["/tmp/fixture.pdf"])
-        self.assertNotIn("https://files.example/blob", event.text)
+        self.assertNotIn(url, event.text)
+
+    async def test_family_attachment_instruction_joins_all_files_in_rumor_order(self):
+        keys = ns.Keys.generate()
+        actor = keys.public_key().to_hex()
+        self.app._roles = Mock()
+        self.app._roles.get.return_value = "family"
+        parent = self._rumor(14, "What should I compare?", sender=keys)
+        reply = ["e", parent.id().to_hex(), "", "reply"]
+        first = self._rumor(15, "https://files.example/one",
+                            [adapter.ATTACHMENT_BATCH_TAG, ["filename", "one.png"], reply], sender=keys)
+        last = self._rumor(15, "https://files.example/two",
+                           [adapter.ATTACHMENT_BATCH_TAG, ["filename", "two.pdf"], reply], sender=keys)
+        ids = [first.id().to_hex(), last.id().to_hex()]
+        caption = self._rumor(14, "Compare these", [
+            ["e", ids[-1]], adapter.ATTACHMENT_BATCH_TAG + ids,
+        ], sender=keys)
+        self.app._process_file_rumor = Mock(side_effect=[
+            ("[Image: one.png]", ["/tmp/one"], adapter.MessageType.PHOTO, ["image/png"]),
+            ("[File: two.pdf]", ["/tmp/two"], adapter.MessageType.DOCUMENT, ["application/pdf"]),
+        ])
+        with patch.object(policy, "hook_registered", return_value=True):
+            await self._receive(parent, sender=keys)
+            self.app.handle_message.reset_mock()
+            await self._receive(caption, sender=keys)
+            await self._receive(last, sender=keys)
+            self.app.handle_message.assert_not_awaited()
+            await self._receive(first, sender=keys)
+            await self._receive(last, sender=keys)
+        self.app.handle_message.assert_awaited_once()
+        event = self.app.handle_message.await_args.args[0]
+        self.assertEqual(event.user_id, actor)
+        self.assertEqual(event.message_id, caption.id().to_hex())
+        self.assertEqual(event.media_urls, ["/tmp/one", "/tmp/two"])
+        self.assertEqual(event.media_types, ["image/png", "application/pdf"])
+        self.assertEqual(event.media_filenames, ["one.png", "two.pdf"])
+        self.assertTrue(event.text.startswith("Compare these"))
+        self.assertEqual(event.reply_to_message_id, parent.id().to_hex())
+        self.assertEqual(event.reply_to_text, "What should I compare?")
+        self.assertEqual([call.args[-1] for call in self.app._process_file_rumor.call_args_list], [False, False])
+
+    async def test_legacy_linked_file_is_delivered_once_with_its_instruction(self):
+        url = "https://files.example/blob"
+        rumor = self._rumor(15, url, [["filename", "notes.pdf"]])
+        rid = rumor.id().to_hex()
+        instruction = self._rumor(14, "Summarize this", [["e", rid]])
+        self.app._process_file_rumor = Mock(
+            return_value=("[File: notes.pdf]", ["/tmp/fixture.pdf"], adapter.MessageType.DOCUMENT, ["application/pdf"]),
+        )
+        await self._receive(rumor)
+        self.app.handle_message.assert_not_awaited()
+        await self._receive(instruction)
+        await self.app._finish_pending_file((self.owner, rid))
+        self.app.handle_message.assert_awaited_once()
+        event = self.app.handle_message.await_args.args[0]
+        self.assertIn("Summarize this", event.text)
+        self.assertEqual(event.media_urls, ["/tmp/fixture.pdf"])
+
+    async def test_legacy_instruction_can_arrive_before_its_file(self):
+        rumor = self._rumor(15, "https://files.example/blob")
+        rid = rumor.id().to_hex()
+        self.app._process_file_rumor = Mock(
+            return_value=("[File]", ["/tmp/fixture"], adapter.MessageType.DOCUMENT, ["application/pdf"]),
+        )
+        await self._receive(self._rumor(14, "Summarize this", [["e", rid]]))
+        self.app.handle_message.assert_not_awaited()
+        await self._receive(rumor)
+        self.assertNotIn((self.owner, rid), self.app._pending_files)
+        self.app.handle_message.assert_awaited_once()
+
+    async def test_standalone_file_falls_back_to_its_own_turn(self):
+        handled = asyncio.Event()
+        self.app.handle_message.side_effect = lambda _: handled.set()
+        self.app._process_file_rumor = Mock(
+            return_value=("[File]", ["/tmp/fixture"], adapter.MessageType.DOCUMENT, ["application/pdf"]),
+        )
+        with patch.object(adapter, "LEGACY_ATTACHMENT_WAIT", 0):
+            await self._receive(self._rumor(15, "https://files.example/blob"))
+            self.app.handle_message.assert_not_awaited()
+            pump = asyncio.create_task(self.app._pump())
+            try:
+                await asyncio.wait_for(handled.wait(), 2)
+            finally:
+                pump.cancel()
+                await asyncio.gather(pump, return_exceptions=True)
+        self.app.handle_message.assert_awaited_once()
+
+    async def test_attachment_caption_stays_text_even_when_it_starts_with_a_slash(self):
+        rumor = self._rumor(15, "https://files.example/blob", [adapter.ATTACHMENT_BATCH_TAG])
+        rid = rumor.id().to_hex()
+        caption = self._rumor(14, "/status", [["e", rid], adapter.ATTACHMENT_BATCH_TAG + [rid]])
+        self.app._process_file_rumor = Mock(
+            return_value=("[File]", ["/tmp/fixture"], adapter.MessageType.DOCUMENT, ["application/pdf"]),
+        )
+        await self._receive(rumor)
+        await self._receive(caption)
+        self.app.handle_message.assert_awaited_once()
+        event = self.app.handle_message.await_args.args[0]
+        self.assertFalse(event.is_command())
+        self.assertFalse(event.allow_gateway_control)
+        self.assertEqual(event.media_urls, ["/tmp/fixture"])
+
+    async def test_reply_and_reaction_resolve_outbound_message_in_same_chat(self):
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        outgoing = await self.app.send(self.owner, "The second option uses a different time.")
+        self.assertTrue(outgoing.success)
+        parent = outgoing.message_id
+        await self._receive(self._rumor(14, "Let's use that one", [["e", parent]]))
+        reply = self.app.handle_message.await_args.args[0]
+        self.assertEqual(reply.reply_to_message_id, parent)
+        self.assertEqual(reply.reply_to_text, "The second option uses a different time.")
+        self.assertEqual(reply.reply_to_author_id, self.app._my_hex)
+        self.assertTrue(reply.reply_to_is_own_message)
+        reaction = self._rumor(7, "+", [["e", "a" * 64], ["e", parent]])
+        await self._receive(reaction)
+        reacted = self.app.handle_message.await_args.args[0]
+        self.assertIn("👍", reacted.text)
+        self.assertEqual(reacted.reply_to_message_id, parent)
+        self.assertEqual(reacted.reply_to_text, reply.reply_to_text)
+        self.assertFalse(reacted.allow_gateway_control)
+        self.assertEqual((await self.app._reply_context(self.peer, parent))["reply_to_text"], "[Original message unavailable]")
+
+    async def test_group_reply_and_reaction_keep_bot_context_after_restart(self):
+        self.app._groups = adapter._groups_mod.GroupState(self.app._my_hex)
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        recipients = [self.peer]
+        history_path = self.app._delivery_queue.path.with_name("history.sqlite3")
+        secret = bytes.fromhex(self.bot.secret_key().to_hex())
+        self.app._reply_history = adapter._reply_history.ReplyHistory(history_path, secret)
+        await self._receive(self._rumor(14, "Group discussion", other_recipients=recipients))
+        room_id, = self.app._groups.rooms
+        outgoing = await self.app.send_group(room_id, "I would choose option two.")
+        self.assertTrue(outgoing.success)
+        self.app._recent_messages.clear()
+        self.app._groups = adapter._groups_mod.GroupState(self.app._my_hex)
+        self.app._reply_history = adapter._reply_history.ReplyHistory(history_path, secret)
+
+        parent = [["e", outgoing.message_id]]
+        reply = self._rumor(14, "Let's do that", parent, other_recipients=recipients)
+        reaction = self._rumor(7, "+", parent, other_recipients=recipients)
+        # Force timeout on references missing from the freshly started in-memory cache.
+        with patch.object(adapter, "LEGACY_ATTACHMENT_WAIT", 0):
+            await self._receive(reply)
+            await self._receive(reaction)
+            finished = asyncio.Event()
+            self.app.handle_message.side_effect = lambda _: (
+                finished.set() if self.app.handle_message.await_count == 2 else None
+            )
+            pump = asyncio.create_task(self.app._pump())
+            try:
+                await asyncio.wait_for(finished.wait(), 2)
+            finally:
+                pump.cancel()
+                await asyncio.gather(pump, return_exceptions=True)
+        self.assertEqual([call.args[0].reply_to_text for call in self.app.handle_message.await_args_list],
+                         ["I would choose option two."] * 2)
+        self.assertEqual((await self.app._reply_context(self.owner, outgoing.message_id))["reply_to_text"],
+                         "[Original message unavailable]")
+
+    async def test_dm_menu_and_command_gate_use_family_role_and_gateway_allowlist(self):
+        keys = ns.Keys.generate()
+        sender = keys.public_key().to_hex()
+        self.app._roles = Mock()
+        self.app._roles.get.return_value = "family"
+        self.app.extra = {"allow_admin_from": [self.owner], "user_allowed_commands": ["resume", "usage"]}
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        with patch.object(policy, "hook_registered", return_value=True):
+            await self._receive(self._rumor(14, "/commands", sender=keys), sender=keys)
+            reply = self.app._publish_multiple_recipients.await_args.args[0]
+            self.assertIn("/sessions", reply.content())
+            self.assertIn("/usage", reply.content())
+            for command in ("/title", "/model", "/restart"):
+                self.assertNotIn(command, reply.content())
+
+            for command in ("/usage reset", "/model example --global", "/restart", "/resume --all",
+                            "/resume 20261109_013330_790ece03"):
+                await self._receive(self._rumor(14, command, sender=keys), sender=keys)
+            self.app.handle_message.assert_not_awaited()
+
+            self.app._taskify_menus.remember(sender, "sessions", "a" * 64, {"20261109_013330_790ece03"})
+            tagged_rumor = self._rumor(14, "/resume 20261109_013330_790ece03", [["e", "a" * 64]], sender=keys)
+            await self._receive(tagged_rumor, sender=keys)
+            self.assertEqual(self.app.handle_message.await_args.args[0].get_command(), "resume")
+
+            self.app._roles.get.return_value = "friend"
+            await self._receive(self._rumor(14, "/help", sender=keys), sender=keys)
+            reply = self.app._publish_multiple_recipients.await_args.args[0]
+            self.assertIn("friend", reply.content())
+            self.assertIn("/whoami", reply.content())
+            self.assertNotIn("/sessions", reply.content())
+            self.app.handle_message.assert_awaited_once()
+
+    async def test_group_reaction_dispatches_only_for_bot_target(self):
+        self.app._groups = adapter._groups_mod.GroupState(self.app._my_hex)
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        recipients = [self.peer]
+        earlier = self._rumor(14, "A group member's message", other_recipients=recipients)
+        await self._receive(earlier)
+        await self._receive(self._rumor(7, "Hermes", [["e", earlier.id().to_hex()]], other_recipients=recipients))
+        self.app.handle_message.assert_not_awaited()
+
+        room_id, = self.app._groups.rooms
+        outgoing = await self.app.send_group(room_id, "Hermes's answer")
+        await self._receive(self._rumor(7, "🔥", [["e", outgoing.message_id]], other_recipients=recipients))
+        event = self.app.handle_message.await_args.args[0]
+        self.assertEqual(event.source.chat_id, room_id)
+        self.assertEqual(event.reply_to_text, "Hermes's answer")
+
+    async def test_friend_gets_quoted_text_without_using_gateway_or_fetching_files(self):
+        keys = ns.Keys.generate()
+        actor = keys.public_key().to_hex()
+        self.app._roles = Mock()
+        self.app._roles.get.return_value = "friend"
+        self.app._process_file_rumor = Mock()
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        document = self._rumor(15, "https://files.example/blob", [["filename", "draft.txt"]], sender=keys)
+        parent = document.id().to_hex()
+        instruction = self._rumor(14, "What is this?", [["e", parent]], sender=keys)
+        with patch.object(policy, "hook_registered", return_value=True), \
+             patch.object(policy, "run_friend_turn", return_value="Try forwarding the text.") as friend:
+            await self._receive(document, sender=keys)
+            await self._receive(instruction, sender=keys)
+        self.app.handle_message.assert_not_awaited()
+        self.app._process_file_rumor.assert_not_called()
+        prompt, sender = friend.call_args.args
+        self.assertEqual(sender, actor)
+        self.assertIn("[File: draft.txt]", prompt)
+        self.assertIn("File contents are unavailable in friend chats.", prompt)
+        self.assertIn("What is this?", prompt)
+
+    def test_friend_agent_uses_fresh_nonpersistent_web_only_turns_and_closes(self):
+        class FriendAgent:
+            instances = []
+
+            def __init__(self, **options):
+                self.options = options
+                self.instances.append(self)
+
+            def chat(self, text):
+                self.ephemeral = self._persist_disabled
+                return text
+
+            def close(self):
+                self.closed = True
+
+        with patch.dict(sys.modules, {"run_agent": SimpleNamespace(AIAgent=FriendAgent)}):
+            self.assertEqual(policy.run_friend_turn("first", self.peer), "first")
+            self.assertEqual(policy.run_friend_turn("second", self.peer), "second")
+        first, second = FriendAgent.instances
+        self.assertNotEqual(first.options["session_id"], second.options["session_id"])
+        for agent in FriendAgent.instances:
+            self.assertTrue(agent.ephemeral)
+            self.assertTrue(agent.closed)
+            self.assertTrue(agent.options["skip_context_files"])
+            self.assertTrue(agent.options["skip_memory"])
+            self.assertEqual(agent.options["enabled_toolsets"], ["web"])
 
     async def test_completed_turn_removes_only_plugin_staged_attachments(self):
         with tempfile.TemporaryDirectory() as directory:

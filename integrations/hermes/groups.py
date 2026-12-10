@@ -101,7 +101,7 @@ class Backlog:
         return any(eid in self._bot_rumor_ids for eid in e_tag_ids if eid)
 
     def render(self, self_name: str = "Hermes", cap_msgs: int = CONTEXT_MSG_CAP,
-               cap_chars: int = CONTEXT_CHAR_CAP) -> str:
+               cap_chars: int = CONTEXT_CHAR_CAP, exclude_rumor_id: str = "") -> str:
         """Render the recent conversation for context injection.
 
         Last cap_msgs lines; lines older than the newest 10 are truncated to
@@ -110,7 +110,8 @@ class Backlog:
         """
         if not self._lines:
             return ""
-        lines = list(self._lines)[-cap_msgs:]
+        lines = [entry for entry in self._lines
+                 if not exclude_rumor_id or entry["rumor_id"] != exclude_rumor_id][-cap_msgs:]
         newest_ten_start = max(0, len(lines) - 10)
         rendered: List[str] = []
         for i, entry in enumerate(lines):

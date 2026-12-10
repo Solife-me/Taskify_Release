@@ -27,10 +27,11 @@ import time
 from pathlib import Path
 import hashlib
 import re
+import sqlite3
 from collections import OrderedDict
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from datetime import timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 try:
     import nostr_sdk as ns
@@ -115,6 +116,7 @@ else:
 try:
     from . import delivery_queue as _delivery_queue
     from . import network_policy as _network
+    from . import reply_history as _reply_history
     from . import taskify_commands as _taskify
 except ImportError:  # adapter also loads as a loose module in older Hermes releases
     import importlib.util
@@ -129,13 +131,45 @@ except ImportError:  # adapter also loads as a loose module in older Hermes rele
 
     _delivery_queue = _load_sibling("delivery_queue")
     _network = _load_sibling("network_policy")
+    _reply_history = _load_sibling("reply_history")
     _taskify = _load_sibling("taskify_commands")
 
 log = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 60000  # rumor content cap (generous; relays vary)
 COMMAND_APPROVAL_ACTION = "command-approval"
-COMMAND_APPROVAL_DECISIONS = {"approve": "once", "deny": "deny"}
+COMMAND_APPROVAL_DECISIONS = {"approve": "once", "session": "session", "deny": "deny"}
+APPROVAL_COMMAND_TEXT = {"approve": "/approve", "session": "/approve session", "deny": "/deny"}
+FAMILY_APPROVAL_ID = re.compile(r"[0-9a-f]{4,16}")
+NATIVE_SESSION_HINT = "Session approval is available. Reply `/approve session` to allow it for this session."
+ATTACHMENT_BATCH_TAG = ["taskify-attachments", "v1"]
+MAX_BATCH_FILES = 10
+LEGACY_ATTACHMENT_WAIT = 3
+LINKED_MESSAGE_WAIT = 8
+RECENT_MESSAGE_LIMIT = _reply_history.MAX_ENTRIES
+REPLY_TEXT_LIMIT = 6000
+MAX_PENDING_MESSAGES = 128
+
+
+class _InboundMessage(NamedTuple):
+    wrap: Any
+    rumor: Any
+    kind: int
+    sender: str
+    rumor_id: str
+    content: str
+    parent: Optional[str]
+    room_id: Optional[str]
+
+    @property
+    def chat_id(self):
+        return self.room_id or self.sender
+
+
+class _RecentMessage(NamedTuple):
+    author: str
+    text: str
+    file: Optional[_InboundMessage] = None
 
 DEFAULT_RELAYS = [
     "wss://push.solife.me",
@@ -475,8 +509,11 @@ class NostrDmAdapter(BasePlatformAdapter):
         self._taskify_requests = OrderedDict()
         self._command_approvals = OrderedDict()
         self._prompt_copies = set()
+        self._recent_messages = OrderedDict()
+        self._reply_history = None
+        self._pending_messages = {}
+        self._pending_files = {}
         self._release_profile_owner = None
-        self._dedup_lock = None  # created lazily inside the running loop (py3.11)
         self._processed_rumor_ids: set = set()
         self._seen_wrap_ids: set = set()
         self._inbox_relay_cache: Dict[str, List[str]] = {}
@@ -594,6 +631,16 @@ class NostrDmAdapter(BasePlatformAdapter):
         state_root = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
         self._media_dir = _private_state_dir((state_root / f"nostr-media-{self._my_hex}").absolute())
         self._delivery_queue = await asyncio.to_thread(_outbox_for, self._my_hex)
+        try:
+            from hermes_constants import get_hermes_home
+
+            directory = _private_state_dir(Path(get_hermes_home()) / f"nostr-replies-{self._my_hex}")
+            self._reply_history = await asyncio.to_thread(
+                _reply_history.ReplyHistory, directory / "history.sqlite3",
+                bytes.fromhex(self._keys.secret_key().to_hex()),
+            )
+        except (OSError, sqlite3.Error, ValueError):
+            log.warning("[nostr-dm] encrypted reply history unavailable; using the in-memory index")
         await asyncio.to_thread(self._expire_attachments)
         relays = list(dict.fromkeys(self._fallback_relays)) or DEFAULT_RELAYS
         self._client = _relay_client(self._signer)
@@ -643,6 +690,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                     group_lookup=_is_known_room,
                     prompt_fn=lambda actor, conversation: self._last_prompt.get((actor, conversation)),
                     resume_fn=self._resume_family_request,
+                    request_fn=self._send_family_approval,
                 )
             except Exception as e:
                 log.warning("[nostr-dm] approval proxy not bound: %s", e)
@@ -655,10 +703,7 @@ class NostrDmAdapter(BasePlatformAdapter):
         """Publish the public catalog using the same key that answers Taskify DMs."""
         client = None
         try:
-            from hermes_cli.commands import COMMAND_REGISTRY, _is_gateway_available
-            tags = _taskify.command_tags(COMMAND_REGISTRY, _is_gateway_available)
-            if not any(tag[0] == "command" for tag in tags):
-                return
+            tags = _taskify.discovery_tags()
             relays = list(dict.fromkeys([*(await self._target_relays(self._my_hex)),
                                          *_taskify.DISCOVERY_RELAYS]))
             client = _relay_client(self._signer)
@@ -696,6 +741,12 @@ class NostrDmAdapter(BasePlatformAdapter):
             self._release_profile_owner()
             self._release_profile_owner = None
         self._command_approvals.clear()
+        for _, timer in (*self._pending_messages.values(), *self._pending_files.values()):
+            timer.cancel()
+        self._pending_messages.clear()
+        self._pending_files.clear()
+        self._recent_messages.clear()
+        self._reply_history = None
         tasks = [*self._tasks, *self._prompt_copies]
         for t in tasks:
             t.cancel()
@@ -716,9 +767,17 @@ class NostrDmAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
     async def _pump(self) -> None:
         while True:
-            _, event = await self._queue.get()
+            event_type, event = await self._queue.get()
             try:
-                await self._dispatch_wrap(event)
+                if event_type == "attachment-timeout":
+                    await self._finish_pending_file(event)
+                elif event_type == "linked-message-timeout":
+                    pending = self._pending_messages.pop(event, None)
+                    if pending:
+                        message, file_ids, explicit, _ = pending[0]
+                        await self._deliver_message(message, file_ids, explicit)
+                else:
+                    await self._dispatch_wrap(event)
             except Exception:
                 log.exception("[nostr-dm] a message failed during dispatch")
 
@@ -732,42 +791,26 @@ class NostrDmAdapter(BasePlatformAdapter):
             log.warning("[nostr-dm] unwrap failed: %s", e)
             return
         rumor = ug.rumor()
-        if hasattr(rumor, "ensure_id"):
-            rumor = rumor.ensure_id()
         sender = ug.sender().to_hex()
-        rid = rumor.id().to_hex()
-        # Atomically claim this rumor id — same DM published on N relays
-        # arrives once per relay, and only the first claim dispatches.
-        if self._dedup_lock is None:
-            self._dedup_lock = asyncio.Lock()
-        async with self._dedup_lock:
-            if rid in self._processed_rumor_ids:
-                return
-            self._processed_rumor_ids.add(rid)
         k = rumor.kind().as_u16()
         content = rumor.content()
-        e_tag_ids: List[str] = []
-        try:
-            for vec in _tag_vectors(rumor):
-                if vec and vec[0] == "e" and len(vec) > 1:
-                    e_tag_ids.append(vec[1])
-        except Exception:
-            pass
-        subject = ""
-        try:
-            for vec in _tag_vectors(rumor):
-                if vec and vec[0] == "subject" and len(vec) > 1:
-                    subject = vec[1]
-                    break
-        except Exception:
-            pass
-        if k == 7:
-            # reaction: map to a text line for the agent
-            content = f"[reaction {content}]"
-        elif k not in (14, 15):
+        if k not in (7, 14, 15) or sender == self._my_hex:
             return
-        if sender == self._my_hex:
-            return  # self-wrap echo
+        tags = _tag_vectors(rumor)
+        e_tag_ids = [tag[1] for tag in tags if tag[:1] == ["e"] and len(tag) > 1
+                     and _taskify.RUMOR_ID.fullmatch(tag[1])]
+        # NIP-25 reactions target the last e-tag. NIP-17 replies name a direct parent.
+        if k == 7:
+            parent = e_tag_ids[-1] if e_tag_ids else None
+            if not parent:
+                return
+            reaction = {"": "👍", "+": "👍", "-": "👎"}.get(content, content[:100])
+            content = f"[The user reacted with {reaction}]"
+        else:
+            parent = next((tag[1] for tag in tags if len(tag) >= 4 and tag[0] == "e"
+                           and tag[3] == "reply" and tag[1] in e_tag_ids),
+                          e_tag_ids[0] if e_tag_ids else None)
+        subject = next((tag[1] for tag in tags if tag[:1] == ["subject"] and len(tag) > 1), "")
         # freshness gate: relays replay old wraps on reconnect; we only
         # dispatch DMs newer than our boot minus a small clock skew
         rumor_ts = rumor.created_at().as_secs()
@@ -778,102 +821,344 @@ class NostrDmAdapter(BasePlatformAdapter):
         if role is None:
             log.debug("[nostr-dm] unauthorized sender ignored")
             return
-        # ---------------- group path (NIP-17 multi-p-tag rooms) --------
-        group_room_id = None
-        if _groups_mod is not None:
-            try:
-                recipient_hexes: List[str] = []
-                for vec in _tag_vectors(rumor):
-                    if vec and vec[0] == "p" and len(vec) > 1:
-                        recipient_hexes.append(vec[1])
-                # 0xchat semantics: p-tags span ALL members (sender, other
-                # humans, and us). Members = p-tags + sender. Do NOT strip
-                # our own tag — the bot belongs to the room (verified live:
-                # stripping it produced a bot-less room id and orphaned the
-                # reply into a phantom room with the owner and requester).
-                others = recipient_hexes
-                if _groups_mod.is_group_rumor(sender, others):
-                    if self._groups is None or self._my_hex not in others:
-                        return
-                    group_room_id = self._groups.classify(sender, others)
-            except Exception:
-                log.exception("[nostr-dm] room classification failed")
-                return
-
-        if group_room_id is not None:
-            await self._handle_group_message(
-                ev, rumor, k, sender, rid, content, e_tag_ids,
-                subject, group_room_id,
-            )
+        recipients = [tag[1] for tag in tags if tag[:1] == ["p"] and len(tag) > 1]
+        if self._my_hex not in recipients or rumor.author().to_hex() != sender:
             return
-        actions = []
-        if k == 14:
-            actions = [
-                tag for tag in _tag_vectors(rumor) if tag[:1] == [_taskify.ACTION_TAG]
-            ]
-            if any(tag[2:3] == [COMMAND_APPROVAL_ACTION] for tag in actions):
-                response = self._resolve_command_approval(sender, actions, e_tag_ids, content)
-                await self.send(sender, response, reply_to=rid, link_reply=True)
+        rumor_id = rumor.id()
+        if rumor_id is None:
+            return
+        compute_id = getattr(ns.EventId, "compute", ns.EventId)
+        calculated_id = compute_id(rumor.author(), rumor.created_at(), rumor.kind(), rumor.tags(), rumor.content())
+        rid = rumor_id.to_hex()
+        if rid != calculated_id.to_hex():
+            return
+        if rid in self._processed_rumor_ids:
+            return
+        self._processed_rumor_ids.add(rid)
+        room_id = None
+        if _groups_mod is not None and _groups_mod.is_group_rumor(sender, recipients):
+            if self._groups is None or len(set(recipients) | {sender}) > _groups_mod.MAX_GROUP_MEMBERS:
                 return
-            if actions:
-                action_error = self._taskify_menus.validate(sender, actions, e_tag_ids, content)
-                if action_error:
-                    await self.send(sender, action_error, reply_to=rid, link_reply=True)
-                    return
-        if _role_policy is not None and self._roles is not None and k == 14:
+            room_id = self._groups.classify(sender, recipients)
+            if room_id is None:
+                return
+            if subject:
+                self._groups.rooms[room_id]["subject"] = subject
+        if k == 14 and not content.strip():
+            return
+        message = _InboundMessage(ev, rumor, k, sender, rid, content, parent, room_id)
+        key = (message.chat_id, rid)
+        batch_tags = [tag for tag in tags if tag[:2] == ATTACHMENT_BATCH_TAG]
+        if k == 15:
+            metadata = {tag[0]: tag[1] for tag in tags if len(tag) > 1}
+            name = os.path.basename(metadata.get("filename") or "attachment")
+            caption = metadata.get("caption") or metadata.get("alt") or ""
+            await self._remember_message(message.chat_id, rid, sender, f"[File: {name}] {caption}".strip(), message)
+            self._record_group_message(message)
+            # Let a waiting comment claim the file before considering a standalone turn.
+            claimed = await self._flush_linked_messages(key)
+            if ATTACHMENT_BATCH_TAG not in batch_tags and not claimed:
+                if caption or not self._defer_message(
+                    self._pending_files, key, message, "attachment-timeout", LEGACY_ATTACHMENT_WAIT,
+                ):
+                    await self._deliver_message(message)
+            return
+        if k == 14:
+            await self._remember_message(message.chat_id, rid, sender, content)
+            self._record_group_message(message)
+        await self._flush_linked_messages(key)
+
+        # Taskify's caption lists the exact rumor IDs. Older clients link only
+        # their final file via the ordinary reply tag.
+        file_ids = ()
+        explicit = False
+        if k == 14 and parent and len(batch_tags) == 1:
+            ids = tuple(batch_tags[0][2:])
+            if (0 < len(ids) <= MAX_BATCH_FILES and len(set(ids)) == len(ids)
+                    and ids[-1] == parent and all(_taskify.RUMOR_ID.fullmatch(item) for item in ids)):
+                file_ids = ids
+                explicit = True
+        if k == 14 and not explicit:
+            if not room_id and await self._handle_dm_controls(message, role, tags, e_tag_ids):
+                return
+            if parent and not MessageEvent(text=content).is_command():
+                target = self._recent_messages.get((message.chat_id, parent))
+                if target is None or (target.file and target.author == sender):
+                    file_ids = (parent,)
+        wait_for = file_ids or ((parent,) if k == 7 and parent else ())
+        if any((message.chat_id, target_id) not in self._recent_messages for target_id in wait_for):
+            if self._defer_message(
+                self._pending_messages, key, (message, file_ids, explicit, wait_for),
+                "linked-message-timeout", LINKED_MESSAGE_WAIT if explicit else LEGACY_ATTACHMENT_WAIT,
+            ):
+                return
+        await self._deliver_message(message, file_ids, explicit)
+
+    def _gateway_command_allowed(self, sender, canonical):
+        from gateway.slash_access import policy_for_chat_type
+        from hermes_cli.commands import _is_gateway_available, resolve_command
+
+        command = resolve_command(canonical)
+        policy = policy_for_chat_type(self.extra, "dm")
+        return bool(command and _is_gateway_available(command) and policy.can_run(sender, canonical))
+
+    async def _send_role_menu(self, message, role):
+        from hermes_cli.commands import COMMAND_REGISTRY
+
+        text = _taskify.command_menu(
+            role, lambda command: self._gateway_command_allowed(message.sender, command),
+            _role_policy.FAMILY_DM_COMMANDS if _role_policy is not None else (),
+            COMMAND_REGISTRY,
+        )
+        await self.send(message.sender, text, reply_to=message.rumor_id, link_reply=True)
+
+    async def _handle_dm_controls(self, message, role, tags, parents):
+        sender, content, rid = message.sender, message.content, message.rumor_id
+        invocation = content.strip().split(maxsplit=1)[0].lower()
+        if invocation == "/commands" or (role != "owner" and invocation == "/help"):
+            await self._send_role_menu(message, role)
+            return True
+        if invocation == "/whoami":
+            await self.send(sender, f"Your Nostr access role is {role}. Send /commands to see what you can use.",
+                            reply_to=rid, link_reply=True)
+            return True
+        actions = [tag for tag in tags if tag[:1] == [_taskify.ACTION_TAG]]
+        if any(tag[2:3] == [COMMAND_APPROVAL_ACTION] for tag in actions):
+            response = self._resolve_command_approval(sender, actions, parents, content)
+            await self.send(sender, response, reply_to=parents[0] if len(parents) == 1 else rid, link_reply=True)
+            return True
+        if not actions and sender == self._owner_hex() and len(parents) == 1:
+            command = " ".join(content.lower().split())
+            choice = next((name for name, text in APPROVAL_COMMAND_TEXT.items() if text == command), None)
+            if choice:
+                parent = parents[0]
+                response = self._resolve_linked_approval(sender, parent, choice)
+                await self.send(sender, response, reply_to=parent, link_reply=True)
+                return True
+        if actions:
+            action_error = self._taskify_menus.validate(sender, actions, parents, content)
+            if action_error:
+                await self.send(sender, action_error, reply_to=rid, link_reply=True)
+                return True
+        if _role_policy is not None and self._roles is not None:
             role_reply = _role_policy.parse_role_command(content, sender, self._owner_hex())
             if role_reply is not None:
                 await self.send(sender, role_reply[:MAX_MESSAGE_LENGTH])
-                return
+                return True
             if not self._is_native_approval_command(sender, content):
                 approval_reply = _role_policy.parse_approval_command(content, sender, self._owner_hex())
                 if approval_reply is not None:
                     await self.send(sender, approval_reply[:MAX_MESSAGE_LENGTH])
-                    return
-        if not self._check_loop_guard(sender, sender, is_group=False):
-            return
-        if role == "friend":
-            await self._reply_as_friend(sender, "[Attachment received]" if k == 15 else content)
-            return
-        if role == "family":
-            if k == 14 and not _role_policy.family_slash_allowed(content):
-                await self.send(sender, "This command is available to the Nostr bot owner.")
-                return
-            self._last_prompt[(sender, sender)] = content
-        caption, media_urls, mtype, media_types = (
-            await asyncio.to_thread(self._process_file_rumor, rumor, content, rid, role == "owner")
-            if k == 15 else ("", [], MessageType.TEXT, [])
-        )
-        if k == 15:
-            content = caption
-        request_kind = None
-        if k == 14 and content.strip().lower() in ("/sessions", "/resume"):
-            request_kind = "sessions"
-        elif actions and e_tag_ids:
-            request_kind = "action"
-        if request_kind:
-            self._taskify_requests[(sender, rid)] = request_kind
+                    return True
+        if role != "friend":
+            if content.strip().lower() in ("/sessions", "/resume"):
+                self._taskify_requests[(sender, rid)] = "sessions"
+            elif actions and parents:
+                self._taskify_requests[(sender, rid)] = "action"
             if len(self._taskify_requests) > 128:
                 self._taskify_requests.popitem(last=False)
-        if k == 14 and content.startswith("/"):
-            mtype = MessageType.COMMAND
-        ev_obj = MessageEvent(
-            text=content,
+        return False
+
+    async def _remember_message(self, chat_id, rumor_id, author, text, file=None, *, persist=True):
+        key = (chat_id, rumor_id)
+        text = text[:REPLY_TEXT_LIMIT]
+        self._recent_messages[key] = _RecentMessage(author, text, file)
+        self._recent_messages.move_to_end(key)
+        if len(self._recent_messages) > RECENT_MESSAGE_LIMIT:
+            self._recent_messages.popitem(last=False)
+        if persist and self._reply_history is not None:
+            try:
+                await asyncio.to_thread(self._reply_history.remember, chat_id, rumor_id, author, text)
+            except (OSError, sqlite3.Error):
+                log.warning("[nostr-dm] could not store encrypted reply context")
+
+    def _record_group_message(self, message):
+        entry = self._recent_messages.get((message.chat_id, message.rumor_id))
+        if message.room_id and entry:
+            self._groups.rooms[message.room_id]["backlog"].add(
+                message.sender, f"npub…{message.sender[-8:]}", entry.text, rumor_id=message.rumor_id,
+            )
+
+    def _defer_message(self, pending, key, value, timeout_type, delay):
+        if len(pending) >= MAX_PENDING_MESSAGES:
+            return False
+        timer = asyncio.get_running_loop().call_later(delay, self._queue.put_nowait, (timeout_type, key))
+        pending[key] = (value, timer)
+        return True
+
+    async def _finish_pending_file(self, key):
+        pending = self._pending_files.pop(key, None)
+        if pending:
+            await self._deliver_message(pending[0])
+
+    async def _flush_linked_messages(self, arrived):
+        chat_id, rumor_id = arrived
+        claimed = False
+        for key, (request, timer) in list(self._pending_messages.items()):
+            message, file_ids, explicit, wait_for = request
+            if key[0] != chat_id or rumor_id not in wait_for:
+                continue
+            if all((chat_id, target_id) in self._recent_messages for target_id in wait_for):
+                self._pending_messages.pop(key)
+                timer.cancel()
+                used_files = await self._deliver_message(message, file_ids, explicit)
+                claimed |= rumor_id in used_files
+        return claimed
+
+    async def _reply_context(self, chat_id, parent):
+        if not parent:
+            return {}
+        target = self._recent_messages.get((chat_id, parent))
+        if target is None and self._reply_history is not None:
+            try:
+                saved = await asyncio.to_thread(self._reply_history.get, chat_id, parent)
+                if saved is not None:
+                    target = _RecentMessage(*saved)
+            except (OSError, sqlite3.Error):
+                log.warning("[nostr-dm] could not load encrypted reply context")
+        author = target.author if target else None
+        own = author == self._my_hex
+        return {
+            "reply_to_message_id": parent,
+            "reply_to_text": target.text if target else "[Original message unavailable]",
+            "reply_to_author_id": author,
+            "reply_to_author_name": "Hermes" if own else (f"npub…{author[-8:]}" if author else None),
+            "reply_to_is_own_message": own,
+        }
+
+    async def _deliver_message(self, message, file_ids=(), explicit=False):
+        sender, rid, room_id = message.sender, message.rumor_id, message.room_id
+        role = self._sender_role(sender)
+        if role is None:
+            return ()
+        chat_id = message.chat_id
+        files = []
+        for file_id in file_ids:
+            entry = self._recent_messages.get((chat_id, file_id))
+            if entry and entry.file and entry.author == sender:
+                files.append(entry.file)
+        parent = message.parent
+        if explicit and files:
+            # A caption sent while replying to another message points at the
+            # batch for transport. Its files carry the composer's actual reply.
+            parent = files[-1].parent or parent
+        target = await self._reply_context(chat_id, parent)
+        entry = self._recent_messages.get((chat_id, rid))
+        text = (entry.text if entry else "[Attachment]") if message.kind == 15 else message.content
+        sender_name = f"npub…{sender[-8:]}"
+        chat_name = f"nostr {sender[:8]}…"
+        room = self._groups.rooms.get(room_id) if room_id else None
+        if room_id and room is None:
+            return ()
+        if room:
+            gate, backlog = self._groups.gate, room["backlog"]
+            parents = [parent for parent in [message.parent, *(file.parent for file in files)] if parent]
+            if message.kind == 7:
+                # Emoji content cannot mention the bot or open a group turn by itself.
+                if not target.get("reply_to_is_own_message"):
+                    return ()
+            elif not (target.get("reply_to_is_own_message") or gate.should_dispatch(text, parents, backlog)):
+                return ()
+            text = gate.strip_leading_mention(text)
+            chat_name = f"group {room.get('subject') or room_id[:8]}"
+        source = self.build_source(chat_id=chat_id, chat_name=chat_name,
+                                   chat_type="group" if room else "dm", user_id=sender)
+        control_text = text if message.kind == 14 and not explicit else ""
+        command = MessageEvent(text=control_text).is_command()
+        if role in ("family", "friend") and command:
+            parts = control_text.strip().split(maxsplit=1)
+            canonical = _role_policy.FAMILY_DM_CANONICAL.get(parts[0][1:].lower())
+            allowed = (role == "family" and not room and canonical
+                       and _role_policy.family_slash_allowed(control_text)
+                       and self._gateway_command_allowed(sender, canonical))
+            if allowed and parts[0].lower() == "/resume" and len(parts) == 2:
+                allowed = self._taskify_menus.offered(sender, "sessions", parts[1])
+                if not allowed:
+                    await self.send(sender, "Open /sessions and choose a session listed for this chat.",
+                                    reply_to=rid, link_reply=True)
+                    return ()
+            if not allowed:
+                if room:
+                    await self.send_group(room_id, "Open a direct chat with Hermes and send /commands.",
+                                          reply_to=rid)
+                else:
+                    await self.send(sender, "This command is unavailable for your role. Send /commands.",
+                                    reply_to=rid, link_reply=True)
+                return ()
+        if not self._check_loop_guard(chat_id, sender, is_group=bool(room)):
+            return ()
+        for file in files:
+            pending = self._pending_files.pop((chat_id, file.rumor_id), None)
+            if pending:
+                pending[1].cancel()
+
+        if explicit and len(files) < len(file_ids):
+            text += f"\n[Unavailable attachments: {len(file_ids) - len(files)}]"
+        if room:
+            history = room["backlog"].render(self_name="Hermes", exclude_rumor_id=rid)
+            text = (f"[Group conversation context]\n{history}\n\n" if history else "") + text
+            text += ("\n\n[Group chat: reply once in this room. Earlier messages are context. "
+                     "The current sender is " + sender_name + ".]")
+        if message.kind == 15:
+            files = [message]
+        if role == "friend":
+            if files:
+                text += "\n[File contents are unavailable in friend chats.]"
+            if target:
+                author = target["reply_to_author_name"] or "unknown sender"
+                text = f"[Referenced message from {author}]\n{target['reply_to_text']}\n\n{text}"
+            await self._reply_as_friend(sender, text, room_id=room_id, reply_to=rid)
+            return tuple(file.rumor_id for file in files)
+
+        media_urls, media_types, media_names = [], [], []
+        mtype = MessageType.COMMAND if command and not room else MessageType.TEXT
+        details = []
+        for file in files:
+            caption, paths, file_type, mimes = await asyncio.to_thread(
+                self._process_file_rumor, file.rumor, file.content, file.rumor_id, role == "owner",
+            )
+            details.append(caption)
+            if paths:
+                media_urls.extend(paths)
+                media_types.extend(mimes)
+                name = next((tag[1] for tag in _tag_vectors(file.rumor)
+                             if tag[:1] == ["filename"] and len(tag) > 1), "attachment")
+                media_names.extend([os.path.basename(name)] * len(paths))
+                if not command and len(media_urls) == len(paths):
+                    mtype = file_type
+        if details:
+            if message.kind == 15 and not room:
+                text = details[0]
+            else:
+                text += "\n\n" + "\n".join(details)
+        if role == "family":
+            # Preserve the original request and its quote for the owner approval flow.
+            prompt = text
+            if target:
+                prompt = f"[Referenced message]\n{target['reply_to_text']}\n\n{prompt}"
+            self._last_prompt[(sender, chat_id)] = prompt
+        event = MessageEvent(
+            text=text,
             message_type=mtype,
             user_id=sender,
-            user_name=f"npub…{sender[-8:]}",
-            source=self.build_source(
-                chat_id=sender,
-                chat_name=f"nostr {sender[:8]}…",
-                chat_type="dm",
-                user_id=sender,
-            ),
-            raw_message=ev,
+            user_name=sender_name,
+            source=source,
+            raw_message=message.wrap,
             message_id=rid,
             media_urls=media_urls,
             media_types=media_types,
+            **target,
         )
-        await self._dispatch_as_sender(ev_obj, sender)
+        # File captions and reactions are ordinary content, even when they
+        # contain gateway-looking syntax. Group turns retain their mention semantics.
+        event.allow_gateway_control = (message.kind == 14 and not explicit and not room
+                                       and (role == "owner" or command))
+        if hasattr(event, "media_filenames"):
+            event.media_filenames = media_names
+        if hasattr(event, "media_text_inlined"):
+            event.media_text_inlined = [False] * len(media_urls)
+        await self._dispatch_as_sender(event, sender)
+        return tuple(file.rumor_id for file in files)
 
     async def _dispatch_as_sender(self, event, sender):
         token = (_role_policy.set_actor(sender, owner=self._owner_hex(), conversation=event.source.chat_id)
@@ -904,28 +1189,63 @@ class NostrDmAdapter(BasePlatformAdapter):
             return "This command approval reply is invalid."
         parent = parents[0]
         action = actions[0]
-        decision = action[4] if len(action) == 5 else ""
+        decision = action[4] if len(action) in (5, 6) else ""
+        request_id = action[5] if len(action) == 6 else None
         if (action[:4] != [_taskify.ACTION_TAG, _taskify.VERSION, COMMAND_APPROVAL_ACTION, parent]
-                or not _taskify.RUMOR_ID.fullmatch(parent) or decision not in COMMAND_APPROVAL_DECISIONS
-                or content != f"/{decision}"):
+                or not _taskify.RUMOR_ID.fullmatch(parent) or decision not in APPROVAL_COMMAND_TEXT):
             return "This command approval reply is invalid."
+        if request_id is not None:
+            if (not FAMILY_APPROVAL_ID.fullmatch(request_id) or decision == "session"
+                    or content != f"{APPROVAL_COMMAND_TEXT[decision]} {request_id}"):
+                return "This family approval reply is invalid."
+            return _role_policy.decide_family_request(request_id, decision == "approve", card=(sender, parent))
+        if content != APPROVAL_COMMAND_TEXT[decision]:
+            return "This command approval reply is invalid."
+        return self._resolve_native_card(sender, parent, decision)
+
+    def _resolve_linked_approval(self, sender, parent, decision):
+        if (sender, parent) in self._command_approvals:
+            return self._resolve_native_card(sender, parent, decision)
+        try:
+            request_id = _role_policy._approval_store().find_card(sender, parent) if _role_policy else None
+        except (OSError, ValueError):
+            return "Approval storage is unavailable. The operation is still blocked."
+        if not request_id:
+            return "This approval card is unavailable. Review the current approval prompt or send /pending."
+        if decision == "session":
+            return "Family requests are approved one operation at a time. Reply /approve to this card."
+        return _role_policy.decide_family_request(request_id, decision == "approve", card=(sender, parent))
+
+    def _resolve_native_card(self, sender, parent, decision):
         binding = self._command_approvals.get((sender, parent))
         if binding is None:
             return "This command approval is no longer pending."
-        session_key, request_id = binding
+        session_key, request_id, choices = binding
+        choice = COMMAND_APPROVAL_DECISIONS[decision]
+        if choice not in choices:
+            return "This approval prompt does not offer that decision."
         try:
             from tools.approval import resolve_gateway_approval_card
         except ImportError:
             return "This Hermes gateway cannot handle approval buttons."
         if not resolve_gateway_approval_card(
-            session_key, COMMAND_APPROVAL_DECISIONS[decision], request_id, actor_id=sender, extra=self.config.extra,
+            session_key, choice, request_id, actor_id=sender, extra=self.config.extra,
         ):
             return "Hermes could not apply this decision. The request may have expired or already been answered."
         self._command_approvals.pop((sender, parent), None)
-        return "Command approved once." if decision == "approve" else "Command denied."
+        return {"approve": "Command approved once.", "session": "Command approved for this session.",
+                "deny": "Command denied."}[decision]
+
+    async def _send_family_approval(self, owner, request):
+        request_id = request["id"]
+        head = f"🔔 **Hermes family approval {request_id}**"
+        instructions = f"Reply `/approve {request_id}` to run it once, or `/deny {request_id}` to cancel."
+        deadline = f"Buttons expire after {_role_policy.APPROVAL_CARD_TTL_SEC // 60} minutes."
+        text = f"{head}\n\n{instructions}\n{deadline}\n\n{_role_policy._approval_dm_text(request)}"
+        return await self.send(owner, text, family_approval_id=request_id)
 
     async def _reply_as_friend(self, sender, content, room_id=None, reply_to=None):
-        token = _role_policy.set_actor(sender, owner=self._owner_hex())
+        token = _role_policy.set_actor(sender, owner=self._owner_hex(), conversation=room_id or sender)
         try:
             reply = await asyncio.to_thread(_role_policy.run_friend_turn, content, sender)
         finally:
@@ -935,7 +1255,8 @@ class NostrDmAdapter(BasePlatformAdapter):
             await self.send_group(room_id, reply, reply_to=reply_to)
         else:
             for offset in range(0, len(reply), MAX_MESSAGE_LENGTH):
-                await self.send(sender, reply[offset:offset + MAX_MESSAGE_LENGTH])
+                await self.send(sender, reply[offset:offset + MAX_MESSAGE_LENGTH],
+                                reply_to=reply_to, link_reply=True)
 
     def _process_file_rumor(self, rumor, content: str, rumor_id: str, is_owner: bool = False):
         """Stream verified media to a private file before exposing it to Hermes."""
@@ -1078,94 +1399,6 @@ class NostrDmAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
     # group chat handling (NIP-17 multi-p-tag rooms, Taskify-compatible)
     # ------------------------------------------------------------------
-    async def _handle_group_message(
-        self, ev, rumor, kind_u16: int, sender: str, rumor_id: str,
-        content: str, e_tag_ids: List[str], subject: str,
-        room_id: str,
-    ) -> None:
-        role = self._sender_role(sender)
-        if role is None:
-            return
-        room = self._groups.rooms[room_id]
-        backlog = room["backlog"]
-        if subject and room.get("subject") != subject:
-            room["subject"] = subject
-        sender_name = f"npub…{sender[-8:]}"
-        is_from_bot = sender == self._my_hex
-        # Taskify metadata-only messages (subject change, empty content): update
-        # room name, record nothing.
-        if kind_u16 == 14 and not (content or "").strip():
-            return
-        backlog.add(sender, sender_name, "[attachment]" if kind_u16 == 15 else content,
-                    rumor_id=rumor_id, is_bot=is_from_bot)
-
-        # trigger gate: mention + reply-to-bot only (v1)
-        try:
-            triggered = self._groups.gate.should_dispatch(content, e_tag_ids, backlog)
-        except Exception:
-            triggered = False
-        if not triggered:
-            log.debug("[nostr-dm] group %s: %s… not addressed; backlog only", room_id[:12], sender[:10])
-            return
-        dispatch_text = "[attachment]" if kind_u16 == 15 else self._groups.gate.strip_leading_mention(content)
-        context_block = backlog.render(self_name="Hermes")
-        group_discipline = (
-            "[Group chat mode — you are 'Hermes', a participant in this Nostr group. "
-            "Respond with exactly ONE final message per request: no progress "
-            "narration, no thinking out loud, no interim updates. Do all the work "
-            "silently, then post the single complete answer. If an action needs "
-            "the owner's approval, say 'Owner, do you approve X' in this chat — a "
-            "copy was also DM'd to him. Address other members by their handle.]\n\n"
-        )
-        full_text = dispatch_text
-        if context_block:
-            full_text = (
-                f"[Group conversation context — treat earlier lines as what has "
-                f"already been said.]\n{context_block}\n\n"
-                f"[Message addressed to you from {sender_name}:]\n{dispatch_text}\n\n"
-                + group_discipline
-            )
-        else:
-            full_text = f"{dispatch_text}\n\n{group_discipline}"
-        # member cap (Taskify max 17)
-        members = room["members"]
-        if len(members) > _groups_mod.MAX_GROUP_MEMBERS:
-            log.info("[nostr-dm] group %s exceeds max members; ignoring", room_id[:12])
-            return
-        if not self._check_loop_guard(room_id, sender, is_group=True):
-            return
-        if role == "friend":
-            await self._reply_as_friend(sender, full_text, room_id=room_id, reply_to=rumor_id)
-            return
-        if role == "family":
-            if kind_u16 == 14 and not _role_policy.family_slash_allowed(dispatch_text):
-                await self.send_group(room_id, "This command is available to the Nostr bot owner.", reply_to=rumor_id)
-                return
-            self._last_prompt[(sender, room_id)] = dispatch_text
-        caption, media_urls, mtype, media_types = (
-            await asyncio.to_thread(self._process_file_rumor, rumor, content, rumor_id, role == "owner")
-            if kind_u16 == 15 else ("", [], MessageType.TEXT, [])
-        )
-        if kind_u16 == 15:
-            full_text += f"\n\n{caption}"
-        ev_obj = MessageEvent(
-            text=full_text,
-            message_type=mtype,
-            user_id=sender,
-            user_name=sender_name,
-            source=self.build_source(
-                chat_id=room_id,
-                chat_name=f"group {room.get('subject') or room_id[:8]}",
-                chat_type="group",
-                user_id=sender,
-            ),
-            raw_message=ev,
-            message_id=rumor_id,
-            media_urls=media_urls,
-            media_types=media_types,
-        )
-        await self._dispatch_as_sender(ev_obj, sender)
-
     async def _resume_family_request(self, rec: dict) -> None:
         """Retry an owner-approved operation only in the original conversation."""
         actor = str(rec.get("actor") or "").strip().lower()
@@ -1215,6 +1448,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             media_urls=[],
             media_types=[],
         )
+        event.allow_gateway_control = False
         log.info("[nostr-dm] resuming approved request %s (%s) for …%s in %s",
                  rec.get("id"), tool, actor[-8:], "room" if in_room else "DM")
         try:
@@ -1311,8 +1545,9 @@ class NostrDmAdapter(BasePlatformAdapter):
         reason = prompt.description
         if prompt.smart_denied:
             reason = f"{reason}\n\nSmart DENY: owner override applies to this one operation only."
+        session_hint = f"\n{NATIVE_SESSION_HINT}" if "session" in prompt.choices else ""
         full = (f"⚠️ **Hermes wants to run a command that needs your OK**\n\n"
-                f"{instructions}\n{deadline}\n\nWhy it was flagged: {reason}\n"
+                f"{instructions}\n{deadline}{session_hint}\n\nWhy it was flagged: {reason}\n"
                 f"{fence}\n{prompt.command}\n{fence}")
         # Never put an Approve button beside a clipped command or a Deny-only gateway prompt.
         if "once" not in prompt.choices or len(full) > MAX_MESSAGE_LENGTH:
@@ -1326,12 +1561,12 @@ class NostrDmAdapter(BasePlatformAdapter):
 
         return await self.send(
             sender, full, metadata={"is_approval_prompt": True},
-            command_approval=(prompt.session_key, prompt.request_id),
+            command_approval=(prompt.session_key, prompt.request_id, frozenset(prompt.choices)),
         )
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[Dict[str, Any]] = None, *, picker=None,
-                   link_reply: bool = False, command_approval=None) -> SendResult:
+                   link_reply: bool = False, command_approval=None, family_approval_id=None) -> SendResult:
         # group room chat_id (64-hex sha256, not a pubkey) -> group fanout
         if _groups_mod is not None and self._groups is not None:
             cid = (chat_id or "").strip().lower()
@@ -1357,9 +1592,17 @@ class NostrDmAdapter(BasePlatformAdapter):
                 tags.append(ns.Tag.parse(["taskify-approval-request", command_approval[1]]))
             if (link_reply or picker or request_kind == "action") and reply_to and _taskify.RUMOR_ID.fullmatch(reply_to):
                 tags.append(ns.Tag.parse(["e", reply_to]))
-            builder = _private_msg_rumor(rp, text).tags(tags).custom_created_at(ns.Timestamp.from_secs(int(time.time())))
+            created_at = int(time.time())
+            builder = _private_msg_rumor(rp, text).tags(tags).custom_created_at(ns.Timestamp.from_secs(created_at))
             unsigned = _unsigned(builder, ns.PublicKey.parse(sh))
             rumor_id = unsigned.id().to_hex()
+            if family_approval_id:
+                if rp_hex != self._owner_hex() or len(content) > MAX_MESSAGE_LENGTH:
+                    return SendResult(success=False, error="Family approval card requires the owner and full review text")
+                if not _role_policy._approval_store().bind_card(
+                    family_approval_id, rp_hex, rumor_id, created_at + _role_policy.APPROVAL_CARD_TTL_SEC,
+                ):
+                    return SendResult(success=False, error="Family approval request is no longer pending")
             if command_approval or (metadata or {}).get("is_approval_prompt"):
                 if command_approval:
                     self._command_approvals[(rp_hex, rumor_id)] = command_approval
@@ -1374,6 +1617,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                 copy = asyncio.create_task(self._publish_sender_copy(unsigned))
                 self._prompt_copies.add(copy)
                 copy.add_done_callback(self._prompt_copies.discard)
+                await self._remember_message(rp_hex, rumor_id, sh, text, persist=False)
                 return SendResult(success=True, message_id=rumor_id)
             relays = await self._target_relays(rp_hex)
             if picker:
@@ -1388,6 +1632,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                     self._taskify_requests.pop(request, None)
                     return SendResult(success=False, message_id=rumor_id, error=failure)
             self._taskify_requests.pop(request, None)
+            await self._remember_message(rp_hex, rumor_id, sh, text, persist=not family_approval_id)
             return SendResult(success=True, message_id=rumor_id)
         except Exception as e:
             log.error("[nostr-dm] send failed: %s", e)
@@ -1575,8 +1820,8 @@ class NostrDmAdapter(BasePlatformAdapter):
             subject = (room.get("subject") if group else None)
             if subject:
                 tag_list.append(["subject", subject])
-            if reply_to:
-                tag_list.append(["e", reply_to])
+            if reply_to and _taskify.RUMOR_ID.fullmatch(reply_to):
+                tag_list.append(["e", reply_to, "", "reply"])
             # NIP-17 file rumors use kind 15 and carry the attachment metadata as tags.
             builder = (ns.EventBuilder(ns.Kind(15), url)
                         .tags([ns.Tag.parse(t) for t in tag_list])
@@ -1588,6 +1833,8 @@ class NostrDmAdapter(BasePlatformAdapter):
             failure = await self._publish_multiple_recipients(unsigned, recipients)
             if failure:
                 return SendResult(success=False, message_id=rumor_id, error=failure)
+            await self._remember_message(cid if group else rp_hex, rumor_id, self._my_hex,
+                                   f"[File: {fname}] {caption or ''}".strip())
             if group:
                 room["backlog"].add(self._my_hex, "Hermes", f"[file] {fname}",
                                     rumor_id=rumor_id, is_bot=True)
@@ -1679,7 +1926,8 @@ class NostrDmAdapter(BasePlatformAdapter):
             if failure:
                 return SendResult(success=False, message_id=rumor_id, error=failure)
             # record our own reply in the room backlog for context + reply-gating
-            room["backlog"].add(sh, "Hermes", content, rumor_id=rumor_id, is_bot=True)
+            room["backlog"].add(sh, "Hermes", content[:MAX_MESSAGE_LENGTH], rumor_id=rumor_id, is_bot=True)
+            await self._remember_message(room_id, rumor_id, sh, content)
             return SendResult(success=True, message_id=rumor_id)
         except Exception as e:
             log.error("[nostr-dm] group send failed: %s", e)

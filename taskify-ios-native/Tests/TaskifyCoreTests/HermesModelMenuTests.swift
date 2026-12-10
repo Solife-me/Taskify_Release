@@ -133,6 +133,32 @@ extension HermesModelMenuTests {
         XCTAssertEqual(approval.actionTag(for: .deny), ["taskify-bot-ui", "v1", "command-approval", latest.id, "deny"])
         XCTAssertNil(HermesCommandApproval.latest(in: [latest], botPublicKey: "untrusted"))
 
+        var nativeWithSession = latest
+        nativeWithSession.content = warning.replacingOccurrences(of: "Why it was flagged:",
+            with: "Session approval is available. Reply `/approve session` to allow it for this session.\nWhy it was flagged:")
+        let sessionCard = try XCTUnwrap(HermesCommandApproval.latest(in: [nativeWithSession], botPublicKey: Self.peer))
+        XCTAssertEqual(sessionCard.decisions, [.approve, .session, .deny])
+        XCTAssertEqual(sessionCard.command(for: .session), "/approve session")
+        XCTAssertEqual(sessionCard.actionTag(for: .session).last, "session")
+
+        let family = message(id: String(repeating: "f", count: 64), content: """
+            🔔 **Hermes family approval 00ab**
+
+            Reply `/approve 00ab` to run it once, or `/deny 00ab` to cancel.
+            Buttons expire after 15 minutes.
+            """, incoming: true, createdAt: 3)
+        let cards = HermesCommandApproval.pending(in: [nativeWithSession, family], botPublicKey: Self.peer)
+        let familyCard = try XCTUnwrap(cards[family.id])
+        XCTAssertEqual(cards.count, 2)
+        XCTAssertEqual(familyCard.decisions, [.approve, .deny])
+        XCTAssertEqual(familyCard.command(for: .approve), "/approve 00ab")
+        XCTAssertEqual(familyCard.actionTag(for: .deny),
+            ["taskify-bot-ui", "v1", "command-approval", family.id, "deny", "00ab"])
+        let plainFamilyDecision = message(id: "typed decision", content: "/approve 00ab",
+            incoming: false, createdAt: 4)
+        XCTAssertEqual(Set(HermesCommandApproval.pending(in: [nativeWithSession, family, plainFamilyDecision],
+            botPublicKey: Self.peer).keys), [nativeWithSession.id])
+
         for (window, seconds) in [("5 minutes", 300.0), ("90 seconds", 90), ("1 hour", 3_600)] {
             var configured = latest
             configured.content = warning.replacingOccurrences(of: "10 minutes", with: window)

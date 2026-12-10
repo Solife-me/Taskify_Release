@@ -35,7 +35,7 @@ extension ChatRenderUITests {
         app.launchEnvironment["TASKIFY_UI_TEST_CHAT_LOCAL_SENDS"] = "1"
         app.launchEnvironment["TASKIFY_UI_TEST_HERMES_APPROVAL"] = "1"
 
-        for (title, command) in [("Approve", "/approve"), ("Deny", "/deny")] {
+        for (title, command) in [("Approve Once", "/approve"), ("Deny", "/deny")] {
             app.launch()
             let contact = app.staticTexts["UI Test Contact"].firstMatch
             XCTAssertTrue(contact.waitForExistence(timeout: 15))
@@ -43,11 +43,11 @@ extension ChatRenderUITests {
 
             let button = app.buttons[title]
             XCTAssertTrue(button.waitForExistence(timeout: 10))
-            XCTAssertTrue(app.buttons[title == "Approve" ? "Deny" : "Approve"].exists)
+            XCTAssertTrue(app.buttons[title == "Approve Once" ? "Deny" : "Approve Once"].exists)
             button.tap()
 
             XCTAssertTrue(app.staticTexts[command].firstMatch.waitForExistence(timeout: 10))
-            XCTAssertFalse(app.buttons["Approve"].exists)
+            XCTAssertFalse(app.buttons["Approve Once"].exists)
             XCTAssertFalse(app.buttons["Deny"].exists)
             app.terminate()
         }

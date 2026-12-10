@@ -82,7 +82,9 @@ Use the Commands button or type `/` to filter by prefix. Selecting a command sen
 immediately when it needs no arguments. Commands marked `requires-arguments` open
 argument entry.
 
-Hermes `/model` and `/sessions` replies render interactive pickers in verified bot
+Hermes advertises `/commands` as its public entry point. Its reply lists the
+commands available to the sender's role in that encrypted conversation. Hermes
+`/model` and `/sessions` replies render interactive pickers in verified bot
 conversations. Hermes can mark a listing inside the encrypted NIP-17 message.
 The picker then sends an action with an `e` tag that references the original
 listing's rumor ID. Hermes checks the sender and the options in that listing

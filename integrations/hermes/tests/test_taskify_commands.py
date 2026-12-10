@@ -5,25 +5,36 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from taskify_commands import PickerMenus, command_tags, model_listing, session_options
+from taskify_commands import PickerMenus, command_menu, discovery_tags, model_listing, session_options
 
 
 class TaskifyCommandTests(unittest.TestCase):
-    def test_public_catalog_uses_compatible_names_and_marks_required_arguments(self):
-        commands = [
-            SimpleNamespace(name="queue", description="Queue\na prompt", args_hint="<prompt>"),
-            SimpleNamespace(name="model", description="Choose a model", args_hint="[model]"),
-            SimpleNamespace(name="sessions", description="List sessions", args_hint=""),
-            SimpleNamespace(name="bad-name", description="Invalid wire name"),
-            SimpleNamespace(name="cli", description="CLI only"),
-        ]
-        tags = command_tags(commands, lambda command: command.name != "cli")
+    def test_public_catalog_only_discovers_private_menu(self):
+        tags = discovery_tags()
         self.assertEqual(tags[0], ["d", "taskify-bot-commands"])
-        self.assertEqual(tags[3:], [
-            ["command", "model", "Choose a model"],
-            ["command", "sessions", "List sessions"],
-            ["command", "queue", "Queue a prompt", "requires-arguments"],
-        ])
+        self.assertEqual(tags[3:], [["command", "commands", "Show the commands available to you"]])
+
+    def test_private_menu_only_names_permitted_commands(self):
+        registry = [
+            SimpleNamespace(name="queue", description="Queue a prompt", args_hint="<prompt>"),
+            SimpleNamespace(name="model", description="Choose a model", args_hint="[model]"),
+            SimpleNamespace(name="resume", description="Resume a session", args_hint="[session]"),
+        ]
+        family = (("sessions", "resume", "List your sessions", ""),
+                  ("status", "status", "Show status", ""))
+        allowed = lambda command: command != "status"
+        owner_menu = command_menu("owner", allowed, family, registry)
+        family_menu = command_menu("family", allowed, family, registry)
+        friend_menu = command_menu("friend", allowed, family, registry)
+        self.assertIn("/model [model]", owner_menu)
+        self.assertIn("/queue <prompt>", owner_menu)
+        self.assertIn("/role", owner_menu)
+        self.assertIn("/sessions", family_menu)
+        self.assertNotIn("/status", family_menu)
+        self.assertNotIn("/model", family_menu)
+        self.assertNotIn("/role", family_menu)
+        self.assertNotIn("/sessions", friend_menu)
+        self.assertIn("/whoami", friend_menu)
 
     def test_model_listing_pairs_each_button_with_a_valid_provider_model(self):
         content, options = model_listing(

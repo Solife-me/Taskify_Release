@@ -154,18 +154,30 @@ public struct NIP17OutgoingMessageBatch: Sendable {
         attachmentComment: String?
     ) throws -> [NIP17Rumor] {
         guard let first = rumors.first else { throw NIP17GiftWrapError.invalidRumor }
-        var completedRumors = rumors
         let comment = attachmentComment?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !comment.isEmpty else { return completedRumors }
-        guard NostrDirectMessageAttachment(rumor: first) != nil,
+        guard !comment.isEmpty else { return rumors }
+        guard rumors.count <= NostrDirectMessageAttachment.maximumBatchCount,
+              rumors.allSatisfy({ $0.verifyID() && NostrDirectMessageAttachment(rumor: $0) != nil }),
               let last = rumors.last else {
             throw NIP17GiftWrapError.invalidRumor
         }
-        // NIP-17 kind 15 content remains the file URL. The comment is a separate kind 14 whose
-        // e tag names the last file's canonical rumor. Matching this construction for the early
-        // local echo guarantees that the optimistic and wrapped caption have the same event ID.
+        // Keep the file URL and the comment in separate rumors. The encrypted
+        // Taskify tag tells the recipient to wait for the comment and identifies
+        // every file in the batch even if relays deliver the wraps out of order.
+        let batchTag = ["taskify-attachments", "v1"]
+        var completedRumors = try rumors.map { rumor in
+            try NIP17Rumor(
+                publicKey: rumor.publicKey,
+                createdAt: rumor.createdAt,
+                kind: rumor.kind,
+                tags: rumor.tags + [batchTag],
+                content: rumor.content
+            )
+        }
+        let fileIDs = completedRumors.map(\.id)
+        guard let lastFileID = fileIDs.last else { throw NIP17GiftWrapError.invalidRumor }
         let tags = first.tags.filter { $0.first == "p" || $0.first == "subject" }
-            + [["e", last.id]]
+            + [["e", lastFileID], batchTag + fileIDs]
         completedRumors.append(try NIP17Rumor(
             publicKey: first.publicKey,
             createdAt: last.createdAt,

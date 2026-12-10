@@ -17,17 +17,16 @@ final class MultiAttachmentBatchTests: XCTestCase {
             identity: sender,
             relayURLsByRecipient: fixture.routes
         )
-        let comment = try expectedCommentRumor(sender: sender, recipients: [recipient],
-            parent: rumors[2], comment: "Three files")
-        XCTAssertEqual(batch.localMessages.map(\.rumorEventID),
-            rumors.map(\.id) + [comment.id])
+        let messageIDs = batch.localMessages.map(\.rumorEventID)
+        let fileIDs = Array(messageIDs.prefix(3))
+        XCTAssertEqual(Set(messageIDs).count, 4)
         XCTAssertEqual(batch.localMessages.map(\.deliveryState),
             Array(repeating: .queued, count: 4))
 
         for identity in fixture.identities {
             let copies = batch.deliveries.filter { $0.event.tags.contains(["p", identity.publicKeyHex]) }
             XCTAssertEqual(copies.count, 4)
-            XCTAssertEqual(copies.map(\.rumorEventID), rumors.map(\.id) + [comment.id])
+            XCTAssertEqual(copies.map(\.rumorEventID), messageIDs)
             XCTAssertNil(copies[0].dependsOnEventID)
             for (index, copy) in copies.enumerated().dropFirst() {
                 XCTAssertEqual(copy.dependsOnEventID, copies[index - 1].event.id)
@@ -46,14 +45,17 @@ final class MultiAttachmentBatchTests: XCTestCase {
                 XCTAssertEqual(file.recipientPublicKeys, [recipient])
                 XCTAssertEqual(Set(file.tags.map(\.first)), [
                     "p", "file-type", "encryption-algorithm", "decryption-key",
-                    "decryption-nonce", "size", "filename",
+                    "decryption-nonce", "size", "filename", "taskify-attachments",
                 ])
+                XCTAssertTrue(file.tags.contains(["taskify-attachments", "v1"]))
             }
             let unwrappedComment = try NIP17GiftWrap.unwrapRumor(copies[3].event, recipient: identity).rumor
             XCTAssertEqual(unwrappedComment.kind, 14)
             XCTAssertEqual(unwrappedComment.content, "Three files")
             XCTAssertEqual(unwrappedComment.createdAt, rumors[2].createdAt)
-            XCTAssertEqual(unwrappedComment.tags.filter { $0.first == "e" }, [["e", rumors[2].id]])
+            XCTAssertEqual(unwrappedComment.tags.filter { $0.first == "e" }, [["e", fileIDs[2]]])
+            XCTAssertEqual(unwrappedComment.tags.filter { $0.first == "taskify-attachments" },
+                [["taskify-attachments", "v1"] + fileIDs])
             XCTAssertEqual(unwrappedComment.recipientPublicKeys, [recipient])
             XCTAssertFalse(unwrappedComment.tags.contains {
                 $0.first == "decryption-key" || $0.first == "file-type"
@@ -270,7 +272,7 @@ final class MultiAttachmentBatchTests: XCTestCase {
                 XCTAssertEqual(rumor.recipientPublicKeys.sorted(), members.sorted())
                 XCTAssertEqual(rumor.tags.filter { $0.first == "subject" }, [["subject", "Friends"]])
             }
-            XCTAssertEqual(unwrapped[2].tags.filter { $0.first == "e" }, [["e", rumors[1].id]])
+            XCTAssertEqual(unwrapped[2].tags.filter { $0.first == "e" }, [["e", unwrapped[1].id]])
         }
     }
 
@@ -432,25 +434,6 @@ final class MultiAttachmentBatchTests: XCTestCase {
                 content: attachment.url
             )
         }
-    }
-
-    /// The caption rumor the batch is expected to append: conversation tags
-    /// from the parent, an e tag naming the last file, same createdAt.
-    private func expectedCommentRumor(
-        sender: NostrIdentity,
-        recipients: [String],
-        parent: NIP17Rumor,
-        comment: String
-    ) throws -> NIP17Rumor {
-        let tags = parent.tags.filter { $0.first == "p" || $0.first == "subject" }
-            + [["e", parent.id]]
-        return try NIP17Rumor(
-            publicKey: sender.publicKeyHex,
-            createdAt: parent.createdAt,
-            kind: NIP17GiftWrap.rumorKind,
-            tags: tags,
-            content: comment
-        )
     }
 
     private func temporaryDirectory() throws -> URL {

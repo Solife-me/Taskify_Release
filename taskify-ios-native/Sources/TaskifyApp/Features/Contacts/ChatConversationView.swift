@@ -76,7 +76,7 @@ struct ChatConversationPresentation {
     let hermesMenusByListingMessageID: [String: HermesModelMenuProjection]
     /// Verified-bot Hermes session listings keyed by the visible `/sessions` response.
     let hermesSessionsByListingMessageID: [String: HermesSessionListing]
-    let hermesCommandApproval: HermesCommandApproval?
+    let hermesCommandApprovals: [String: HermesCommandApproval]
 }
 
 /// A conversation owns only its current snapshot projection and a bounded amount of parsed
@@ -676,8 +676,8 @@ struct DirectMessageConversationView: View {
             stackedMessageIDs: photoStacks.stackedMessageIDs,
             hermesMenusByListingMessageID: hermesProjection.menusByListingMessageID,
             hermesSessionsByListingMessageID: hermesProjection.sessionsByListingMessageID,
-            hermesCommandApproval: isBotConversation
-                ? HermesCommandApproval.latest(in: messages, botPublicKey: peerPublicKey) : nil
+            hermesCommandApprovals: isBotConversation
+                ? HermesCommandApproval.pending(in: messages, botPublicKey: peerPublicKey) : [:]
         )
     }
     private var isStranger: Bool {
@@ -1371,8 +1371,7 @@ struct DirectMessageConversationView: View {
                         }
                     }
                 }
-                    if let approval = presentation.hermesCommandApproval,
-                       approval.messageID == message.id, !isBlocked {
+                    if let approval = presentation.hermesCommandApprovals[message.id], !isBlocked {
                         hermesApprovalButtons(for: approval)
                     }
                 }
@@ -1411,12 +1410,14 @@ struct DirectMessageConversationView: View {
             if Date.now < approval.expiresAt {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        hermesApprovalButton("Approve", icon: "checkmark", decision: .approve, for: approval)
-                        hermesApprovalButton("Deny", icon: "xmark", decision: .deny, for: approval)
+                        ForEach(approval.decisions, id: \.self) { decision in
+                            hermesApprovalButton(decision, for: approval)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        hermesApprovalButton("Approve", icon: "checkmark", decision: .approve, for: approval)
-                        hermesApprovalButton("Deny", icon: "xmark", decision: .deny, for: approval)
+                        ForEach(approval.decisions, id: \.self) { decision in
+                            hermesApprovalButton(decision, for: approval)
+                        }
                     }
                 }
                 .disabled(isSendingHermesApproval)
@@ -1427,15 +1428,13 @@ struct DirectMessageConversationView: View {
     }
 
     private func hermesApprovalButton(
-        _ title: LocalizedStringKey,
-        icon: String,
-        decision: HermesCommandApproval.Decision,
+        _ decision: HermesCommandApproval.Decision,
         for approval: HermesCommandApproval
     ) -> some View {
         Button {
             sendHermesApproval(decision, for: approval)
         } label: {
-            Label(title, systemImage: icon)
+            Label(decision.title, systemImage: decision == .deny ? "xmark" : "checkmark")
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 6)
         }
@@ -1445,18 +1444,18 @@ struct DirectMessageConversationView: View {
 
     private func sendHermesApproval(_ decision: HermesCommandApproval.Decision, for approval: HermesCommandApproval) {
         guard !isSendingHermesApproval, !isBlocked, Date.now < approval.expiresAt,
-              presentation.hermesCommandApproval == approval else { return }
+              presentation.hermesCommandApprovals[approval.messageID] == approval else { return }
 
         isSendingHermesApproval = true
         let account = model.identityPublicKey
         Task {
             defer { isSendingHermesApproval = false }
             guard model.identityPublicKey == account, !isBlocked, Date.now < approval.expiresAt,
-                  presentation.hermesCommandApproval == approval else { return }
+                  presentation.hermesCommandApprovals[approval.messageID] == approval else { return }
             do {
                 try await model.sendDirectMessage(
                     to: peerPublicKey,
-                    content: decision.rawValue,
+                    content: approval.command(for: decision),
                     replyToEventID: approval.messageID,
                     additionalTags: [approval.actionTag(for: decision)],
                     onLocalEcho: { sentMessageScrollRequest += 1 }

@@ -216,6 +216,7 @@ private struct MacChatPresentation {
     let timeline: [MacChatTimelineItem]
     let messagesByID: [String: NostrDirectMessage]
     let hermes: HermesBotUiProjection
+    let approvals: [String: HermesCommandApproval]
 }
 
 /// Conversation history is independent of composer/search/send state. Cache the expensive merge,
@@ -367,7 +368,9 @@ private struct MacConversation: View {
         return MacChatPresentation(
             timeline: timeline,
             messagesByID: messagesByID,
-            hermes: hermesProjection
+            hermes: hermesProjection,
+            approvals: !isGroup && model.isBot(publicKey: peer)
+                ? HermesCommandApproval.pending(in: messages, botPublicKey: peer) : [:]
         )
     }
     var body: some View {
@@ -418,6 +421,7 @@ private struct MacConversation: View {
                                         return nil
                                     }(),
                                     hermes: presentation.hermes,
+                                    approvals: presentation.approvals,
                                     botActionsEnabled: !model.isDirectMessagePeerBlocked(peer),
                                     parent: { id in presentation.messagesByID[id] },
                                     reactions: { message in model.directMessageReactions(for: message) },
@@ -1169,6 +1173,7 @@ private struct MacChatTimelineRow: View {
     let peer: String
     var photoStack: [NostrDirectMessage]? = nil
     let hermes: HermesBotUiProjection
+    let approvals: [String: HermesCommandApproval]
     let botActionsEnabled: Bool
     var parent: (String) -> NostrDirectMessage?
     var reactions: (NostrDirectMessage) -> [NostrDirectMessageReaction]
@@ -1187,15 +1192,22 @@ private struct MacChatTimelineRow: View {
                         menuID: message.botMenuKind == .sessions ? message.id : nil)
                 }
             } else {
-                MacMessageRow(
-                    message: message,
-                    parent: message.replyToEventID.flatMap(parent),
-                    reactions: (photoStack ?? [message]).flatMap(reactions),
-                    photoStack: photoStack,
-                    reply: reply,
-                    react: react,
-                    reportError: reportError
-                )
+                VStack(alignment: .leading, spacing: 6) {
+                    MacMessageRow(
+                        message: message,
+                        parent: message.replyToEventID.flatMap(parent),
+                        reactions: (photoStack ?? [message]).flatMap(reactions),
+                        photoStack: photoStack,
+                        reply: reply,
+                        react: react,
+                        reportError: reportError
+                    )
+                    if botActionsEnabled, let approval = approvals[message.id] {
+                        aligned(incoming: true) {
+                            MacHermesApprovalButtons(peer: peer, approval: approval, reportError: reportError)
+                        }
+                    }
+                }
             }
         case .sharedTask(let task):
             aligned(incoming: true) { MacSharedTaskCard(item: task) }
@@ -1213,6 +1225,45 @@ private struct MacChatTimelineRow: View {
             if !incoming { Spacer(minLength: 60) }
             card()
             if incoming { Spacer(minLength: 60) }
+        }
+    }
+}
+
+private struct MacHermesApprovalButtons: View {
+    let peer: String
+    let approval: HermesCommandApproval
+    let reportError: (String) -> Void
+    @Environment(AppModel.self) private var model
+    @State private var busy = false
+
+    var body: some View {
+        TimelineView(.explicit([Date.now, approval.expiresAt].sorted())) { _ in
+            if Date.now < approval.expiresAt {
+                HStack {
+                    ForEach(approval.decisions, id: \.self) { decision in
+                        Button(decision.title) { answer(decision) }
+                    }
+                }
+                .disabled(busy)
+            }
+        }
+    }
+
+    private func answer(_ decision: HermesCommandApproval.Decision) {
+        guard !busy, Date.now < approval.expiresAt, !model.isDirectMessagePeerBlocked(peer) else { return }
+        busy = true
+        let identity = model.identityPublicKey
+        Task { @MainActor in
+            defer { busy = false }
+            guard model.identityPublicKey == identity, !model.isDirectMessagePeerBlocked(peer),
+                  Date.now < approval.expiresAt else { return }
+            do {
+                try await model.sendDirectMessage(to: peer, content: approval.command(for: decision),
+                    replyToEventID: approval.messageID, additionalTags: [approval.actionTag(for: decision)],
+                    optimisticLocalEcho: true)
+            } catch {
+                reportError(error.localizedDescription)
+            }
         }
     }
 }

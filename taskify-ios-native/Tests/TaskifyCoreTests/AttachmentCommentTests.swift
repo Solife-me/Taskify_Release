@@ -42,7 +42,7 @@ final class AttachmentCommentTests: XCTestCase {
         let batch = try NIP17OutgoingMessageBatch(rumor: rumor, attachmentComment: "Comment",
             identity: fixture.identities[0], relayURLsByRecipient: fixture.routes)
         XCTAssertEqual(batch.localMessages[0].replyToEventID, earlier)
-        XCTAssertEqual(batch.localMessages[1].replyToEventID, rumor.id)
+        XCTAssertEqual(batch.localMessages[1].replyToEventID, batch.localMessages[0].rumorEventID)
     }
 
     func testNoteToSelfCreatesOneFileAndOneReplyWithoutDuplicateSelfCopies() throws {

@@ -19,6 +19,7 @@ fallback) over operator-approved routes, with configurable fallback relays.
 | `loop_guard.py` | Prevents agent-to-agent reply loops |
 | `network_policy.py` | Approved relay routes and pinned HTTPS downloads |
 | `delivery_queue.py` | Durable per-recipient relay acknowledgements and retries |
+| `reply_history.py` | Encrypted cache of recent reply and reaction targets |
 | `relay_pow.py` | NIP-13 proof-of-work for relays that require it |
 | `audiobook_requests.py` | Audiobook-request DM flow |
 | `taskify_commands.py` | Published command catalog and encrypted picker action binding |
@@ -53,56 +54,86 @@ fallback) over operator-approved routes, with configurable fallback relays.
    Once 0.1.4 has connected, subsequent plugin reloads retain the live adapter's
    owner and approval delivery bindings.
 
-Assign additional senders the `family` or `friend` role. Restricted senders are refused if role
-enforcement is unavailable. Family members can use read-only slash commands, known read-only
-tools, and the existing approval flow for gated tools. The owner retains full command access.
+For someone you trust to work with the files Hermes can read, assign the family role
+from your owner DM:
+
+```text
+/role family <their-npub> --approval-only
+```
+
+Family members can chat, research the web, analyze supported attachments, and use
+personal session commands. File edits, terminal commands, code execution, automation,
+and media tools that need extra access go through the owner approval flow. The
+`--approval-only` flag clears any standing tool allowances and unused approvals for
+that person. Review the exact operation in your DM before approving. Configuration,
+model switches, restarts, and destructive session commands stay under owner control.
+
+The friend role provides a fresh, web-only agent turn with the referenced message
+when available. Friend chats can use `/commands` and `/whoami`.
+Restricted senders are refused if role enforcement is unavailable.
 
 ## Approval, delivery, and attachments
 
-In an owner DM, a current Hermes gateway can send Taskify an Approve or Deny prompt
-for its native command gate. Each button reply is encrypted and tied to the exact
-prompt and pending gateway request. Approve grants one execution. A late or repeated
-reply cannot settle a different request. Start a fresh approval after upgrading or
-restarting the gateway.
+Hermes sends approval requests to the Nostr key configured as
+`NOSTR_DM_OWNER_NPUB`. For a **family tool request**, use **Approve Once** or
+**Deny** in the owner DM. You can also reply directly to the card with
+`/approve` or `/deny`, or send `/approve <id>` or `/deny <id>` after reviewing
+`/pending <id>`. An approval covers one call with the same arguments in the
+requester's original conversation. Credential fields are masked in the review
+and still bound to the approval. The card buttons expire after 15 minutes.
 
-The gateway needs its native `ExecApprovalPrompt` hook and request-bound approval
-resolver for the buttons. Plain `/approve` and `/deny` can still reach the gateway
-when the plugin has no family approval to handle. Gateway modifiers such as
-`/approve session`, `/approve always`, and `/deny all` also reach the gateway.
-Taskify 1.0.1 build 238 recognizes
-the ten-minute wording, so set `approvals.timeout: 600` in the Hermes profile if
-using that build. The updated iOS client reads the configured time from the prompt.
-
-Use `/pending <id>` to review the complete operation, then `/approve <id>` to authorize
-one call with the same arguments in the original conversation. Credential fields are masked
-in the review and still bound to the approval. Family approvals are scoped to the
-authenticated conversation. Re-request any pending family approval or unused grant
-from before 0.1.4. Explicit standing `/role allow` grants retain their existing meaning.
+For the owner's **native Hermes command prompt**, `/approve` approves one
+execution. When Hermes offers session approval, the card also shows
+**Approve for Session** and accepts `/approve session`. A reply to the prompt
+or a button tap targets that exact request. Without a reply, plain slash
+commands follow Hermes's native pending-request rules. Native prompts depend on
+the running gateway's `ExecApprovalPrompt` hook and expire on its configured
+approval timeout or when the gateway restarts.
 
 Ordinary DMs, group replies, file messages, and scheduled sends persist a signed,
 encrypted wrap for each recipient before trying delivery. The gateway retries only copies
 without a relay acknowledgement, with exponential backoff and seven days of retention.
 If the gateway is down when a scheduled send fails, pending copies wait for its next startup.
-Interactive picker listings and live command approvals are sent immediately. Expired
-command prompts do not enter the durable retry queue.
+Interactive picker listings and live native command approvals are sent immediately.
+Family requests use ordinary encrypted delivery retries and remain reviewable through `/pending`.
 A relay acknowledgement records acceptance by the relay.
 
 Inbound plaintext is staged privately. It becomes available to Hermes only after the
 checksum and encryption authentication checks succeed. Completed turns remove their staged
 files, and an automatic sweep removes abandoned files after 24 hours.
 
+Taskify sends a separate kind-15 rumor for each file and a kind-14 rumor for the
+instruction. Updated native clients add the encrypted `taskify-attachments`
+version 1 tag to these rumors. The instruction lists each file's rumor ID in
+composer order. Hermes joins files from the same sender and conversation into
+one turn, even when the relay delivers the instruction first. It waits up to
+eight seconds for missing files and reports how many are unavailable. For older
+clients, uncaptioned standalone files wait three seconds for a reply linked by
+an `e` tag. Only the file that older clients explicitly link can be joined.
+
+Replies and reactions include the target's author and text when Hermes has
+observed it in the same conversation. Group reactions open a turn only when
+they target Hermes's own message. The plugin stores up to 512 encrypted quotes
+for seven days in the Hermes profile, with separate lookup keys for each
+conversation. This preserves recent context across restarts. Attachment entries
+store their labels and captions for quoting. File contents and decryption keys
+stay out of this cache. It starts filling as the updated plugin sees messages.
+
 ## Taskify command menu
 
-On gateway startup the adapter publishes a signed kind-30078
-`taskify-bot-commands` list to its inbox and Taskify's discovery relays. The
-list contains public command names and descriptions from the Hermes gateway
-registry. The existing Nostr allowlist, role policy, and Hermes gateway still
-decide who can run a command.
+On startup the adapter publishes a signed kind-30078
+`taskify-bot-commands` list with one public entry, `/commands`. Tap it
+in Taskify's command picker or type `/commands` in a direct chat. Hermes builds
+the list for your current role and returns it in an encrypted DM. Use `/whoami`
+to check your Nostr role. The reply is readable on clients without a command picker.
 
-Open a direct chat with the bot in Taskify. Use the commands button or type
-`/`. `/model` uses the gateway's provider catalog to show model buttons.
-`/sessions` uses the gateway's named-session reply with stable session IDs.
-Both replies can be read as ordinary text in other Nostr clients.
+Owners can type `/model` to open the model picker. Family members can use
+`/sessions` to list their named sessions and `/resume <session ID>` to switch
+to a session just offered in that DM. Hermes also checks session ownership.
+If the Hermes profile uses its own slash allowlist, only the commands it
+permits appear in the role menu. Grant the family member no Hermes admin access.
+The family DM command keys available through that allowlist are `resume`,
+`title`, `status`, and `usage`.
 
 Taskify clients that support encrypted picker actions bind each picker tap to its original encrypted reply.
 Hermes checks the sender and the options it offered before passing the command

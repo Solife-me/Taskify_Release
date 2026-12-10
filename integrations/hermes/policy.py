@@ -224,6 +224,32 @@ class Allowances:
             self._load()
             return {pk: set(t) for pk, t in self._cache.items()}
 
+    def clear(self, hex_pk: str) -> None:
+        with self._lock:
+            try:
+                with open(self.path) as f:
+                    data = json.load(f)
+            except FileNotFoundError:
+                self._cache, self._mtime = {}, -1.0
+                return
+            if hex_pk not in data:
+                return
+            data.pop(hex_pk)
+            self._write(data)
+
+    def _write(self, data: dict) -> None:
+        parent = os.path.dirname(self.path) or "."
+        with tempfile.NamedTemporaryFile(mode="w", dir=parent, prefix=".nostr-allowances-", delete=False) as tmp:
+            try:
+                json.dump(data, tmp, indent=1)
+                tmp.close()
+                os.replace(tmp.name, self.path)
+            finally:
+                if os.path.exists(tmp.name):
+                    os.unlink(tmp.name)
+        self._mtime = -1.0
+        self._load()
+
     def set(self, hex_pk: str, tool_name: str, granted: bool) -> bool:
         hex_pk = hex_pk.strip().lower()
         tool_name = tool_name.strip().lower()
@@ -248,12 +274,7 @@ class Allowances:
                 data[hex_pk] = sorted(tools)
             else:
                 data.pop(hex_pk, None)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(data, f, indent=1)
-            os.replace(tmp, self.path)
-            self._mtime = -1.0
-            self._load()
+            self._write(data)
         return True
 
 
@@ -286,6 +307,7 @@ _APPROVE_WORDS = {"approve", "approved", "yes", "ok", "allow"}
 _DENY_WORDS = {"deny", "denied", "no", "ignore", "decline", "reject", "refuse"}
 
 APPROVAL_TTL_SEC = 900     # an approval stays usable this long after the decision
+APPROVAL_CARD_TTL_SEC = 900
 APPROVAL_MAX_USES = 1
 APPROVAL_SCOPE_VERSION = 2
 _PENDING_KEEP = 40         # decided requests retained for context (newest win)
@@ -420,7 +442,24 @@ class ApprovalStore:
                     return dict(r)
         return None
 
-    def decide(self, request_id: str, approve: bool, minutes: Optional[float] = None):
+    def bind_card(self, request_id: str, owner: str, message_id: str, expires_at: int) -> bool:
+        with self._transaction():
+            data = self._read()
+            rec = next((r for r in data["requests"] if r.get("id") == request_id
+                        and r.get("status") == "pending"), None)
+            if rec is None:
+                return False
+            rec["card"] = {"owner": owner, "message_id": message_id, "expires_at": expires_at}
+            self._write(data)
+            return True
+
+    def find_card(self, owner: str, message_id: str):
+        with self._transaction():
+            return next((r["id"] for r in self._read()["requests"]
+                         if (r.get("card") or {}).get("owner") == owner
+                         and r["card"].get("message_id") == message_id), None)
+
+    def decide(self, request_id: str, approve: bool, minutes: Optional[float] = None, *, card=None):
         """(request, grant|None): mark the request and mint a grant when approved."""
         now = time.time()
         if minutes is not None and (not math.isfinite(minutes) or not 0 < minutes <= 1440):
@@ -433,6 +472,11 @@ class ApprovalStore:
                         if r.get("id") == rid and r.get("status") == "pending"), None)
             if rec is None:
                 return None, None
+            if card:
+                binding = rec.get("card") or {}
+                if ((binding.get("owner"), binding.get("message_id")) != card
+                        or float(binding.get("expires_at") or 0) <= now):
+                    raise ValueError("This approval card expired. Use /pending to review the outstanding request.")
             if approve and (rec.get("scope_version") != APPROVAL_SCOPE_VERSION
                             or not (rec.get("operation") and rec.get("conversation"))):
                 raise ValueError("This older request needs to be submitted again for exact review")
@@ -559,7 +603,7 @@ def _family_verdict(actor: str, tool_name: str, args=None) -> Optional[dict]:
         if not conversation:
             raise ValueError("Approval conversation is unknown")
         room_id = conversation if conversation != actor else ""
-        if _allowances().has(actor, tool_name):
+        if tool_name not in FAMILY_MEDIA_APPROVAL_REQUIRED and _allowances().has(actor, tool_name):
             return None
         if _approval_store().consume(actor, tool_name, args, conversation):
             return None
@@ -570,7 +614,10 @@ def _family_verdict(actor: str, tool_name: str, args=None) -> Optional[dict]:
     except (OSError, ValueError, TypeError) as exc:
         log.warning("[nostr-dm] approval state unavailable: %s", type(exc).__name__)
         return {"action": "block", "message": "This operation could not be submitted for approval."}
-    proxy.notify_owner(_approval_dm_text(rec), room_id=room_id)
+    if hasattr(proxy, "notify_request"):
+        proxy.notify_request(rec)
+    else:  # The live adapter may predate cards during a plugin reload.
+        proxy.notify_owner(_approval_dm_text(rec), room_id=room_id)
     return {"action": "block", "message": f"This exact operation needs owner approval (request {rec['id']})."}
 
 
@@ -578,16 +625,12 @@ def _family_verdict(actor: str, tool_name: str, args=None) -> Optional[dict]:
 FRIEND_ALLOWED = {
     "web_search",
     "web_extract",
-    # Queueing an attached ebook for narration. Deliberately a purpose-built
-    # tool, not terminal: it validates the file and drops it in a queue, and a
-    # separate cron worker does the rendering. Never widen this to terminal.
-    "audiobook_request",
 }
 
 # Tools a `family` member may use freely (read/browse only).
-# Anything NOT in this set and NOT below is allowed (misc safe tools) —
-# the gate list is specifically state-changing / resource-heavy surfaces.
-FAMILY_APPROVAL_REQUIRED = {
+# These state-changing or resource-intensive tools require owner approval.
+FAMILY_MEDIA_APPROVAL_REQUIRED = {"image_generate", "vision_analyze", "video_analyze", "text_to_speech"}
+FAMILY_APPROVAL_REQUIRED = FAMILY_MEDIA_APPROVAL_REQUIRED | {
     "terminal",        # installs, deletes, anything on the VM
     "execute_code",
     "write_file",
@@ -607,6 +650,10 @@ _DISPLAY = {
     "memory": "change saved memories",
     "skill_manage": "install/remove skills",
     "delegate_task": "spawn subagents",
+    "image_generate": "generate an image",
+    "vision_analyze": "analyze an image",
+    "video_analyze": "analyze a video",
+    "text_to_speech": "generate spoken audio",
 }
 
 
@@ -621,14 +668,31 @@ def resolve_role(actor: Optional[str], owner: Optional[str]) -> Optional[str]:
         return None
 
 
+FAMILY_DM_COMMANDS = (
+    ("sessions", "resume", "List your named sessions", ""),
+    ("resume", "resume", "Switch to a session listed by /sessions", "<session ID>"),
+    ("title", "title", "Show or rename this chat's current session", "[name]"),
+    ("status", "status", "Show the current session status", ""),
+    ("usage", "usage", "Show usage", ""),
+)
+FAMILY_DM_CANONICAL = {name: canonical for name, canonical, _, _ in FAMILY_DM_COMMANDS}
+
+
 def family_slash_allowed(content: str) -> bool:
-    """Keep gateway commands that mutate state out of the family tool-policy bypass path."""
-    match = re.match(r"^/([a-z0-9_-]+)(?:@[^\s/]+)?(?:\s|$)", content.strip(), re.IGNORECASE)
-    if match is None:
+    """Accept only explicit DM forms. The gateway still checks session ownership."""
+    parts = content.strip().split(maxsplit=1)
+    if not parts or not parts[0].startswith("/"):
         return True
-    if match[1].lower() in {"help", "commands", "whoami", "status", "usage"}:
+    command = parts[0][1:].lower()
+    if command in {"commands", "help", "whoami"}:
+        return True  # The adapter handles these locally.
+    if command not in FAMILY_DM_CANONICAL:
+        return False
+    if command == "title":
         return True
-    return content.strip().lower() in {"/model", "/sessions"}
+    if command == "resume":
+        return len(parts) == 1 or bool(re.fullmatch(r"[0-9]{8}_[0-9]{6}_[0-9A-Fa-f]{8}", parts[1]))
+    return len(parts) == 1
 
 
 _STORE: Optional[RoleStore] = None
@@ -654,9 +718,10 @@ class ApprovalProxy:
         self._group_lookup = None    # set by bind(); None = "no room known"
         self._prompt_fn = None       # fn(actor, conversation) -> the sender's latest message text
         self._resume_fn = None       # async fn(request_rec) -> continue the blocked turn
+        self._request_fn = None      # async fn(owner, request_rec) -> send a request card
 
     def bind(self, loop, sender_fn, owner_fn, group_fn=None, group_lookup=None,
-             prompt_fn=None, resume_fn=None) -> None:
+             prompt_fn=None, resume_fn=None, request_fn=None) -> None:
         self._loop = loop
         self._sender_fn = sender_fn
         self._owner_fn = owner_fn
@@ -664,8 +729,12 @@ class ApprovalProxy:
         self._group_lookup = group_lookup or (lambda rid: True if group_fn else None)
         self._prompt_fn = prompt_fn
         self._resume_fn = resume_fn
+        self._request_fn = request_fn
 
-    def notify_owner(self, text: str, *, room_id: str = "") -> None:
+    def notify_request(self, rec: dict) -> None:
+        self.notify_owner(_approval_dm_text(rec), room_id=rec.get("room_id", ""), request=rec)
+
+    def notify_owner(self, text: str, *, room_id: str = "", request=None) -> None:
         try:
             owner_hex = self._owner_fn() if self._owner_fn else None
         except Exception:
@@ -675,13 +744,16 @@ class ApprovalProxy:
         import asyncio
 
         async def _deliver():
-            await self._sender_fn(owner_hex, text)
-            # group echo: "Owner, do you approve ..." visible to members
+            if request is not None and self._request_fn is not None:
+                await self._request_fn(owner_hex, request)
+            else:
+                await self._sender_fn(owner_hex, text)
+            # Group notice excludes the requested operation and decision controls.
             if room_id and self._group_fn and self._group_lookup(room_id):
                 short = text.splitlines()[0] if text else str(text)
                 member_ask = (
                     f"\u23f3 Waiting on approval: {short}\n"
-                    "Owner, do you approve this? (You can also tell me in DM.)"
+                    "The owner can review it in their direct chat with Hermes."
                 )
                 await self._group_fn(room_id, member_ask[:4000])
 
@@ -833,14 +905,21 @@ def run_friend_turn(text: str, sender_hex: str) -> str:
     non-persistent session id, own conversation history (empty).
     The gateway process imports run_agent fine (it constructs AIAgent itself).
     """
+    from uuid import uuid4
+
+    agent = None
     try:
         import run_agent as _ra
 
         agent = _ra.AIAgent(
             skip_memory=True,
             skip_context_files=True,
+            skip_background_review=True,
+            side_agent=True,
+            ephemeral_system_prompt=FRIEND_PLATFORM_HINT,
             platform="nostr-friend",
-            session_id=f"friend-lane-{sender_hex[:16]}",
+            session_id=f"friend-lane-{uuid4().hex}",
+            user_id=sender_hex,
             quiet_mode=True,
             # Whitelist ONLY the web toolset (verified: resolves to exactly
             # web_search + web_extract). Do NOT pass disabled_toolsets here —
@@ -848,14 +927,19 @@ def run_friend_turn(text: str, sender_hex: str) -> str:
             # strips the very tools we want.
             enabled_toolsets=["web"],
         )
-        # Belt-and-suspenders: even if a toolset name drifts in a future
-        # version, the pre_tool_call hook still blocks anything not
-        # web_search/web_extract for friend-role senders.
-        result = agent.chat(text) if hasattr(agent, "chat") else ""
+        # Hermes opens conversation persistence lazily when the first turn runs.
+        agent._persist_disabled = True
+        result = agent.chat(text)
         return (result or "").strip() or "(no reply)"
     except Exception as e:
         log.warning("[nostr-dm] friend lane error: %s", e)
-        return "Sorry — I couldn't process that right now."
+        return "I couldn’t process that right now."
+    finally:
+        if agent is not None:
+            try:
+                agent.close()
+            except Exception:
+                log.warning("[nostr-dm] could not close the friend agent")
 
 
 # ---------------------------------------------------------------------------
@@ -876,7 +960,7 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         entries = store.all_non_owner()
         if not entries:
             return ("No restricted users configured. Usage:\n"
-                    "/role family <npub>\n/role friend <npub>\n"
+                    "/role family <npub> [--approval-only]\n/role friend <npub>\n"
                     "/role allow <npub> <tool>\n/role deny <npub> <tool>\n"
                     "/role remove <npub>")
         lines = [f"{r}: {pk[:12]}…{pk[-8:]}" for pk, r in sorted(entries.items(), key=lambda kv: kv[1])]
@@ -889,19 +973,31 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
     sub = parts[1].lower()
     if sub in ("family", "friend") and len(parts) >= 3:
         target = _norm_hex(parts[2])
-        if not target:
-            return f"Could not parse npub/hex: {parts[2]}"
-        store.set(target, sub)
-        label = "trusted family (reads anything; state-changing actions blocked + owner notified)" if sub == "family" else "friend (chat + web only, isolated)"
-        return f"Done — {parts[2][:16]}… is now role '{sub}' ({label})."
+        if not re.fullmatch(r"[0-9a-f]{64}", target):
+            return "Enter a valid npub or hex public key."
+        if target == owner_hex:
+            return "The configured owner keeps owner access. Use the other person's public key."
+        approval_only = sub == "family" and parts[3:] == ["--approval-only"]
+        if len(parts) > 3 and not approval_only:
+            return "Use /role family <npub> [--approval-only] or /role friend <npub>."
+        try:
+            if approval_only:
+                _allowances().clear(target)
+                _approval_store().revoke(actor=target)
+            store.set(target, sub)
+        except (OSError, ValueError, AttributeError, TypeError, RoleStoreUnavailable):
+            return "Role change could not be completed. Check role and approval storage."
+        label = ("family with no standing tool allowances" if approval_only else
+                 "family" if sub == "family" else "friend")
+        return f"{target[:12]}… now has {label} access."
     if sub == "allow" and len(parts) >= 4:
         target = _norm_hex(parts[2])
         tool = parts[3].lower().strip()
         if not target:
             return f"Could not parse npub/hex: {parts[2]}"
-        if tool not in FAMILY_APPROVAL_REQUIRED:
-            return (f"'{tool}' is not a gated tool. Allowable tools: "
-                    + ", ".join(sorted(FAMILY_APPROVAL_REQUIRED)))
+        standing_tools = FAMILY_APPROVAL_REQUIRED - FAMILY_MEDIA_APPROVAL_REQUIRED
+        if tool not in standing_tools:
+            return f"Standing allowances are available for: {', '.join(sorted(standing_tools))}."
         _allowances().set(target, tool, granted=True)
         return (f"Done — {target[:12]}… may now use '{tool}' freely. "
                 f"Revoke with /role deny <npub> {tool}")
@@ -915,14 +1011,15 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
     if sub == "remove" and len(parts) >= 3:
         target = _norm_hex(parts[2])
         store.remove(target)
-        return f"Removed role for {parts[2][:16]}… (back to owner-grade or unauthorized)."
+        return f"Removed role for {parts[2][:16]}…."
     return (
         "Usage:\n"
         "/role — list restricted users\n"
-        "/role family <npub> — trusted: full read access, state-changing tools generate an approval DM to you\n"
+        "/role family <npub> [--approval-only] — family access. The flag clears this user's standing "
+        "allowances and unused approvals.\n"
         "/role friend <npub> — isolated chat: web + conversation only\n"
         "/role allow <npub> <tool> — let a family user use a gated tool without approval requests\n"
-        f"  (gated tools: {', '.join(sorted(FAMILY_APPROVAL_REQUIRED))})\n"
+        f"  (allowable tools: {', '.join(sorted(FAMILY_APPROVAL_REQUIRED - FAMILY_MEDIA_APPROVAL_REQUIRED))})\n"
         "/role deny <npub> <tool> — revoke a tool allowance\n"
         "/role remove <npub>"
     )
@@ -1020,8 +1117,12 @@ def parse_approval_command(text: str, sender_hex: str, owner_hex: Optional[str])
             return ("More than one request is open — say /approve <id>:\n"
                     + "\n".join(f"{r['id']} — {r['tool']}" for r in open_reqs))
 
+    return decide_family_request(target, want_approve, minutes=minutes)
+
+
+def decide_family_request(target, want_approve, *, minutes=None, card=None) -> str:
     try:
-        rec, grant = store.decide(target, want_approve, minutes=minutes)
+        rec, _ = _approval_store().decide(target, want_approve, minutes=minutes, card=card)
     except ValueError as exc:
         return str(exc)
     except OSError:
@@ -1031,7 +1132,7 @@ def parse_approval_command(text: str, sender_hex: str, owner_hex: Optional[str])
 
     if not want_approve:
         return (f"Denied {rec['id']} — '{rec['tool']}' stays blocked for "
-                f"{_actor_label(rec.get('actor', ''))}. Nothing happens unless they ask again.")
+                f"{_actor_label(rec.get('actor', ''))}.")
 
     proxy = approval_proxy()
     resumed = proxy.resume_approval(rec)
@@ -1039,6 +1140,7 @@ def parse_approval_command(text: str, sender_hex: str, owner_hex: Optional[str])
         proxy.notify_actor(rec["actor"], "The owner approved the exact operation once. Try again.")
     status = "retrying the request" if resumed else "the requester can retry"
     return f"Approved {rec['id']} once for the exact operation. {status.capitalize()}."
+
 
 
 def _norm_hex(v: str) -> str:

@@ -20,29 +20,62 @@ SESSION_ROW = re.compile(
 )
 
 
-def command_tags(registry, available):
-    """Advertise static registry commands. Never inspect skills or private session data."""
-    commands = {}
-    for command in registry:
-        name = command.name
-        if not re.fullmatch(r"[a-z0-9_]{1,32}", name) or not available(command):
-            continue
-        description = " ".join(command.description.split())[:100]
-        tag = ["command", name, description]
-        if (getattr(command, "args_hint", "") or "").lstrip().startswith("<"):
-            tag.append("requires-arguments")
-        commands.setdefault(name, tag)
+DISCOVERY_COMMAND = ("commands", "Show the commands available to you", "")
+LOCAL_COMMANDS = (
+    DISCOVERY_COMMAND,
+    ("whoami", "Show your Nostr access role", ""),
+)
+OWNER_COMMANDS = (
+    ("role", "Manage family and friend access", ""),
+    ("pending", "Review family tool requests", "[request ID]"),
+    ("approve", "Approve a reviewed operation", "<request ID>"),
+    ("deny", "Deny a pending operation", "<request ID>"),
+)
 
-    # Keep the two pickers and help visible at the top even when there are many commands.
-    ordered = [commands.pop(name) for name in ("model", "sessions", "help") if name in commands]
-    ordered.extend(commands.values())
-    ordered = ordered[:100]
+
+def discovery_tags():
+    """Use one public entry point without publishing anyone's private permissions."""
+    name, description, _ = DISCOVERY_COMMAND
     return [
         ["d", COMMAND_D_TAG],
-        ["alt", f"Taskify bot commands ({len(ordered)})"],
+        ["alt", "Taskify bot commands"],
         ["client", "hermes-agent"],
-        *ordered,
+        ["command", name, description],
     ]
+
+
+def command_menu(role, allowed, family_commands, registry=()):
+    """Build the response inside an authenticated DM, with plain-text support for every client."""
+    commands = dict((name, (description, args)) for name, description, args in LOCAL_COMMANDS)
+    if role == "owner":
+        supported = {
+            command.name: (" ".join(command.description.split())[:100],
+                           " ".join((getattr(command, "args_hint", "") or "").split())[:80])
+            for command in registry
+            if re.fullmatch(r"[a-z0-9_]{1,32}", command.name) and allowed(command.name)
+        }
+        if "resume" in supported:
+            commands["sessions"] = ("Browse named sessions", "")
+        for name in ("model", "resume", "status", "help"):
+            if name in supported:
+                commands[name] = supported.pop(name)
+        commands.update((name, (description, args)) for name, description, args in OWNER_COMMANDS)
+        for name, details in supported.items():
+            commands.setdefault(name, details)
+    elif role == "family":
+        commands.update((name, (description, args)) for name, canonical, description, args in family_commands
+                        if allowed(canonical))
+
+    lines = [f"Available commands · {role}"]
+    lines.extend(f"/{name}{' ' + args if args else ''} — {description}"
+                 for name, (description, args) in list(commands.items())[:100])
+    if role == "family":
+        lines.extend(("", "You can ask for web research and work with files. "
+                          "Changes to files, automation, or system commands can be sent to the owner for approval."))
+    elif role == "friend":
+        lines.extend(("", "Ask a question to start a web-assisted chat."))
+    return "\n".join(lines)
+
 
 
 def model_listing(providers, current_model, current_provider, max_length):
@@ -103,6 +136,10 @@ class PickerMenus:
         self._menus.move_to_end(key)
         if len(self._menus) > 128:
             self._menus.popitem(last=False)
+
+    def offered(self, peer, kind, option):
+        menu = self._menus.get((peer, kind))
+        return bool(menu and menu[2] > time.monotonic() and option in menu[1])
 
     def validate(self, peer, actions, parents, content):
         """Return an error for an invalid bound action. Older model clients omit the parent."""

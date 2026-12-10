@@ -33,6 +33,8 @@ import {
 } from "../chatHelpers";
 import { ChatTokenBubble } from "../ChatTokenBubble";
 import { useChatRuntime } from "../ChatRuntime";
+import { HermesApprovalButtons } from "../HermesApprovalButtons";
+import { pendingHermesApprovals } from "../hermesApprovals";
 import { HermesModelPicker } from "../HermesModelPicker";
 import { HermesSessionPicker } from "../HermesSessionPicker";
 import { projectHermesBotUi } from "../hermesModelPickerState";
@@ -174,6 +176,13 @@ export function ChatConversationView() {
       !!activeBotCommands && !activeThread?.groupId,
     ),
     [activeBotCommands, activeThread?.groupId, activeThread?.messages],
+  );
+
+  const hermesApprovals = React.useMemo(
+    () => activeBotCommands && activeThread && !activeThread.groupId && !blocked
+      ? pendingHermesApprovals(activeThread.messages, activeThread.peerPubkey)
+      : null,
+    [activeBotCommands, activeThread, blocked],
   );
 
   return (
@@ -643,6 +652,7 @@ export function ChatConversationView() {
                                     />
                                   );
                                 }
+                                const approval = hermesApprovals?.get(msg.eventId);
                                 const msgUrls = extractUrlsFromText(msg.content);
                                 const repliedMsg = msg.replyToEventId
                                   ? dmMessages.find(
@@ -660,6 +670,13 @@ export function ChatConversationView() {
                                       </div>
                                     )}
                                     <div className="chat-bubble__text">{renderFormattedText(msg.content)}</div>
+                                    {approval && (
+                                      <HermesApprovalButtons
+                                        key={approval.messageId}
+                                        card={approval}
+                                        send={(content, tags) => sendDirectTextMessage(activeThread.peerPubkey, content, tags)}
+                                      />
+                                    )}
                                     {msgUrls.length > 0 && (
                                       <div className="chat-link-previews">
                                         {msgUrls.map((url) => {

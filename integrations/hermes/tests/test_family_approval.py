@@ -225,6 +225,35 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertIsNone(self._gate(FAMILY, "terminal", {"command": "ls"}))
         self.assertEqual(policy._approval_store().pending(), [])
 
+    def test_approval_only_assignment_resets_just_that_family_members_grants(self):
+        other = "b" * 64
+        args = {"path": "/tmp/example", "content": "test"}
+        self._gate(FAMILY, "write_file", args)
+        request = policy._approval_store().pending()[0]["id"]
+        self._owner_says(f"/approve {request}")
+        policy._allowances().set(FAMILY, "terminal", granted=True)
+        policy._allowances().set(other, "terminal", granted=True)
+        command = f"/role family {FAMILY} --approval-only"
+        self.assertIn("owner-only", policy.parse_role_command(command, FAMILY, OWNER))
+        self.assertTrue(policy._allowances().has(FAMILY, "terminal"))
+
+        self.assertIn("no standing tool allowances", policy.parse_role_command(command, OWNER, OWNER))
+        self.assertFalse(policy._allowances().has(FAMILY, "terminal"))
+        self.assertTrue(policy._allowances().has(other, "terminal"))
+        self.assertEqual(policy._approval_store().grants(), [])
+        self.assertEqual(self._gate(FAMILY, "write_file", args)["action"], "block")
+        self.assertEqual(self._gate(FAMILY, "terminal", {"command": "ls"})["action"], "block")
+
+    def test_media_tool_needs_a_one_time_approval_even_with_a_standing_allowance(self):
+        tool = "image_generate"
+        args = {"prompt": "A landscape"}
+        policy._allowances().set(FAMILY, tool, granted=True)
+        self.assertEqual(self._gate(FAMILY, tool, args)["action"], "block")
+        request = policy._approval_store().pending()[0]["id"]
+        self._owner_says(f"/approve {request}")
+        self.assertIsNone(self._gate(FAMILY, tool, args))
+        self.assertEqual(self._gate(FAMILY, tool, args)["action"], "block")
+
     # -- auto-resume -------------------------------------------------------
     def test_request_records_what_was_asked(self):
         self._gate(FAMILY, "terminal", {"command": "ffmpeg -i in.mp3 out.m4b"})
