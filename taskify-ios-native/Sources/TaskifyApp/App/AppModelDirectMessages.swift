@@ -44,6 +44,24 @@ extension AppModel {
                 scheduleSave()
             }
             onLocalEcho?()
+            if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_HERMES_COMMANDS"] == "1",
+               text == "/commands" {
+                snapshot.ingestDirectMessage(NostrDirectMessage(
+                    rumorEventID: String(repeating: "e", count: 64),
+                    wrapEventID: String(repeating: "f", count: 64),
+                    peerPublicKey: recipientValue, senderPublicKey: recipientValue,
+                    content: """
+                    Available commands · family
+                    /commands — Show the commands available to you
+                    /whoami — Show your Nostr access role
+                    /sessions — List your named sessions
+                    /resume <session ID> — Switch to a session listed by /sessions
+                    /status — Show the current session status
+                    """,
+                    createdAt: currentDirectMessageTimestamp(), isIncoming: true, replyToEventID: eventID
+                ))
+                scheduleSave()
+            }
             if delayAcceptance {
                 let accountID = identityPublicKey
                 Task {
