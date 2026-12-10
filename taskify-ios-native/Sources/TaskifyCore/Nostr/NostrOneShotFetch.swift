@@ -9,10 +9,11 @@ public struct NostrRelayFilter: Equatable, Sendable {
     public var since: Int?
     public var pTags: [String]?
     public var bTags: [String]?
+    public var ids: [String]?
     public var until: Int?
 
     public init(kinds: [Int], authors: [String], dTags: [String]? = nil, limit: Int,
-                since: Int? = nil, pTags: [String]? = nil, until: Int? = nil, bTags: [String]? = nil) {
+                since: Int? = nil, pTags: [String]? = nil, until: Int? = nil, bTags: [String]? = nil, ids: [String]? = nil) {
         self.kinds = kinds
         self.authors = authors
         self.dTags = dTags
@@ -21,6 +22,7 @@ public struct NostrRelayFilter: Equatable, Sendable {
         self.pTags = pTags
         self.bTags = bTags
         self.until = until
+        self.ids = ids
     }
 
     public func jsonObject() -> [String: Any] {
@@ -28,6 +30,7 @@ public struct NostrRelayFilter: Equatable, Sendable {
         // Recipient inbox filters have no author constraint. Omit the field instead of sending
         // an empty array, which some relays interpret as matching no authors at all.
         if !authors.isEmpty { object["authors"] = authors }
+        if let ids { object["ids"] = ids }
         if let dTags { object["#d"] = dTags }
         if let since { object["since"] = since }
         if let pTags { object["#p"] = pTags }

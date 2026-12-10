@@ -11,8 +11,9 @@ import VisionKit
 
 private struct ChatReportTarget: Identifiable {
     let senderPublicKey: String
-    var rumorID: String? = nil
-    var id: String { rumorID ?? senderPublicKey }
+    let wrapID: String
+    var attachment: NostrDirectMessageAttachment? = nil
+    var id: String { wrapID }
 }
 
 enum ChatTimelineItem: Identifiable, Equatable {
@@ -46,16 +47,16 @@ enum ChatTimelineItem: Identifiable, Equatable {
         switch self {
         case let .message(message):
             guard message.isIncoming else { return nil }
-            return .init(senderPublicKey: message.senderPublicKey, rumorID: message.rumorEventID)
+            return .init(senderPublicKey: message.senderPublicKey, wrapID: message.wrapEventID, attachment: message.attachment)
         case let .sharedTask(item):
-            return .init(senderPublicKey: item.sender.publicKey, rumorID: item.rumorEventID)
+            return .init(senderPublicKey: item.sender.publicKey, wrapID: item.wrapEventID)
         case let .sharedContact(item):
             guard item.isIncoming else { return nil }
-            return .init(senderPublicKey: item.sender.publicKey, rumorID: item.rumorEventID)
+            return .init(senderPublicKey: item.sender.publicKey, wrapID: item.wrapEventID)
         case let .calendarInvite(item):
-            return .init(senderPublicKey: item.sender.publicKey, rumorID: item.rumorEventID)
+            return .init(senderPublicKey: item.sender.publicKey, wrapID: item.wrapEventID)
         case let .sharedBoard(item):
-            return .init(senderPublicKey: item.sender.publicKey, rumorID: item.rumorEventID)
+            return .init(senderPublicKey: item.sender.publicKey, wrapID: item.wrapEventID)
         }
     }
 
@@ -1182,9 +1183,6 @@ struct DirectMessageConversationView: View {
                         }
                     }
                     if group == nil, !isSelfConversation {
-                        Button("Report Sender", systemImage: "flag") {
-                            chatReportTarget = .init(senderPublicKey: peerPublicKey)
-                        }
                         Button(isBlocked ? "Unblock Sender" : "Block Sender", systemImage: "hand.raised") {
                             model.setDirectMessagePeerBlocked(peerPublicKey, blocked: !isBlocked)
                         }
@@ -1405,7 +1403,7 @@ struct DirectMessageConversationView: View {
                         Menu("Report Photo", systemImage: "flag") {
                             ForEach(Array(photoStack.enumerated()), id: \.element.id) { index, photo in
                                 Button("Photo \(index + 1)") {
-                                    chatReportTarget = .init(senderPublicKey: photo.senderPublicKey, rumorID: photo.rumorEventID)
+                                    chatReportTarget = .init(senderPublicKey: photo.senderPublicKey, wrapID: photo.wrapEventID, attachment: photo.attachment)
                                 }
                             }
                         }
@@ -2939,18 +2937,21 @@ private struct ChatScrollToLatestButton: UIViewRepresentable {
 
 
 private struct PrivateChatReportSheet: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var reason: PrivateChatReport.Reason = .other
     @State private var details = ""
-    @State private var couldNotOpenMail = false
-    @State private var copied = false
+    @State private var relays: [ChatReportRelay] = []
+    @State private var findingRelays = true
+    @State private var sending = false
+    @State private var status: String?
 
     let target: ChatReportTarget
 
     private var report: PrivateChatReport {
         PrivateChatReport(
-            senderPublicKey: target.senderPublicKey, rumorID: target.rumorID,
+            senderPublicKey: target.senderPublicKey, wrapID: target.wrapID,
             reason: reason, details: details
         )
     }
@@ -2970,34 +2971,118 @@ private struct PrivateChatReportSheet: View {
                             if value.count > 1000 { details = String(value.prefix(1000)) }
                         }
                 } footer: {
-                    Text("Your email draft for \(PrivateChatReport.supportEmail) includes the reported sender’s Nostr public key, the selected message ID if available, and any details you enter. Message text and attachments stay in chat. Review the draft before sending.")
+                    Text("A relay report shares the encrypted event ID and sender’s Nostr public key with the chosen operator. A media report shares the file hash. Both include the reason and the details you enter. Keep private information out of those details.")
                 }
-                Section {
-                    Button("Open Email Draft", systemImage: "envelope") {
-                        guard let url = report.emailURL else { couldNotOpenMail = true; return }
-                        openURL(url) { accepted in
-                            couldNotOpenMail = !accepted
+
+                Section("Relay operators") {
+                    if findingRelays {
+                        ProgressView("Checking inbox relays")
+                    } else if relays.isEmpty {
+                        Text("No reporting contact was found for an inbox relay serving this event.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(relays) { relay in
+                        Text(relay.id).font(.footnote)
+                        if let publicKey = relay.publicKey {
+                            Button("Send Encrypted Report", systemImage: "paperplane") {
+                                let outgoingReport = report
+                                submit(success: "Report queued for the relay operator.") {
+                                    try await model.sendRelayOperatorReport(outgoingReport, to: publicKey)
+                                }
+                            }
+                        }
+                        if let contact = relay.contact,
+                           let destination = report.emailURL(to: contact) ?? (contact.scheme == "https" ? contact : nil) {
+                            Button(contact.scheme == "https" ? "Open Operator Website" : "Open Email Draft",
+                                   systemImage: "arrow.up.right.square") {
+                                openURL(destination) { accepted in
+                                    if !accepted { status = "The operator’s contact could not be opened. You can copy the report." }
+                                }
+                            }
                         }
                     }
-                    Button(copied ? "Report Copied" : "Copy Report", systemImage: "doc.on.doc") {
+                }
+                if let attachment = target.attachment, let blob = ChatReportBlob(attachment: attachment) {
+                    Section("Media server") {
+                        Text(blob.endpoint.host() ?? blob.endpoint.absoluteString).font(.footnote)
+                        Button("Send File Report", systemImage: "flag") {
+                            guard let identity = model.cachedIdentity else {
+                                status = "Your Nostr identity is unavailable."
+                                return
+                            }
+                            let reportReason = reason
+                            let reportDetails = details
+                            submit(success: "The media server accepted the report.") {
+                                try await blob.send(reason: reportReason, details: reportDetails, identity: identity)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Button("Copy Report", systemImage: "doc.on.doc") {
                         UIPasteboard.general.setItems(
                             [["public.utf8-plain-text": report.body]],
                             options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)]
                         )
-                        copied = true
+                        status = "Report copied."
                     }
-                } footer: {
-                    if couldNotOpenMail {
-                        Text("No email app opened. Copy the report and email it to \(PrivateChatReport.supportEmail).")
+                    if !model.isDirectMessagePeerBlocked(target.senderPublicKey) {
+                        Button("Block Sender", systemImage: "hand.raised") {
+                            model.setDirectMessagePeerBlocked(target.senderPublicKey, blocked: true)
+                        }
+                    }
+                    if let status {
+                        Text(status).foregroundStyle(.secondary)
                     }
                 }
             }
-            .navigationTitle("Report to Taskify")
+            .disabled(sending)
+            .navigationTitle("Report Message")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+        .task { await findRelays() }
+    }
+
+    private func findRelays() async {
+        defer { findingRelays = false }
+        guard PrivateChatReport.isEventID(target.wrapID) else { return }
+        let candidates = model.effectiveNIP17InboxRelayURLs
+        let engine = model.syncEngine
+        let wrapID = target.wrapID
+        let filter = NostrRelayFilter(kinds: [NIP17GiftWrap.wrapKind], authors: [], limit: 1, ids: [wrapID])
+        relays = await withTaskGroup(of: ChatReportRelay?.self) { group in
+            for relay in candidates where relay.hasPrefix("wss://") {
+                group.addTask {
+                    let events = await engine.fetchOnce(filter: filter, relayURLs: [relay], timeout: 5)
+                    guard !Task.isCancelled, events.contains(where: { $0.id == wrapID && $0.verify() }) else { return nil }
+                    return await ChatReportRelay.discover(at: relay)
+                }
+            }
+            var found: [ChatReportRelay] = []
+            for await route in group {
+                if let route { found.append(route) }
+            }
+            return found.sorted { $0.id < $1.id }
+        }
+    }
+
+    private func submit(success: String, operation: @escaping @MainActor () async throws -> Void) {
+        guard !sending else { return }
+        sending = true
+        status = nil
+        Task {
+            defer { sending = false }
+            do {
+                try await operation()
+                status = success
+            } catch {
+                status = error.localizedDescription
             }
         }
     }

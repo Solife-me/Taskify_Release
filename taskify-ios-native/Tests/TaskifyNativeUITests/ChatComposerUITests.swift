@@ -26,8 +26,9 @@ final class ChatComposerUITests: XCTestCase {
         let report = app.buttons["Report Message"].firstMatch
         XCTAssertTrue(report.waitForExistence(timeout: 5))
         report.tap()
-        XCTAssertTrue(app.navigationBars["Report to Taskify"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Open Email Draft"].exists)
+        XCTAssertTrue(app.navigationBars["Report Message"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No reporting contact was found for an inbox relay serving this event."].exists)
+        XCTAssertFalse(app.buttons["Open Email Draft"].exists)
         XCTAssertTrue(app.buttons["Copy Report"].exists)
         app.buttons["Done"].tap()
 

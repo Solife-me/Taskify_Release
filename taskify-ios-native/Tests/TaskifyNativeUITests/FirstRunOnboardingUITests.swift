@@ -99,16 +99,16 @@ final class FirstRunOnboardingUITests: XCTestCase {
         if !accountData.isHittable { app.swipeUp() }
         XCTAssertTrue(accountData.isHittable)
         accountData.tap()
-        let delete = app.buttons["Delete Local Account and Data"]
+        let delete = app.buttons["Reset Taskify on This Device"]
         if !delete.isHittable { app.swipeUp() }
         delete.tap()
-        let confirmation = app.alerts["Delete local account and data?"]
+        let confirmation = app.alerts["Reset Taskify on this device?"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
         confirmation.buttons["Cancel"].tap()
         XCTAssertTrue(delete.isHittable)
 
         delete.tap()
-        confirmation.buttons["Delete local data"].tap()
+        confirmation.buttons["Reset This Device"].tap()
         XCTAssertTrue(app.staticTexts["Close and reopen Taskify"].waitForExistence(timeout: 5))
         app.terminate()
         app.launch()
@@ -160,12 +160,12 @@ final class FirstRunOnboardingUITests: XCTestCase {
         let accountData = app.buttons["Account & Data"]
         if !accountData.isHittable { app.swipeUp() }
         accountData.tap()
-        let delete = app.buttons["Delete Local Account and Data"]
+        let delete = app.buttons["Reset Taskify on This Device"]
         if !delete.isHittable { app.swipeUp() }
         delete.tap()
-        let deleteConfirmation = app.alerts["Delete local account and data?"]
+        let deleteConfirmation = app.alerts["Reset Taskify on this device?"]
         XCTAssertTrue(deleteConfirmation.waitForExistence(timeout: 5))
-        deleteConfirmation.buttons["Delete local data"].tap()
+        deleteConfirmation.buttons["Reset This Device"].tap()
         XCTAssertTrue(app.staticTexts["Close and reopen Taskify"].waitForExistence(timeout: 5))
         app.terminate()
         app.launch()

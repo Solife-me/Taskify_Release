@@ -151,13 +151,15 @@ struct SettingsView: View {
                         }
 
                         settingsGroup("Account & Data", systemImage: "person.crop.circle") {
-                            Button("Delete Local Account and Data", role: .destructive) {
+                            Button("Reset Taskify on This Device", role: .destructive) {
                                 confirmingLocalReset = true
                             }
                             .buttonStyle(.bordered)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(18)
                             .taskifyGlass(cornerRadius: 24)
+                            Link("Privacy Policy", destination: URL(string: "https://taskify.solife.me/privacy/")!)
+                                .padding(.horizontal, 18)
                         }
                     }
                     .frame(maxWidth: 820)
@@ -252,14 +254,14 @@ struct SettingsView: View {
             }
             localBackupExportDocument = nil
         }
-        .alert("Delete local account and data?", isPresented: $confirmingLocalReset) {
-            Button("Delete local data", role: .destructive) {
+        .alert("Reset Taskify on this device?", isPresented: $confirmingLocalReset) {
+            Button("Reset This Device", role: .destructive) {
                 do { try requestLocalReset() }
                 catch { showingLocalResetError = true }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("On the next launch, Taskify permanently removes the Nostr key, boards, tasks, messages, and app settings from this iPhone or iPad. Any iCloud Keychain recovery copy is kept. Back up your Nostr key and anything you need before continuing.")
+            Text("After you close and reopen Taskify, this device’s saved sign-in, workspace, and settings are cleared. Your Nostr identity, synced copies, and iCloud recovery copy remain available. Back up local-only data and your Nostr key first. You can then sign in again or start with a different identity.")
         }
         .alert("Couldn’t schedule deletion", isPresented: $showingLocalResetError) {
             Button("OK", role: .cancel) {}

@@ -28,13 +28,13 @@ final class ChatSafetyTests: XCTestCase {
         let publicKey = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
         let rumorID = String(repeating: "a", count: 64)
         let report = PrivateChatReport(
-            senderPublicKey: publicKey, rumorID: rumorID, reason: .spam,
+            senderPublicKey: publicKey, wrapID: rumorID, reason: .spam,
             details: "Example + more &cc=third-party@example.com\nSecond line"
         )
-        let url = try XCTUnwrap(report.emailURL)
+        let url = try XCTUnwrap(report.emailURL(to: URL(string: "mailto:moderator@example.com?bcc=unexpected@example.com")!))
         let encoded = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
         XCTAssertEqual(encoded.scheme, "mailto")
-        XCTAssertEqual(encoded.path, "support@solife.me")
+        XCTAssertEqual(encoded.path, "moderator@example.com")
         XCTAssertEqual(encoded.queryItems?.map(\.name), ["subject", "body"])
         XCTAssertEqual(encoded.queryItems?.last?.value, report.body)
         XCTAssertTrue(url.absoluteString.contains("%2B"))
@@ -42,4 +42,36 @@ final class ChatSafetyTests: XCTestCase {
         XCTAssertTrue(report.body.contains(rumorID))
         XCTAssertTrue(report.body.contains("(spam)"))
     }
+
+    func testRelayContactDisallowsUnexpectedSchemes() throws {
+        let data = Data(#"{"contact":"moderator@example.com"}"#.utf8)
+        let route = try XCTUnwrap(ChatReportRelay.decode(data, relay: "wss://relay.example/inbox"))
+        XCTAssertEqual(route.contact?.absoluteString, "mailto:moderator@example.com")
+        XCTAssertNil(ChatReportRelay.decode(Data(#"{"contact":"javascript:alert(1)"}"#.utf8), relay: route.id))
+        let filter = NostrRelayFilter(kinds: [1059], authors: [], limit: 1, ids: ["wrap"])
+        XCTAssertEqual(filter.jsonObject()["ids"] as? [String], ["wrap"])
+    }
+
+    func testBlossomReportTargetsOnlyTheFileHostAndOmitsPrivateMessageData() throws {
+        let hash = String(repeating: "a", count: 64)
+        let attachment = try XCTUnwrap(NostrDirectMessageAttachment(
+            url: "https://media.example/\(hash).bin?access=private", mimeType: "image/png",
+            keyHex: String(repeating: "1", count: 64), nonceHex: String(repeating: "2", count: 32),
+            sha256: hash
+        ))
+        let blob = try XCTUnwrap(ChatReportBlob(attachment: attachment))
+        let identity = try NostrIdentity(privateKey: Data(repeating: 1, count: 32))
+        let request = try blob.request(reason: .nudity, details: "User-entered detail", identity: identity)
+        XCTAssertEqual(request.url?.absoluteString, "https://media.example/report")
+        XCTAssertEqual(request.httpMethod, "PUT")
+        let event = try JSONDecoder().decode(NostrEvent.self, from: XCTUnwrap(request.httpBody))
+        XCTAssertTrue(event.verify())
+        XCTAssertEqual(event.kind, 1984)
+        XCTAssertEqual(event.tags, [["x", hash, "nudity"]])
+        XCTAssertEqual(event.content, "User-entered detail")
+        var mismatch = attachment
+        mismatch.sha256 = String(repeating: "b", count: 64)
+        XCTAssertNil(ChatReportBlob(attachment: mismatch))
+    }
+
 }
