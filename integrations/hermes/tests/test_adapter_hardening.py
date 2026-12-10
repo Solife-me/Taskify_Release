@@ -693,6 +693,82 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._publish_sender_copy.assert_not_awaited()
 
 
+class CommandCatalogPublishTests(unittest.IsolatedAsyncioTestCase):
+    class _Relay:
+        def __init__(self, url):
+            self.url = url
+
+        def status(self):
+            return ns.RelayStatus.CONNECTED
+
+    class _Client:
+        def __init__(self, results):
+            self.results = list(results)
+            self.waited = None
+            self.sent = []
+
+        async def add_relay(self, relay):
+            return None
+
+        async def connect(self):
+            return None
+
+        async def wait_for_connection(self, timeout):
+            self.waited = timeout
+
+        async def send_event_to(self, relays, event):
+            self.sent.append(str(relays[0]))
+            result = self.results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        async def shutdown(self):
+            pass
+
+    async def test_catalog_waits_then_checks_each_relay_and_logs_actual_failure(self):
+        successful = SimpleNamespace(id="event", success=["wss://relay.damus.io"], failed={})
+        rejected = SimpleNamespace(id="event", success=[], failed={"wss://nos.lol": "rate-limited"})
+        client = self._Client([successful, rejected])
+        app = object.__new__(adapter.NostrDmAdapter)
+        app._my_hex = "b" * 64
+        app._keys = ns.Keys.generate()
+        app._signer = adapter._sdk_signer(app._keys)
+        app._target_relays = AsyncMock(return_value=["wss://relay.damus.io", "wss://nos.lol"])
+        with patch.object(adapter._taskify, "DISCOVERY_RELAYS", ()), \
+             patch.object(adapter, "_relay_client", return_value=client), \
+             patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0), \
+             patch.object(adapter.NostrDmAdapter, "_wait_for_command_relays") as wait, \
+             self.assertLogs(adapter.log, level="INFO") as logs:
+            # Two relays are added even when _target_relays returns their base route.
+            app._target_relays = AsyncMock(return_value=["wss://relay.damus.io", "wss://nos.lol"])
+            await app._publish_taskify_commands()
+        wait.assert_awaited_once_with(client, ["wss://relay.damus.io", "wss://nos.lol"])
+        self.assertEqual(client.sent, ["wss://relay.damus.io", "wss://nos.lol"])
+        self.assertTrue(any("published to 1 of 2 relays" in line for line in logs.output), logs.output)
+
+    async def test_catalog_no_acknowledgement_is_a_warning_and_connection_failure_is_recoverable(self):
+        client = self._Client([
+            SimpleNamespace(id="event", success=[], failed={"wss://relay.damus.io": "timeout"}),
+            SimpleNamespace(id="event", success=[], failed={"wss://nos.lol": "offline"}),
+        ])
+        app = object.__new__(adapter.NostrDmAdapter)
+        app._my_hex = "b" * 64
+        app._keys = ns.Keys.generate()
+        app._signer = adapter._sdk_signer(app._keys)
+        app._target_relays = AsyncMock(return_value=["wss://relay.damus.io", "wss://nos.lol"])
+        with patch.object(adapter._taskify, "DISCOVERY_RELAYS", ()), \
+             patch.object(adapter, "_relay_client", return_value=client), \
+             patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0), \
+             patch.object(adapter.NostrDmAdapter, "_wait_for_command_relays", new=AsyncMock()), \
+             self.assertLogs(adapter.log, level="WARNING") as logs:
+            await app._publish_taskify_commands()
+        output = "\n".join(logs.output)
+        self.assertIn("no relay accepted the Taskify command list", output)
+        self.assertIn("timeout", output)
+        self.assertIn("offline", output)
+
+
 class StandaloneDeliveryTests(unittest.TestCase):
     def test_cron_reports_rejected_delivery_as_error(self):
         keys = ns.Keys.generate()

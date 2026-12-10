@@ -98,6 +98,12 @@ Interactive picker listings and live native command approvals are sent immediate
 Family requests use ordinary encrypted delivery retries and remain reviewable through `/pending`.
 A relay acknowledgement records acceptance by the relay.
 
+At gateway startup the command catalog publication waits up to eight seconds
+for relay connections, then sends the signed replaceable event directly to each
+discovery relay with a deadline. A partial publication logs the accepted count
+and a complete failure warns with the per-relay errors, so a relay that missed
+the update can be diagnosed rather than silently keeping an older catalog.
+
 Inbound plaintext is staged privately. It becomes available to Hermes only after the
 checksum and encryption authentication checks succeed. Completed turns remove their staged
 files, and an automatic sweep removes abandoned files after 24 hours.

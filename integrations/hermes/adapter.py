@@ -147,6 +147,8 @@ MAX_BATCH_FILES = 10
 LEGACY_ATTACHMENT_WAIT = 3
 LINKED_MESSAGE_WAIT = 8
 RECENT_MESSAGE_LIMIT = _reply_history.MAX_ENTRIES
+COMMAND_CONNECT_TIMEOUT = 8
+COMMAND_SEND_TIMEOUT = 12
 REPLY_TEXT_LIMIT = 6000
 MAX_PENDING_MESSAGES = 128
 
@@ -699,6 +701,50 @@ class NostrDmAdapter(BasePlatformAdapter):
         log.info("[nostr-dm] connected as %s on %s", self._my_hex[:12], relays)
         return True
 
+    @staticmethod
+    async def _wait_for_command_relays(client, relays):
+        """Wait briefly for the SDK's asynchronous relay connections."""
+        wait = getattr(client, "wait_for_connection", None)
+        if wait is not None:
+            await asyncio.wait_for(wait(timedelta(seconds=COMMAND_CONNECT_TIMEOUT)),
+                                   timeout=COMMAND_CONNECT_TIMEOUT + 1)
+            return
+        deadline = asyncio.get_running_loop().time() + COMMAND_CONNECT_TIMEOUT
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                if all(client.relay(ns.RelayUrl.parse(relay)).status() in (
+                    ns.RelayStatus.CONNECTED, ns.RelayStatus.SLEEPING,
+                ) for relay in relays):
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(0.25)
+
+    @staticmethod
+    async def _send_command_event(client, event, relays):
+        """Return acknowledged relays and per-relay errors for a catalog event."""
+        targets = [ns.RelayUrl.parse(relay) for relay in relays]
+        send_one = getattr(client, "send_event_to", None)
+        if send_one is not None:
+            async def send(relay):
+                try:
+                    result = await client.send_event_to([relay], event)
+                    if result.success:
+                        return relay, None
+                    return relay, next(iter(result.failed.values()), "not acknowledged")
+                except Exception as exc:
+                    return relay, str(exc)
+
+            results = await asyncio.gather(*(send(relay) for relay in targets))
+            return [relay for relay, _ in results if _ is None], {relay: error for relay, error in results if error}
+
+        # Older SDKs do not provide a per-relay send. Their aggregate result is
+        # still checked after the connection wait.
+        result = await client.send_event(event)
+        if result.success:
+            return list(result.success), dict(result.failed)
+        return [], dict(result.failed)
+
     async def _publish_taskify_commands(self) -> None:
         """Publish the public catalog using the same key that answers Taskify DMs."""
         client = None
@@ -709,13 +755,19 @@ class NostrDmAdapter(BasePlatformAdapter):
             relays = list(dict.fromkeys([*(await self._target_relays(self._my_hex)),
                                          *_taskify.DISCOVERY_RELAYS]))
             client = _relay_client(self._signer)
+            added = []
             for relay in relays:
                 try:
                     await client.add_relay(ns.RelayUrl.parse(relay))
+                    added.append(relay)
                 except Exception as exc:
                     log.debug("[nostr-dm] could not add command-list relay: %s", exc)
+            if not added:
+                log.warning("[nostr-dm] Taskify command list was not published: no usable relays")
+                return
             await client.connect()
-            difficulty = await asyncio.to_thread(_relay_pow_mod.nip11_min_pow, relays)
+            await self._wait_for_command_relays(client, added)
+            difficulty = await asyncio.to_thread(_relay_pow_mod.nip11_min_pow, added)
             builder = ns.EventBuilder(ns.Kind(30078), "").tags([ns.Tag.parse(t) for t in tags])
             if hasattr(ns, "ReqTarget"):
                 unsigned = builder.finalize_unsigned(self._keys.public_key())
@@ -726,9 +778,19 @@ class NostrDmAdapter(BasePlatformAdapter):
                 if difficulty:
                     builder = builder.pow(difficulty)
                 event = await asyncio.to_thread(builder.sign_with_keys, self._keys)
-            result = await client.send_event(event)
-            if not result.success:
-                log.warning("[nostr-dm] no relay accepted the Taskify command list")
+            acknowledged, failed = await asyncio.wait_for(
+                self._send_command_event(client, event, added), timeout=COMMAND_SEND_TIMEOUT,
+            )
+            if acknowledged:
+                log.info("[nostr-dm] Taskify command list published to %d of %d relays",
+                         len(acknowledged), len(added))
+            else:
+                details = ", ".join(
+                    f"{relay} {error or 'no acknowledgement'}"
+                    for relay, error in failed.items()
+                )[:500]
+                log.warning("[nostr-dm] no relay accepted the Taskify command list%s",
+                            f": {details}" if details else "")
         except Exception as exc:
             log.warning("[nostr-dm] could not publish Taskify commands: %s", exc)
         finally:
