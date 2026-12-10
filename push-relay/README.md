@@ -225,3 +225,9 @@ Sessions are account-bound, single-use, expire automatically, and read sessions
 are capped at 256. Deploy this gateway update with the matching Watch client to
 support upstream relays requiring authenticated reads. No private keys leave the
 Watch.
+
+### Signed reports
+
+Taskify Push Relay accepts NIP-56 kind 1984 reports through the WebSocket `EVENT` command. The reporter signs in with the same key used to sign the report and references one gift wrap stored for that key. Reports stay in a separate operator queue for up to 30 days, bounded to the newest 10,000 reports. The relay does not distribute reports to subscriptions, send push alerts for them, or remove content automatically.
+
+An operator with shell access to the relay container can run `node src/list-reports.js` to read the newest 50 reports as JSON lines. Pass a count up to 500 to change the limit. The command uses the container’s `DATA_DIR` setting.

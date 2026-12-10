@@ -72,21 +72,6 @@ extension AppModel {
         )
     }
 
-    /// An operator report is intentionally delivered to the moderator as entered, even when it
-    /// quotes language that ordinary chat is configured to filter.
-    func sendRelayOperatorReport(_ report: PrivateChatReport, to operatorKey: String) async throws {
-        try await publishDirectMessageRumorBatch(
-            to: operatorKey,
-            drafts: [DirectMessageRumorDraft(
-                kind: NIP17GiftWrap.rumorKind, content: report.body, additionalTags: []
-            )],
-            replyToEventID: nil,
-            attachmentComment: nil,
-            optimisticLocalEcho: false,
-            onLocalEcho: nil
-        )
-    }
-
     /// Sends a Taskify-generated Hermes menu command. The encrypted tag identifies it to every
     /// Taskify client so the command can stay hidden while its picker state remains reproducible.
     func sendBotUiCommand(

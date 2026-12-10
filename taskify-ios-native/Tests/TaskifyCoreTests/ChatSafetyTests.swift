@@ -52,6 +52,25 @@ final class ChatSafetyTests: XCTestCase {
         XCTAssertEqual(filter.jsonObject()["ids"] as? [String], ["wrap"])
     }
 
+    func testSignedRelayReportReferencesTheEncryptedEventAndOmitsPrivateContent() throws {
+        let author = try NostrIdentity(privateKey: Data(repeating: 1, count: 32))
+        let reporter = try NostrIdentity(privateKey: Data(repeating: 2, count: 32))
+        let wrap = String(repeating: "a", count: 64)
+        let event = try PrivateChatReport.signedEvent(
+            senderPublicKey: author.publicKeyHex, wrapID: wrap, reason: .spam,
+            identity: reporter, createdAt: 123
+        )
+        XCTAssertTrue(event.verify())
+        XCTAssertEqual(event.kind, 1984)
+        XCTAssertEqual(event.publicKey, reporter.publicKeyHex)
+        XCTAssertEqual(event.tags, [["p", author.publicKeyHex], ["e", wrap, "spam"]])
+        XCTAssertEqual(event.content, "")
+        XCTAssertThrowsError(try PrivateChatReport.signedEvent(
+            senderPublicKey: author.publicKeyHex, wrapID: "missing", reason: .spam,
+            identity: reporter, createdAt: 123
+        ))
+    }
+
     func testBlossomReportTargetsOnlyTheFileHostAndOmitsPrivateMessageData() throws {
         let hash = String(repeating: "a", count: 64)
         let attachment = try XCTUnwrap(NostrDirectMessageAttachment(
@@ -69,6 +88,14 @@ final class ChatSafetyTests: XCTestCase {
         XCTAssertEqual(event.kind, 1984)
         XCTAssertEqual(event.tags, [["x", hash, "nudity"]])
         XCTAssertEqual(event.content, "User-entered detail")
+        let sender = try NostrIdentity(privateKey: Data(repeating: 2, count: 32))
+        let relayEvent = try PrivateChatReport.signedEvent(
+            senderPublicKey: sender.publicKeyHex, wrapID: String(repeating: "b", count: 64),
+            reason: .nudity, blob: blob, identity: identity, createdAt: 123
+        )
+        XCTAssertTrue(relayEvent.verify())
+        XCTAssertEqual(Array(relayEvent.tags.suffix(2)), [["x", hash, "nudity"], ["server", "https://media.example/"]])
+        XCTAssertEqual(relayEvent.content, "")
         var mismatch = attachment
         mismatch.sha256 = String(repeating: "b", count: 64)
         XCTAssertNil(ChatReportBlob(attachment: mismatch))

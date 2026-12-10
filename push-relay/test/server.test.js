@@ -93,7 +93,7 @@ test('authenticated NIP-17 delivery stores, wakes APNs, and is readable only by 
   assert.equal(relayInfoResponse.status, 200)
   assert.match(relayInfoResponse.headers.get('content-type'), /^application\/nostr\+json/)
   const relayInfo = await relayInfoResponse.json()
-  assert.deepEqual(relayInfo.supported_nips, [1, 9, 11, 17, 42, 59, 98])
+  assert.deepEqual(relayInfo.supported_nips, [1, 9, 11, 17, 42, 56, 59, 98])
   assert.equal(relayInfo.version, relayPackageVersion)
 
   const senderKey = generateSecretKey()
@@ -688,7 +688,7 @@ test('an event the relay refuses anyway is refused before its signature is check
   }
   const now = Math.floor(Date.now() / 1000)
   assert.deepEqual(await refusal(forged({ kind: 1, created_at: now, tags: [], content: 'hi' })),
-    [false, 'restricted: only kinds 5, 1059, and 10050 are accepted'])
+    [false, 'restricted: only kinds 5, 1059, 1984, and 10050 are accepted'])
   assert.deepEqual(await refusal(forged({ kind: 1059, created_at: now, tags: [['p', 'e'.repeat(64)]], content: 'opaque' })),
     [false, 'restricted: recipient does not use this relay'])
   assert.deepEqual(await refusal({ ...forged({ kind: 10_050, created_at: now, tags: [], content: '' }), pubkey: 'f'.repeat(64) }),
@@ -699,6 +699,61 @@ test('an event the relay refuses anyway is refused before its signature is check
   await store.putRegistration('e'.repeat(64), 'phone', { deviceToken: '12'.repeat(32), environment: 'production' })
   assert.deepEqual(await refusal(forged({ kind: 1059, created_at: now, tags: [['p', 'e'.repeat(64)]], content: 'opaque' })),
     [false, 'invalid: event signature is invalid'])
+})
+
+test('signed reports are retained for operators only when the auth key received the referenced wrap', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'taskify-relay-report-'))
+  let clock = Math.floor(Date.now() / 1000)
+  const store = new RelayStore({ dataDirectory: directory, now: () => clock })
+  await store.load()
+  const server = createTaskifyPushServer({
+    config: { port: 0, publicBaseURL: 'https://push.solife.me', publicRelayURL: 'wss://push.solife.me' },
+    store,
+    apnsClient: { async send() { throw new Error('Reports must not enqueue push') } },
+    logger: { info() {} },
+  })
+  const { port } = await server.start(0)
+  t.after(async () => { await server.stop(); store.close() })
+  const recipient = generateSecretKey()
+  const otherUser = generateSecretKey()
+  const socket = await connectAndAuthenticate(port, recipient)
+  t.after(() => socket.close())
+  const otherSocket = await connectAndAuthenticate(port, otherUser)
+  t.after(() => otherSocket.close())
+  const now = Math.floor(Date.now() / 1000)
+  const wrap = finalizeEvent({ kind: 1059, created_at: now, tags: [['p', getPublicKey(recipient)]], content: 'opaque' }, generateSecretKey())
+  await store.putGiftWrap(wrap, { notify: false })
+  const foundWrap = nextFrame(socket, (frame) => frame[0] === 'EVENT' && frame[1] === 'report-wrap')
+  socket.send(JSON.stringify(['REQ', 'report-wrap', { kinds: [1059], ids: [wrap.id], '#p': [getPublicKey(recipient)], limit: 1 }]))
+  assert.equal((await foundWrap)[2].id, wrap.id)
+  socket.send(JSON.stringify(['CLOSE', 'report-wrap']))
+  const publish = async (ws, event) => {
+    const acknowledged = nextFrame(ws, (frame) => frame[0] === 'OK' && frame[1] === event.id)
+    ws.send(JSON.stringify(['EVENT', event]))
+    return (await acknowledged).slice(2)
+  }
+  const tagged = { kind: 1984, created_at: now, tags: [['p', getPublicKey(otherUser)], ['e', wrap.id, 'spam']], content: '' }
+  const report = finalizeEvent(tagged, recipient)
+  assert.deepEqual(await publish(otherSocket, report), [false, 'restricted: report author must match authenticated pubkey'])
+  assert.deepEqual(await publish(otherSocket, finalizeEvent(structuredClone(tagged), otherUser)), [false, 'restricted: the reported wrap is not stored for this account'])
+  assert.deepEqual(await publish(socket, { ...report, sig: '0'.repeat(128) }), [false, 'invalid: event signature is invalid'])
+  assert.deepEqual(await publish(socket, report), [true, 'saved for operator review'])
+  assert.deepEqual(await publish(socket, report), [true, 'duplicate: report already stored'])
+  assert.deepEqual(store.reportsForOperator().map((e) => e.id), [report.id])
+  assert.deepEqual(store.eventsFor(getPublicKey(recipient)).map((e) => e.id), [wrap.id])
+  assert.equal(store.duePushJobs(Number.MAX_SAFE_INTEGER).length, 0)
+  const denied = nextFrame(socket, (frame) => frame[0] === 'CLOSED' && frame[1] === 'reports')
+  socket.send(JSON.stringify(['REQ', 'reports', { kinds: [1984], ids: [report.id] }]))
+  assert.match((await denied)[2], /restricted:/)
+  const reopened = new RelayStore({ dataDirectory: directory, now: () => clock })
+  await reopened.load()
+  try {
+    assert.deepEqual(reopened.reportsForOperator().map((e) => e.id), [report.id])
+    clock += 30 * 24 * 60 * 60
+    assert.deepEqual(reopened.reportsForOperator(), [])
+  } finally {
+    reopened.close()
+  }
 })
 
 test('a socket that cannot keep up with its frames is cut off instead of buffering without bound', () => {

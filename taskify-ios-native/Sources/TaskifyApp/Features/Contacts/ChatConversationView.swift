@@ -2946,6 +2946,10 @@ private struct PrivateChatReportSheet: View {
     @State private var findingRelays = true
     @State private var sending = false
     @State private var status: String?
+    @State private var pendingRelay: ChatReportRelay?
+    @State private var confirmingPublication = false
+    @State private var signedReport: NostrEvent?
+    @State private var acceptedRelays: Set<String> = []
 
     let target: ChatReportTarget
 
@@ -2965,32 +2969,36 @@ private struct PrivateChatReportSheet: View {
                             Text(reason.title).tag(reason)
                         }
                     }
-                    TextField("Details (optional)", text: $details, axis: .vertical)
+                    .onChange(of: reason) { _, _ in
+                        signedReport = nil
+                        acceptedRelays.removeAll()
+                    }
+                    TextField("Operator details (optional)", text: $details, axis: .vertical)
                         .lineLimit(3...6)
                         .onChange(of: details) { _, value in
                             if value.count > 1000 { details = String(value.prefix(1000)) }
                         }
                 } footer: {
-                    Text("A relay report shares the encrypted event ID and sender’s Nostr public key with the chosen operator. A media report shares the file hash. Both include the reason and the details you enter. Keep private information out of those details.")
+                    Text("A signed Nostr report may be publicly visible. It includes your public key, the sender’s public key, the encrypted event ID, the reason, and the file hash when available. Operator details are for direct contact or a file report to the media host.")
                 }
 
-                Section("Relay operators") {
+                Section("Nostr relays") {
                     if findingRelays {
                         ProgressView("Checking inbox relays")
                     } else if relays.isEmpty {
-                        Text("No reporting contact was found for an inbox relay serving this event.")
+                        Text("No configured inbox relay confirmed that it still serves this event.")
                             .foregroundStyle(.secondary)
                     }
                     ForEach(relays) { relay in
                         Text(relay.id).font(.footnote)
-                        if let publicKey = relay.publicKey {
-                            Button("Send Encrypted Report", systemImage: "paperplane") {
-                                let outgoingReport = report
-                                submit(success: "Report queued for the relay operator.") {
-                                    try await model.sendRelayOperatorReport(outgoingReport, to: publicKey)
-                                }
-                            }
+                        Button(
+                            acceptedRelays.contains(relay.id) ? "Report Accepted" : "Publish NIP-56 Report",
+                            systemImage: "flag"
+                        ) {
+                            pendingRelay = relay
+                            confirmingPublication = true
                         }
+                        .disabled(acceptedRelays.contains(relay.id))
                         if let contact = relay.contact,
                            let destination = report.emailURL(to: contact) ?? (contact.scheme == "https" ? contact : nil) {
                             Button(contact.scheme == "https" ? "Open Operator Website" : "Open Email Draft",
@@ -3047,6 +3055,32 @@ private struct PrivateChatReportSheet: View {
             }
         }
         .task { await findRelays() }
+        .confirmationDialog(
+            "Publish a signed Nostr report?", isPresented: $confirmingPublication,
+            titleVisibility: .visible, presenting: pendingRelay
+        ) { relay in
+            Button("Publish Signed Report") { publish(to: relay) }
+        } message: { relay in
+            Text("The report will be sent to \(relay.id). Other Nostr users may be able to see or copy it.")
+        }
+    }
+
+    private func publish(to relay: ChatReportRelay) {
+        guard let identity = model.cachedIdentity else {
+            status = "Your Nostr identity is unavailable."
+            return
+        }
+        let selectedReason = reason
+        submit(success: "The relay accepted the signed report.") {
+            let event = try signedReport ?? PrivateChatReport.signedEvent(
+                senderPublicKey: target.senderPublicKey, wrapID: target.wrapID,
+                reason: selectedReason, blob: target.attachment.flatMap(ChatReportBlob.init(attachment:)),
+                identity: identity, createdAt: Int(Date().timeIntervalSince1970)
+            )
+            signedReport = event
+            try await relay.publish(event, identity: identity)
+            acceptedRelays.insert(relay.id)
+        }
     }
 
     private func findRelays() async {
@@ -3055,7 +3089,10 @@ private struct PrivateChatReportSheet: View {
         let candidates = model.effectiveNIP17InboxRelayURLs
         let engine = model.syncEngine
         let wrapID = target.wrapID
-        let filter = NostrRelayFilter(kinds: [NIP17GiftWrap.wrapKind], authors: [], limit: 1, ids: [wrapID])
+        let filter = NostrRelayFilter(
+            kinds: [NIP17GiftWrap.wrapKind], authors: [], limit: 1,
+            pTags: [model.identityPublicKey], ids: [wrapID]
+        )
         relays = await withTaskGroup(of: ChatReportRelay?.self) { group in
             for relay in candidates where relay.hasPrefix("wss://") {
                 group.addTask {

@@ -27,7 +27,7 @@ final class ChatComposerUITests: XCTestCase {
         XCTAssertTrue(report.waitForExistence(timeout: 5))
         report.tap()
         XCTAssertTrue(app.navigationBars["Report Message"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["No reporting contact was found for an inbox relay serving this event."].exists)
+        XCTAssertTrue(app.staticTexts["No configured inbox relay confirmed that it still serves this event."].exists)
         XCTAssertFalse(app.buttons["Open Email Draft"].exists)
         XCTAssertTrue(app.buttons["Copy Report"].exists)
         app.buttons["Done"].tap()

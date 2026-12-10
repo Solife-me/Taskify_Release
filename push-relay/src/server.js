@@ -875,7 +875,7 @@ export function createTaskifyPushServer({
         description: 'NIP-17 inbox relay with privacy-preserving APNs wake delivery',
         pubkey: '',
         contact: 'https://solife.me',
-        supported_nips: [1, 9, 11, 17, 42, 59, 98],
+        supported_nips: [1, 9, 11, 17, 42, 56, 59, 98],
         software: 'https://github.com/Solife-me/Taskify_Release',
         version: relayPackage.version,
         limitation: {
@@ -978,7 +978,27 @@ export function createTaskifyPushServer({
       if (stored) broadcastEvent(event)
       return stored ? 'saved' : 'duplicate: older replaceable event'
     }
-    if (event?.kind !== 1059) throw new Error('restricted: only kinds 5, 1059, and 10050 are accepted')
+    if (event?.kind === 1984) {
+      if (event.pubkey !== state.authenticatedPubkey) {
+        throw new Error('restricted: report author must match authenticated pubkey')
+      }
+      if (!Array.isArray(event.tags) || typeof event.content !== 'string' ||
+          Buffer.byteLength(JSON.stringify(event)) > 4096) {
+        throw new Error('invalid: report is malformed or too large')
+      }
+      const tags = event.tags.filter(Array.isArray)
+      const wraps = tags.filter((tag) => tag[0] === 'e')
+      const subjects = tags.filter((tag) => tag[0] === 'p')
+      const reasons = ['nudity', 'malware', 'profanity', 'illegal', 'spam', 'impersonation', 'other']
+      if (wraps.length !== 1 || !PUBLIC_KEY.test(wraps[0][1] ?? '') ||
+          subjects.length !== 1 || !PUBLIC_KEY.test(subjects[0][1] ?? '') ||
+          !tags.some((tag) => ['e', 'p', 'x'].includes(tag[0]) && reasons.includes(tag[2]))) {
+        throw new Error('invalid: report must name one gift wrap, one user, and a NIP-56 reason')
+      }
+      if (!verifyEvent(event)) throw new Error('invalid: event signature is invalid')
+      return store.recordReport(event, wraps[0][1]) ? 'saved for operator review' : 'duplicate: report already stored'
+    }
+    if (event?.kind !== 1059) throw new Error('restricted: only kinds 5, 1059, 1984, and 10050 are accepted')
     const recipient = giftWrapRecipient(event)
     // Only accounts that registered a device or published their inbox preference here use
     // this relay; storing wraps for any other key would let anyone fill it.

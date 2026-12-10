@@ -41,6 +41,28 @@ public struct PrivateChatReport: Sendable {
             && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
+    public static func signedEvent(
+        senderPublicKey: String, wrapID: String, reason: Reason,
+        blob: ChatReportBlob? = nil, identity: NostrIdentity, createdAt: Int
+    ) throws -> NostrEvent {
+        guard let subject = NostrPublicKey.parse(senderPublicKey)?.hexString,
+              subject != identity.publicKeyHex,
+              isEventID(wrapID) else { throw ReportError.invalidTarget }
+        var tags = [["p", subject], ["e", wrapID, reason.rawValue]]
+        if let blob {
+            tags += [["x", blob.hash, reason.rawValue], ["server", blob.endpoint.deletingLastPathComponent().absoluteString]]
+        }
+        return try NostrEvent.signed(
+            privateKey: identity.privateKey, createdAt: createdAt,
+            kind: 1984, tags: tags, content: ""
+        )
+    }
+
+    private enum ReportError: LocalizedError {
+        case invalidTarget
+        var errorDescription: String? { "The reported sender or encrypted event ID is invalid." }
+    }
+
     public func emailURL(to contact: URL) -> URL? {
         guard var parts = URLComponents(url: contact, resolvingAgainstBaseURL: false),
               parts.scheme == "mailto", !parts.path.isEmpty, !parts.path.contains(","),
@@ -54,34 +76,85 @@ public struct PrivateChatReport: Sendable {
     }
 }
 
-
 public struct ChatReportRelay: Identifiable, Sendable {
     public let id: String
-    public let publicKey: String?
     public let contact: URL?
 
-    public static func discover(at relay: String) async -> Self? {
+    /// NIP-11 contacts supplement publishing. A relay can accept a report without advertising one.
+    public static func discover(at relay: String) async -> Self {
+        let fallback = Self(id: relay, contact: nil)
         guard var origin = URLComponents(string: relay), origin.scheme == "wss",
               origin.host != nil, origin.user == nil, origin.password == nil,
-              origin.query == nil, origin.fragment == nil else { return nil }
+              origin.query == nil, origin.fragment == nil else { return fallback }
         origin.scheme = "https"
-        guard let url = origin.url else { return nil }
+        guard let url = origin.url else { return fallback }
         var request = URLRequest(url: url, timeoutInterval: 7)
         request.setValue("application/nostr+json", forHTTPHeaderField: "Accept")
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
         guard let (data, response) = try? await session.data(for: request, delegate: ChatReportTransport()),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              data.count <= 64 * 1024 else { return nil }
-        return decode(data, relay: relay)
+              data.count <= 64 * 1024 else { return fallback }
+        return decode(data, relay: relay) ?? fallback
     }
 
     public static func decode(_ data: Data, relay: String) -> Self? {
-        guard let info = try? JSONDecoder().decode(Information.self, from: data) else { return nil }
-        let publicKey = info.pubkey.flatMap { NostrPublicKey.parse($0)?.hexString }
-        let contact = info.contact.flatMap(safeContact)
-        guard publicKey != nil || contact != nil else { return nil }
-        return .init(id: relay, publicKey: publicKey, contact: contact)
+        guard let info = try? JSONDecoder().decode(Information.self, from: data),
+              let contact = info.contact.flatMap(safeContact) else { return nil }
+        return .init(id: relay, contact: contact)
+    }
+
+    /// Completes only after this relay accepts the report or recognizes the same event ID.
+    public func publish(_ event: NostrEvent, identity: NostrIdentity) async throws {
+        guard event.kind == 1984, event.publicKey == identity.publicKeyHex, event.verify() else {
+            throw RelayReportError.invalidEvent
+        }
+        let connection = NostrRelayConnection(relayURL: id, authenticationIdentity: identity)
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    try await connection.connect()
+                    try await connection.publish(event)
+                    for await message in connection.messages() {
+                        switch message {
+                        case .acknowledgement(let id, let accepted, let reply) where id == event.id:
+                            guard accepted || reply.lowercased().hasPrefix("duplicate:") else {
+                                throw RelayReportError.rejected(reply)
+                            }
+                            return
+                        case .disconnected:
+                            throw URLError(.networkConnectionLost)
+                        default:
+                            continue
+                        }
+                    }
+                    try Task.checkCancellation()
+                    throw URLError(.networkConnectionLost)
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(12))
+                    throw URLError(.timedOut)
+                }
+                defer { group.cancelAll() }
+                _ = try await group.next()
+            }
+        } catch {
+            await connection.disconnect()
+            throw error
+        }
+        await connection.disconnect()
+    }
+
+    private enum RelayReportError: LocalizedError {
+        case invalidEvent
+        case rejected(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidEvent: "The signed Nostr report is invalid."
+            case .rejected(let reply): "The relay rejected the report. \(String(reply.prefix(160)))"
+            }
+        }
     }
 
     private static func safeContact(_ value: String) -> URL? {
@@ -96,7 +169,6 @@ public struct ChatReportRelay: Identifiable, Sendable {
     }
 
     private struct Information: Decodable {
-        let pubkey: String?
         let contact: String?
     }
 }
