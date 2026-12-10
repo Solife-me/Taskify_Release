@@ -1,13 +1,12 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.5.1:0',
+  version: '0.5.3:0',
   releaseNotes: {
-    en_US: `**Web app chat alerts**
+    en_US: `**Signed Nostr reports**
 
-- The Taskify web app can now turn on chat alerts with this relay. Browsers were refused before the request was sent, because the relay did not answer their cross-origin checks.
-- The relay's public information document can now be read from web pages, as the Nostr relay information standard requires.
-- Chat alerts in the web app also need the Configure Web Push action, run with the same key pair as the Taskify Worker.
+- Accepts signed NIP-56 reports that reference a gift wrap addressed to the reporter.
+- Keeps reports in an operator-only queue for up to 30 days. Run \`node src/list-reports.js\` in the relay container to review them.
 
 **Updating from before 0.5.0**
 
