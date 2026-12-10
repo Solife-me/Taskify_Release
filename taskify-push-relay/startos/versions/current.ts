@@ -1,16 +1,13 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.5.3:0',
+  version: '0.5.4:0',
   releaseNotes: {
-    en_US: `**Signed Nostr reports**
+    en_US: `**Role-aware bot command catalogs**
 
-- Accepts signed NIP-56 reports that reference a gift wrap addressed to the reporter.
-- Keeps reports in an operator-only queue for up to 30 days. Run \`node src/list-reports.js\` in the relay container to review them.
-
-**Updating from before 0.5.0**
-
-- The first start imports the relay's data into its SQLite database, which can take a minute or more. This cannot be undone by installing an older version.`,
+- Accepts authenticated kind 30078 \`taskify-bot-commands\` catalogs and serves them to explicit author queries.
+- Keeps only the newest replaceable catalog and rejects mismatched authors or malformed catalogs.
+- Lets Taskify retrieve the published role-aware command list through this relay.`,
   },
   migrations: {
     up: async () => {},

@@ -14,7 +14,7 @@ export const manifest = setupManifest({
   images: {
     main: {
       source: {
-        dockerTag: 'ghcr.io/solife-me/taskify-push-relay:0.5.3',
+        dockerTag: 'ghcr.io/solife-me/taskify-push-relay:0.5.4',
       },
       arch: ['x86_64', 'aarch64'],
     },
