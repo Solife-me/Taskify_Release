@@ -8,6 +8,8 @@ const HEX_EVENT_ID = /^[0-9a-f]{64}$/
 const HEX_PUBLIC_KEY = /^[0-9a-f]{64}$/
 const PREVIEW_TOKEN = /^[A-Za-z0-9_-]{43}$/
 const SCHEMA_VERSION = 1
+const REPORT_TTL_SECONDS = 30 * 24 * 60 * 60
+const MAX_REPORTS = 10_000
 
 function registrationUsesPreview(registration) {
   return registration != null && !['watchos', 'macos', 'web'].includes(registration.platform)
@@ -107,6 +109,15 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS events_recipient ON events(recipient, stored_at, sequence);
   CREATE INDEX IF NOT EXISTS events_stored ON events(stored_at, sequence);
   CREATE INDEX IF NOT EXISTS events_author ON events(author);
+
+  -- Moderation reports are separate from inbox events and are never served by REQ.
+  CREATE TABLE IF NOT EXISTS reports (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    stored_at INTEGER NOT NULL,
+    json TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS reports_stored ON reports(stored_at, sequence);
 
   -- Count and bytes of every wrap, kept by triggers so the total budget never sums the table.
   CREATE TABLE IF NOT EXISTS event_totals (
@@ -288,6 +299,13 @@ export class RelayStore {
       hasPreference: statement('SELECT 1 FROM preferences WHERE pubkey = ? LIMIT 1'),
 
       eventExists: statement('SELECT 1 FROM events WHERE id = ?'),
+      wrapForReporter: statement('SELECT 1 FROM events WHERE id = ? AND recipient = ?'),
+      reportExists: statement('SELECT 1 FROM reports WHERE id = ?'),
+      insertReport: statement('INSERT INTO reports (id, stored_at, json) VALUES (?, ?, ?)'),
+      recentReports: statement('SELECT json FROM reports ORDER BY sequence DESC LIMIT ?'),
+      expireReports: statement('DELETE FROM reports WHERE stored_at <= ?'),
+      capReports: statement(`DELETE FROM reports WHERE sequence <= (
+        SELECT sequence FROM reports ORDER BY sequence DESC LIMIT 1 OFFSET ?)`),
       insertEvent: statement(`INSERT INTO events (id, recipient, author, created_at, stored_at, bytes, json)
         VALUES (?, ?, ?, ?, ?, ?, ?)`),
       insertEventWithSequence: statement(`INSERT INTO events (sequence, id, recipient, author, created_at, stored_at, bytes, json)
@@ -389,6 +407,7 @@ export class RelayStore {
     return JSON.stringify({
       registrations: rows('registrations', 'key'),
       events: rows('events', 'sequence'),
+      reports: rows('reports', 'sequence'),
       preferences: rows('preferences', 'pubkey'),
       taskEvents: rows('task_events', 'coordinate'),
       pushJobs: rows('push_jobs', 'id'),
@@ -502,6 +521,27 @@ export class RelayStore {
     const registration = this.registrationByKey(key)
     if (!registration) return false
     return this.removeRegistration(registration.pubkey, registration.installationID)
+  }
+
+  // ---- Operator reports ----
+
+  recordReport(event, wrapID) {
+    return this.transaction(() => {
+      this.prune()
+      if (this.sql.reportExists.get(event.id)) return false
+      if (!this.sql.wrapForReporter.get(wrapID, event.pubkey)) {
+        throw new Error('restricted: the reported wrap is not stored for this account')
+      }
+      this.sql.insertReport.run(event.id, this.now(), JSON.stringify(event))
+      this.sql.capReports.run(MAX_REPORTS)
+      return true
+    })
+  }
+
+  reportsForOperator(limit = 50) {
+    this.pruneForRead()
+    const count = Math.max(1, Math.min(500, Number.isInteger(limit) ? limit : 50))
+    return this.sql.recentReports.all(count).map((row) => parseStored(row.json)).filter(Boolean)
   }
 
   // ---- Gift wraps ----
@@ -758,6 +798,7 @@ export class RelayStore {
       // Jobs and previews of an expired registration or wrap go with it (ON DELETE CASCADE).
       this.sql.expireRegistrations.run(now - this.registrationTTLSeconds)
       this.sql.expireEvents.run(now - this.eventTTLSeconds)
+      this.sql.expireReports.run(now - REPORT_TTL_SECONDS)
       this.sql.expirePreviews.run(now)
       this.sql.dropPreviewsWithoutUse.run()
       const { count } = this.sql.eventTotals.get()
