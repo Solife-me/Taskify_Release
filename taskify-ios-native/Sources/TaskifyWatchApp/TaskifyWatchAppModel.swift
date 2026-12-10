@@ -486,7 +486,8 @@ final class TaskifyWatchAppModel: NSObject {
     func discoverBotCommands(peer: String) async -> [BotCommand]? {
         guard chatContext != nil, peer != chatIdentityPublicKey,
               !chatSnapshot.blockedPublicKeys.contains(peer) else { return nil }
-        let cached = botCommandsCache.commands(for: peer)
+        guard let identity = chatIdentityPublicKey else { return nil }
+        let cached = botCommandsCache.authorizedCommands(for: peer, identityPublicKey: identity)
         guard botCommandsCache.shouldRefresh(publicKey: peer),
               WCSession.isSupported() else { return cached }
         let session = WCSession.default

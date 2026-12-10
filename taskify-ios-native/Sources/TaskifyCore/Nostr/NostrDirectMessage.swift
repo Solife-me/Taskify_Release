@@ -345,6 +345,8 @@ public struct NostrDirectMessage: Identifiable, Codable, Equatable, Sendable {
     /// hidden from the visible timeline, but retained so every device can reconstruct the menu.
     public var botUiAction: TaskifyBotUiAction?
     public var botMenuKind: TaskifyBotMenuKind?
+    /// Inner rumor tags retained only for authenticated bot-control messages.
+    public var botControlTags: [[String]]?
     /// Local delivery state for messages authored by this account. Older snapshots omit this
     /// field and incoming messages leave it nil.
     public var deliveryState: NostrDirectMessageDeliveryState?
@@ -364,6 +366,7 @@ public struct NostrDirectMessage: Identifiable, Codable, Equatable, Sendable {
         groupMemberPublicKeys: [String]? = nil,
         botUiAction: TaskifyBotUiAction? = nil,
         botMenuKind: TaskifyBotMenuKind? = nil,
+        botControlTags: [[String]]? = nil,
         deliveryState: NostrDirectMessageDeliveryState? = nil
     ) {
         self.rumorEventID = rumorEventID.lowercased()
@@ -380,6 +383,7 @@ public struct NostrDirectMessage: Identifiable, Codable, Equatable, Sendable {
         self.groupMemberPublicKeys = groupMemberPublicKeys?.map { $0.lowercased() }.sorted().nilIfEmpty
         self.botUiAction = botUiAction
         self.botMenuKind = botMenuKind
+        self.botControlTags = botControlTags
         self.deliveryState = isIncoming ? nil : deliveryState
     }
 
@@ -442,6 +446,9 @@ public struct NostrDirectMessage: Identifiable, Codable, Equatable, Sendable {
             botUiAction: group == nil ? TaskifyBotUiContract.action(from: rumor.tags) : nil,
             botMenuKind: incoming && group == nil && attachment == nil
                 ? TaskifyBotMenuKind.from(tags: rumor.tags) : nil,
+            botControlTags: group == nil && attachment == nil &&
+                rumor.tags.contains(where: { $0.first == "taskify-bot-command-permissions" })
+                ? rumor.tags : nil,
             deliveryState: incoming ? nil : .sent
         )
     }

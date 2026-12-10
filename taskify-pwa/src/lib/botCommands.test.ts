@@ -6,6 +6,8 @@ import { LS_BOT_COMMANDS_CACHE } from "../localStorageKeys";
 import {
   fetchBotCommands, parseBotCommands, loadCachedBotCommands,
   saveCachedBotCommands, shouldRefreshCachedBotCommands,
+  commandsForReceipt, loadCommandPermissionReceipt, saveCommandPermissionReceipt,
+  type BotCommand,
 } from "./botCommands";
 
 function signedCommands(tags = [["command", "HELP", "Help\nme"], ["command", "help", "duplicate"]]) {
@@ -32,6 +34,25 @@ describe("bot commands", () => {
     // Serialize to remove nostr-tools' cached verification symbol.
     get.mockResolvedValue({ ...JSON.parse(JSON.stringify(event)), content: "tampered" });
     expect((await fetchBotCommands(pool, [], event.pubkey)).event).toBeNull();
+  });
+
+  it("filters the unchanged picker with an authenticated role receipt", () => {
+    const commands: BotCommand[] = [
+      { name: "role", description: "Manage", roles: ["owner"] },
+      { name: "status", description: "Status", roles: ["owner", "family"] },
+    ];
+    expect(commandsForReceipt(commands, null)).toEqual([]);
+    expect(commandsForReceipt(commands, { role: "family", commands: ["status"], fetchedAt: Date.now() }))
+      .toEqual([commands[1]]);
+    expect(commandsForReceipt([{ name: "legacy", description: "Legacy" }], null))
+      .toEqual([{ name: "legacy", description: "Legacy" }]);
+  });
+
+  it("stores permission receipts per bot and identity", () => {
+    const bot = "a".repeat(64), identity = "b".repeat(64);
+    saveCommandPermissionReceipt(bot, identity, { role: "family", commands: ["status"] });
+    expect(loadCommandPermissionReceipt(bot, identity)?.commands).toEqual(["status"]);
+    expect(loadCommandPermissionReceipt(bot, "c".repeat(64))).toBeNull();
   });
 
   it("reuses cached commands and rejects corrupt command entries", () => {

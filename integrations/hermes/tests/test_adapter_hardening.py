@@ -545,6 +545,26 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("/sessions", reply.content())
             self.app.handle_message.assert_awaited_once()
 
+    async def test_permission_request_is_bound_to_admitted_role_and_request(self):
+        keys = ns.Keys.generate()
+        sender = keys.public_key().to_hex()
+        self.app._roles = Mock()
+        self.app._roles.get.return_value = "family"
+        self.app.extra = {"allow_admin_from": [self.owner], "user_allowed_commands": ["resume", "usage"]}
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        with patch.object(policy, "hook_registered", return_value=True):
+            request = self._rumor(14, "/command_permissions", sender=keys)
+            await self._receive(request, sender=keys)
+        event = self.app._publish_multiple_recipients.await_args.args[0]
+        tags = adapter._tag_vectors(event)
+        self.assertEqual([tag[1] for tag in tags if tag[0] == "p"], [sender])
+        self.assertIn(["e", request.id().to_hex()], tags)
+        self.assertIn(["taskify-bot-command-permissions", "v1", "response"], tags)
+        self.assertIn(["role", "family"], tags)
+        permitted = [tag[1] for tag in tags if tag[0] == "command"]
+        self.assertEqual(permitted, ["sessions", "resume", "usage"])
+        self.assertNotIn("role", permitted)
+
     async def test_group_reaction_dispatches_only_for_bot_target(self):
         self.app._groups = adapter._groups_mod.GroupState(self.app._my_hex)
         self.app._publish_multiple_recipients = AsyncMock(return_value=None)

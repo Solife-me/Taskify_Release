@@ -2,16 +2,23 @@ import Foundation
 
 /// One command advertised by a bot in its NIP-51 commands list.
 /// Contract: docs/reference/bot-command-lists.md (mirrors taskify-pwa/src/lib/botCommands.ts).
+public enum BotCommandRole: String, Codable, CaseIterable, Sendable {
+    case owner, family, friend
+}
+
 public struct BotCommand: Codable, Equatable, Sendable, Identifiable {
     public var id: String { name }
     public let name: String
     public let description: String
     public let requiresArguments: Bool?
+    public let roles: [BotCommandRole]?
 
-    public init(name: String, description: String, requiresArguments: Bool? = nil) {
+    public init(name: String, description: String, requiresArguments: Bool? = nil,
+                roles: [BotCommandRole]? = nil) {
         self.name = name
         self.description = description
         self.requiresArguments = requiresArguments
+        self.roles = roles?.isEmpty == true ? nil : roles
     }
 }
 
@@ -69,9 +76,13 @@ public enum BotCommandsContract {
             let description = tag.count > 2
                 ? String(normalizeDescription(tag[2]).prefix(maxDescriptionLength))
                 : ""
+            let roles = BotCommandRole.allCases.filter { role in
+                tag.contains("role:\(role.rawValue)")
+            }
             commands.append(BotCommand(
                 name: name, description: description,
-                requiresArguments: tag.count > 3 && tag[3] == "requires-arguments" ? true : nil
+                requiresArguments: tag.count > 3 && tag[3] == "requires-arguments" ? true : nil,
+                roles: roles.isEmpty ? nil : roles
             ))
             if commands.count >= maxCommandCount { break }
         }
@@ -98,6 +109,7 @@ public enum BotCommandsContract {
                 String(normalizeDescription(command.description).prefix(maxDescriptionLength))
             ]
             if command.requiresArguments == true { tag.append("requires-arguments") }
+            tag.append(contentsOf: (command.roles ?? []).map { "role:\($0.rawValue)" })
             commandTags.append(tag)
         }
         guard !commandTags.isEmpty else {
@@ -110,6 +122,38 @@ public enum BotCommandsContract {
             tags: [["d", eventDTag]] + commandTags,
             content: ""
         )
+    }
+}
+
+/// Authenticated role permissions for one bot command catalog.
+public struct BotCommandPermissionReceipt: Codable, Equatable, Sendable {
+    public let role: BotCommandRole
+    public let commands: Set<String>
+    public let messageID: String
+    public let receivedAt: Date
+}
+
+public enum BotCommandPermissionContract {
+    public static let requestMarker = ["taskify-bot-command-permissions", "v1", "request"]
+    public static let marker = ["taskify-bot-command-permissions", "v1", "response"]
+
+    public static func tags(role: BotCommandRole, commands: [String]) -> [[String]] {
+        [marker, ["role", role.rawValue]] + commands.map { ["command", $0] }
+    }
+
+    public static func receipt(message: NostrDirectMessage, bot: String,
+                               requestID: String) -> BotCommandPermissionReceipt? {
+        guard let tags = message.botControlTags,
+              message.isIncoming, message.senderPublicKey == bot, message.groupID == nil,
+              message.replyToEventID == requestID,
+              tags.filter({ $0.first == marker[0] }) == [marker],
+              let roleTag = tags.first(where: { $0.count == 2 && $0[0] == "role" }),
+              let role = BotCommandRole(rawValue: roleTag[1]) else { return nil }
+        let names = Set(tags.compactMap { tag -> String? in
+            tag.count == 2 && tag[0] == "command" ? tag[1] : nil
+        })
+        return BotCommandPermissionReceipt(role: role, commands: names,
+                                           messageID: message.rumorEventID, receivedAt: Date())
     }
 }
 
@@ -213,12 +257,15 @@ public struct BotCommandsCache {
         let fetchedAt: Date
     }
 
+    public static let permissionRefreshInterval: TimeInterval = 15 * 60
     public static let refreshInterval: TimeInterval = 24 * 60 * 60
     private let storageKey: String
+    private let permissionStorageKey: String
     private let defaults: UserDefaults
 
     public init(storageKey: String = "taskify_bot_commands_cache_v1", defaults: UserDefaults = .standard) {
         self.storageKey = storageKey
+        self.permissionStorageKey = storageKey + "_permissions_v1"
         self.defaults = defaults
     }
 
@@ -238,6 +285,50 @@ public struct BotCommandsCache {
         all[publicKey.lowercased()] = Entry(commands: commands, fetchedAt: Date())
         guard let data = try? JSONEncoder().encode(all) else { return }
         defaults.set(data, forKey: storageKey)
+    }
+
+    /// Cached commands after applying an authenticated role manifest. A nil
+    /// manifest means the account has no permission receipt and sees legacy
+    /// unrestricted catalogs only.
+    public func authorizedCommands(for publicKey: String, identityPublicKey: String) -> [BotCommand]? {
+        guard let commands = commands(for: publicKey) else { return nil }
+        let receipt = permissionReceipt(for: publicKey, identityPublicKey: identityPublicKey)
+        if commands.contains(where: { !($0.roles ?? []).isEmpty }) {
+            guard let receipt else { return [] }
+            return commands.filter { receipt.commands.contains($0.name) }
+        }
+        return commands
+    }
+
+    public func permissionReceipt(for publicKey: String, identityPublicKey: String)
+        -> BotCommandPermissionReceipt? {
+        allPermissions()[permissionKey(publicKey, identityPublicKey)]
+    }
+
+    public func savePermission(_ receipt: BotCommandPermissionReceipt, for publicKey: String,
+                               identityPublicKey: String) {
+        var all = allPermissions()
+        all[permissionKey(publicKey, identityPublicKey)] = receipt
+        guard let data = try? JSONEncoder().encode(all) else { return }
+        defaults.set(data, forKey: permissionStorageKey)
+    }
+
+    public func shouldRefreshPermissions(for publicKey: String, identityPublicKey: String) -> Bool {
+        guard let receipt = permissionReceipt(for: publicKey, identityPublicKey: identityPublicKey) else {
+            return true
+        }
+        return Date().timeIntervalSince(receipt.receivedAt) > Self.permissionRefreshInterval
+    }
+
+    private func permissionKey(_ publicKey: String, _ identity: String) -> String {
+        publicKey.lowercased() + ":" + identity.lowercased()
+    }
+
+    private func allPermissions() -> [String: BotCommandPermissionReceipt] {
+        guard let data = defaults.data(forKey: permissionStorageKey),
+              let decoded = try? JSONDecoder().decode([String: BotCommandPermissionReceipt].self, from: data)
+        else { return [:] }
+        return decoded
     }
 
     private func entries() -> [String: Entry] {

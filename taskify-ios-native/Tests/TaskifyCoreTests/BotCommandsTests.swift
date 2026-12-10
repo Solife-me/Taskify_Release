@@ -152,6 +152,40 @@ struct BotCommandsTests {
 
     // MARK: - Cache
 
+    @Test("role tags and authenticated receipts filter the picker without changing its shape")
+    func roleFilteredCommands() throws {
+        let bot = try NostrIdentity(privateKey: Data(repeating: 3, count: 32)).publicKeyHex
+        let account = try NostrIdentity(privateKey: Data(repeating: 4, count: 32)).publicKeyHex
+        let request = try NIP17Rumor(publicKey: account, createdAt: 100, kind: 14,
+            tags: [["p", bot]], content: "/command_permissions")
+        let response = try NIP17Rumor(publicKey: bot, createdAt: 101, kind: 14,
+            tags: [
+                ["p", account], ["e", request.id],
+                ["taskify-bot-command-permissions", "v1", "response"], ["role", "family"],
+                ["command", "status"], ["command", "sessions"],
+            ], content: "permission receipt")
+        let message = try #require(NostrDirectMessage(decrypted: NIP17DecryptedRumor(
+            wrapEventID: "wrap", rumor: response), identityPublicKey: account))
+        let receipt = try #require(BotCommandPermissionContract.receipt(
+            message: message, bot: bot, requestID: request.id))
+        #expect(receipt.role == .family)
+        #expect(receipt.commands == ["status", "sessions"])
+
+        let suite = "RoleFilter-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = BotCommandsCache(defaults: defaults)
+        cache.save([
+            BotCommand(name: "role", description: "Owner", roles: [.owner]),
+            BotCommand(name: "status", description: "Status", roles: [.owner, .family]),
+            BotCommand(name: "sessions", description: "Sessions", roles: [.owner, .family]),
+        ], for: bot)
+        #expect(cache.authorizedCommands(for: bot, identityPublicKey: account)?.isEmpty == true)
+        cache.savePermission(receipt, for: bot, identityPublicKey: account)
+        #expect(cache.authorizedCommands(for: bot, identityPublicKey: account)?.map(\.name) == ["status", "sessions"])
+        #expect(cache.authorizedCommands(for: bot, identityPublicKey: String(repeating: "f", count: 64))?.isEmpty == true)
+    }
+
     @Test("opening a chat revalidates persisted commands without clearing the offline list")
     func visibleChatRefreshesPersistedCommands() throws {
         let suiteName = "BotCommandsTests-\(UUID().uuidString)"

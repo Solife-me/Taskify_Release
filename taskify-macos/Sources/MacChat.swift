@@ -714,6 +714,7 @@ private struct MacChatComposer: View {
     @State private var commandMenuOverride: Bool?
 
     private var botCommands: [BotCommand]? {
+        _ = model.botCommandsVersion
         guard !isGroup, !model.isDirectMessagePeerBlocked(peer), peer != model.identityPublicKey else { return nil }
         return model.botCommands(publicKey: peer)
     }

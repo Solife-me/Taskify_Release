@@ -22,9 +22,10 @@ One tag per command:
 
 ```
 ["command", "<name>", "<description>"]
-["command", "<name>", "<description>", "requires-arguments"]
+["command", "<name>", "<description>", "requires-arguments", "role:owner", "role:family"]
 ```
 
+- `role:<owner|family|friend>` tags are optional for legacy publishers and one per allowed role. Readers reject/ignore unknown roles. A catalog with no role metadata retains its legacy unrestricted behavior.
 - `name`: **bare, no leading slash**, `^[a-z0-9_]{1,32}$` (1–32 lowercase letters, digits, underscores). The client renders and inserts it as `/name`.
 - `description`: one line, ≤ 100 characters (longer values are truncated by readers).
 - `requires-arguments` is optional. It asks clients to collect arguments before sending.
@@ -82,11 +83,17 @@ Use the Commands button or type `/` to filter by prefix. Selecting a command sen
 immediately when it needs no arguments. Commands marked `requires-arguments` open
 argument entry.
 
-The Hermes integration publishes its full static command catalog, the same way
-other bot publishers do. Role enforcement happens when a command is dispatched:
-the plugin's Nostr role policy and the Hermes gateway decide whether the sender
-may run it. A family member who picks a command above their role gets a refusal,
-not an execution.
+The Hermes integration tags each command with its allowed roles and publishes
+the full catalog. Taskify fetches the public catalog, then sends an encrypted
+`/command_permissions` request. Hermes answers only after the normal Nostr actor
+and role admission checks. The response is a kind-14 reply to that exact rumor,
+with `["taskify-bot-command-permissions", "v1", "response"]`,
+`["role", "<role>"]`, and one `["command", "<name>"]` per permitted command.
+The client validates the bot signature, DM conversation, request reply binding,
+and role tag before using the receipt. An account with no role receives no
+permission response and therefore no role-tagged commands. The receipt is
+stored per bot and local identity and refreshed every 15 minutes. Hermes still
+enforces every command at dispatch time.
 
 The native iOS client revalidates the list whenever the conversation opens or returns to the foreground, even if its persisted cache is fresh. Cached commands stay available while the request runs or if the relays cannot be reached. Passive contact lookups retain a 24-hour cache interval.
 

@@ -21,6 +21,13 @@ test("bot commands round-trip through the published tags", () => {
   assert.deepEqual(tags.at(-2), ["alt", "Taskify bot commands (2)"]);
   assert.deepEqual(tags.at(-1), ["client", "taskify-cli"]);
   assert.deepEqual(parseBotCommands({ kind: BOT_COMMANDS_KIND, tags }), commands);
+  const roleTags = buildBotCommandsTags([{ name: "role", description: "Manage",
+    roles: ["owner"] }, { name: "sessions", description: "Sessions",
+    roles: ["owner", "family"] }]);
+  assert.deepEqual(parseBotCommands({ kind: BOT_COMMANDS_KIND, tags: roleTags }), [
+    { name: "role", description: "Manage", roles: ["owner"] },
+    { name: "sessions", description: "Sessions", roles: ["owner", "family"] },
+  ]);
 });
 
 test("bot command parsing is strict about kind, d-tag, names and duplicates", () => {

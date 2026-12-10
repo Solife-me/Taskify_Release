@@ -11,10 +11,16 @@ export declare const BOT_COMMANDS_D_TAG = "taskify-bot-commands";
 export declare const BOT_COMMAND_NAME_PATTERN: RegExp;
 export declare const BOT_COMMAND_DESCRIPTION_MAX_LENGTH = 100;
 export declare const BOT_COMMANDS_MAX_COUNT = 100;
+export declare const BOT_COMMAND_ROLES: readonly ["owner", "family", "friend"];
+export type BotCommandRole = (typeof BOT_COMMAND_ROLES)[number];
+export declare const BOT_COMMAND_PERMISSION_D_TAG = "taskify-bot-command-permissions";
+export declare const BOT_COMMAND_PERMISSION_REQUEST_TAG: readonly ["taskify-bot-command-permissions", "v1", "request"];
 export type BotCommand = {
     name: string;
     description: string;
     requiresArguments?: true;
+    /** Public role metadata; absent means legacy/unrestricted catalog entry. */
+    roles?: BotCommandRole[];
 };
 /** The fields of a Nostr event the parser reads. */
 export type BotCommandsEventLike = {

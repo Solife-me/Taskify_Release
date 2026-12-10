@@ -18,12 +18,18 @@ class TaskifyCommandTests(unittest.TestCase):
         ]
         tags = command_tags(registry, lambda command: command.name != "cli")
         self.assertEqual(tags[0], ["d", "taskify-bot-commands"])
-        self.assertIn(["command", "model", "Choose a model"], tags)
-        self.assertIn(["command", "role", "Manage family and friend access"], tags)
-        self.assertIn(["command", "queue", "Queue a prompt", "requires-arguments"], tags)
-        self.assertIn(["command", "whoami", "Show your Nostr access role"], tags)
-        self.assertIn(["command", "commands", "Show commands available to your role"], tags)
-        self.assertNotIn(["command", "cli", "CLI only"], tags)
+        self.assertIn(["command", "model", "Choose a model", "role:owner"], tags)
+        self.assertIn(["command", "role", "Manage family and friend access", "role:owner"], tags)
+        self.assertIn(["command", "queue", "Queue a prompt", "requires-arguments", "role:owner"], tags)
+        self.assertIn(["command", "whoami", "Show your Nostr access role",
+                       "role:owner", "role:family", "role:friend"], tags)
+        self.assertIn(["command", "sessions", "", "role:owner", "role:family"], tags)
+        self.assertNotIn("cli", [tag[1] for tag in tags if tag[0] == "command"])
+        roles = {tag[1]: [part for part in tag[2:] if part.startswith("role:")]
+                 for tag in tags if tag[0] == "command"}
+        self.assertEqual(roles["role"], ["role:owner"])
+        self.assertEqual(roles["sessions"], ["role:owner", "role:family"])
+        self.assertEqual(roles["command_permissions"], ["role:owner", "role:family", "role:friend"])
 
     def test_private_menu_only_names_permitted_commands(self):
         registry = [

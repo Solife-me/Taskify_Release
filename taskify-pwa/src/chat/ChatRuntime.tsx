@@ -58,6 +58,10 @@ import {
   loadCachedBotCommands,
   saveCachedBotCommands,
   shouldRefreshCachedBotCommands,
+  commandsForReceipt,
+  commandPermissionsAreFresh,
+  BOT_COMMAND_PERMISSION_REQUEST_TAG,
+  loadCommandPermissionReceipt,
   type BotCommand,
 } from "../lib/botCommands";
 import { useDmThreadUtils } from "./hooks/useDmThreadUtils";
@@ -712,7 +716,9 @@ persistBlockedPeers,
       return;
     }
     const cached = loadCachedBotCommands(peerHex);
-    setBotCommandCatalog(cached ? { peer: peerHex, commands: cached } : null);
+    const identity = ensureNostrIdentity();
+    const receipt = identity ? loadCommandPermissionReceipt(peerHex, identity.pubkey) : null;
+    setBotCommandCatalog(cached ? { peer: peerHex, commands: commandsForReceipt(cached, receipt) } : null);
     if (!shouldRefreshCachedBotCommands(peerHex)) return;
     if (botCommandsFetchingRef.current.has(peerHex)) return;
     botCommandsFetchingRef.current.add(peerHex);
@@ -723,8 +729,14 @@ persistBlockedPeers,
         const { commands } = await fetchBotCommands(pool, relays, peerHex);
         if (commands.length) {
           saveCachedBotCommands(peerHex, commands);
+          const currentIdentity = ensureNostrIdentity();
+          const receipt = currentIdentity ? loadCommandPermissionReceipt(peerHex, currentIdentity.pubkey) : null;
           if (activeBotCommandsPeerRef.current === peerHex) {
-            setBotCommandCatalog({ peer: peerHex, commands });
+            setBotCommandCatalog({ peer: peerHex, commands: commandsForReceipt(commands, receipt) });
+          }
+          if (currentIdentity && !commandPermissionsAreFresh(peerHex, currentIdentity.pubkey)) {
+            await sendDirectTextMessage(peerHex, "/command_permissions",
+              [[...BOT_COMMAND_PERMISSION_REQUEST_TAG]]);
           }
         }
       } catch {
@@ -733,7 +745,8 @@ persistBlockedPeers,
         botCommandsFetchingRef.current.delete(peerHex);
       }
     })();
-  }, [activeBotPeer, chatView, defaultNostrRelays, ensureNostrPool, isChatPage, open, resolveNip17Relays]);
+  }, [activeBotPeer, chatView, defaultNostrRelays, ensureNostrPool, ensureNostrIdentity,
+      isChatPage, open, resolveNip17Relays, sendDirectTextMessage]);
   useEffect(() => {
     if (!scrollToMessageId || chatView !== "conversation") return;
     scrollToMessageIdRef.current = scrollToMessageId;

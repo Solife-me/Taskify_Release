@@ -357,6 +357,24 @@ extension HermesModelMenuTests {
         XCTAssertEqual(decoded.botUiAction, action)
     }
 
+    func testAuthenticatedPermissionControlStaysOutOfTheChat() throws {
+        var request = message(id: "request", content: "/command_permissions", incoming: false, createdAt: 1)
+        var reply = message(id: String(repeating: "e", count: 64), content: "Permissions ready", incoming: true, createdAt: 2)
+        reply.replyToEventID = request.id
+        reply.botControlTags = [
+            ["taskify-bot-command-permissions", "v1", "response"], ["role", "family"],
+            ["command", "status"],
+        ]
+        let projection = HermesModelPickerProjection.project(messages: [request, reply], enabled: true)
+        XCTAssertTrue(projection.hiddenMessageIDs.contains(reply.id))
+        let receipt = BotCommandPermissionContract.receipt(message: reply, bot: reply.senderPublicKey,
+                                                           requestID: request.id)
+        XCTAssertEqual(receipt?.role, .family)
+        XCTAssertEqual(receipt?.commands, ["status"])
+        XCTAssertNil(BotCommandPermissionContract.receipt(message: reply, bot: reply.senderPublicKey,
+                                                          requestID: "different"))
+    }
+
     func testBoundModelConfirmationMustReplyToTheAction() throws {
         let listingTag = ["taskify-bot-menu", "v1", "model"]
         var listing = message(id: Self.menuID, content: Self.listingText, incoming: true, createdAt: 1)

@@ -11,12 +11,20 @@ export const BOT_COMMANDS_D_TAG = "taskify-bot-commands";
 export const BOT_COMMAND_NAME_PATTERN = /^[a-z0-9_]{1,32}$/;
 export const BOT_COMMAND_DESCRIPTION_MAX_LENGTH = 100;
 export const BOT_COMMANDS_MAX_COUNT = 100;
+export const BOT_COMMAND_ROLES = ["owner", "family", "friend"];
+export const BOT_COMMAND_PERMISSION_D_TAG = "taskify-bot-command-permissions";
+export const BOT_COMMAND_PERMISSION_REQUEST_TAG = ["taskify-bot-command-permissions", "v1", "request"];
 function firstTagValue(tags, name) {
     for (const tag of tags) {
         if (Array.isArray(tag) && tag[0] === name && typeof tag[1] === "string")
             return tag[1];
     }
     return null;
+}
+function normalizeRoles(value) {
+    if (!Array.isArray(value))
+        throw new BotCommandsValidationError("Command roles must be an array.");
+    return BOT_COMMAND_ROLES.filter((role) => value.includes(role));
 }
 function normalizeDescription(value) {
     if (typeof value !== "string")
@@ -43,9 +51,10 @@ export function parseBotCommands(event) {
         if (!BOT_COMMAND_NAME_PATTERN.test(name) || seen.has(name))
             continue;
         seen.add(name);
+        const roles = BOT_COMMAND_ROLES.filter((role) => tag.some((part) => part === `role:${role}`));
         commands.push({ name, description: normalizeDescription(tag[2]),
             ...(tag[3] === "requires-arguments" ? { requiresArguments: true } : {}),
-        });
+            ...(roles.length ? { roles } : {}), });
         if (commands.length >= BOT_COMMANDS_MAX_COUNT)
             break;
     }
@@ -87,14 +96,21 @@ export function validateBotCommandsDraft(commands) {
                 throw new BotCommandsValidationError(`Command "${name}" contains a Nostr key or identifier — the published list must not contain user data (see docs/reference/bot-command-lists.md).`);
             }
         }
-        return { name, description, ...(entry.requiresArguments === true ? { requiresArguments: true } : {}) };
+        const roles = entry.roles === undefined ? undefined : normalizeRoles(entry.roles);
+        return { name, description,
+            ...(entry.requiresArguments === true ? { requiresArguments: true } : {}),
+            ...(roles?.length ? { roles } : {}) };
     });
 }
 /** Tags for a bot commands event; `client` is optional and ignored by readers. */
 export function buildBotCommandsTags(commands, client) {
     return [
         ["d", BOT_COMMANDS_D_TAG],
-        ...commands.map((command) => ["command", command.name, command.description, ...(command.requiresArguments ? ["requires-arguments"] : [])]),
+        ...commands.map((command) => [
+            "command", command.name, command.description,
+            ...(command.requiresArguments ? ["requires-arguments"] : []),
+            ...(command.roles ?? []).map((role) => `role:${role}`),
+        ]),
         ["alt", `Taskify bot commands (${commands.length})`],
         ...(client ? [["client", client]] : []),
     ];

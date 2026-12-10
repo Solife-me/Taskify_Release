@@ -9,6 +9,7 @@ export {
   BOT_COMMANDS_D_TAG,
   BOT_COMMANDS_KIND,
   BOT_COMMANDS_MAX_COUNT,
+  BOT_COMMAND_PERMISSION_REQUEST_TAG,
   parseBotCommands,
   type BotCommand,
 } from "taskify-core";
@@ -26,6 +27,15 @@ type CachedBotCommandsEntry = {
   commands: BotCommand[];
   fetchedAt: number;
 };
+
+export type CommandPermissionReceipt = {
+  role: "owner" | "family" | "friend";
+  commands: string[];
+  fetchedAt: number;
+};
+
+const BOT_COMMAND_PERMISSION_PREFIX = "taskify_command_permissions:";
+const BOT_COMMAND_PERMISSION_TTL_MS = 15 * 60 * 1000;
 
 export type BotCommandsResult = {
   event: NostrEvent | null;
@@ -91,6 +101,33 @@ export function shouldRefreshCachedBotCommands(peerHex: string): boolean {
   const entry = loadCacheMap()[peerHex.toLowerCase()];
   if (!entry) return true;
   return Date.now() - (entry.fetchedAt || 0) > BOT_COMMANDS_CACHE_REFRESH_TTL_MS;
+}
+
+export function loadCommandPermissionReceipt(peerHex: string, identityHex: string): CommandPermissionReceipt | null {
+  try {
+    const raw = window.localStorage.getItem(BOT_COMMAND_PERMISSION_PREFIX + peerHex.toLowerCase() + ":" + identityHex.toLowerCase());
+    if (!raw) return null;
+    const value = JSON.parse(raw) as CommandPermissionReceipt;
+    return value && ["owner", "family", "friend"].includes(value.role) && Array.isArray(value.commands)
+      ? value : null;
+  } catch { return null; }
+}
+
+export function saveCommandPermissionReceipt(peerHex: string, identityHex: string, receipt: Omit<CommandPermissionReceipt, "fetchedAt">) {
+  window.localStorage.setItem(BOT_COMMAND_PERMISSION_PREFIX + peerHex.toLowerCase() + ":" + identityHex.toLowerCase(),
+    JSON.stringify({ ...receipt, fetchedAt: Date.now() }));
+}
+
+export function commandPermissionsAreFresh(peerHex: string, identityHex: string) {
+  const receipt = loadCommandPermissionReceipt(peerHex, identityHex);
+  return !!receipt && Date.now() - receipt.fetchedAt <= BOT_COMMAND_PERMISSION_TTL_MS;
+}
+
+/** Filter the existing picker data; legacy unrestricted catalogs retain old behavior. */
+export function commandsForReceipt(commands: BotCommand[], receipt: CommandPermissionReceipt | null) {
+  if (!commands.some((command) => command.roles?.length)) return commands;
+  if (!receipt) return [];
+  return commands.filter((command) => receipt.commands.includes(command.name));
 }
 
 export function saveCachedBotCommands(peerHex: string, commands: BotCommand[]) {

@@ -979,6 +979,20 @@ class NostrDmAdapter(BasePlatformAdapter):
     async def _handle_dm_controls(self, message, role, tags, parents):
         sender, content, rid = message.sender, message.content, message.rumor_id
         invocation = content.strip().split(maxsplit=1)[0].lower()
+        if invocation == "/command_permissions":
+            from hermes_cli.commands import COMMAND_REGISTRY
+            if role == "family":
+                names = [name for name, canonical, _, _ in _role_policy.FAMILY_DM_COMMANDS
+                         if self._gateway_command_allowed(sender, canonical)]
+            elif role == "owner":
+                names = [entry.name for entry in COMMAND_REGISTRY
+                         if self._gateway_command_allowed(sender, entry.name)]
+            else:
+                names = []
+            await self.send(sender, "Your authenticated command permissions are ready.",
+                            reply_to=rid, link_reply=True,
+                            additional_tags=_taskify.permission_tags(role, names))
+            return True
         if invocation == "/commands" or (role != "owner" and invocation == "/help"):
             await self._send_role_menu(message, role)
             return True
@@ -1630,7 +1644,8 @@ class NostrDmAdapter(BasePlatformAdapter):
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[Dict[str, Any]] = None, *, picker=None,
-                   link_reply: bool = False, command_approval=None, family_approval_id=None) -> SendResult:
+                   link_reply: bool = False, command_approval=None, family_approval_id=None,
+                   additional_tags=()) -> SendResult:
         # group room chat_id (64-hex sha256, not a pubkey) -> group fanout
         if _groups_mod is not None and self._groups is not None:
             cid = (chat_id or "").strip().lower()
@@ -1648,7 +1663,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                 options = _taskify.session_options(text)
                 if options:
                     picker = ("sessions", options)
-            tags = []
+            tags = [ns.Tag.parse(tag) for tag in additional_tags]
             if picker:
                 tags.append(ns.Tag.parse([_taskify.MENU_TAG, _taskify.VERSION, picker[0]]))
             if command_approval:

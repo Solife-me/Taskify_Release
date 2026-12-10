@@ -633,6 +633,10 @@ public enum HermesModelPickerProjection {
         var sessionsByListingMessageID: [String: HermesSessionListing] = [:]
         var menusByMenuID: [String: HermesModelMenuProjection] = [:]
         for message in ordered where message.isIncoming && message.groupID == nil && message.attachment == nil {
+            if message.botControlTags?.contains(where: { $0.first == "taskify-bot-command-permissions" }) == true {
+                hidden.insert(message.rumorEventID)
+                continue
+            }
             if message.botMenuKind != .model,
                let sessions = HermesSessionMenuParser.parseListing(message.content) {
                 sessionsByListingMessageID[message.rumorEventID] = sessions

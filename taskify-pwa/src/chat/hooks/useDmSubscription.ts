@@ -9,6 +9,7 @@ import type { IncomingShare } from "../../domains/inbox/shareInboxReceiver";
 import { truncatePreview } from "../chatUi";
 import type { Contact, ContactProfile } from "../../lib/contacts";
 import { parseTaskifyBotUiAction, parseTaskifyBotMenuKind } from "taskify-core";
+import { saveCommandPermissionReceipt } from "../../lib/botCommands";
 import {
   parseProfileContent,
   loadContactProfileCache,
@@ -510,6 +511,23 @@ export function useDmSubscription({
       const botUiAction = !isGroupMessage ? parseTaskifyBotUiAction(innerTags) : null;
 
       const botMenuKind = isIncoming && !isGroupMessage && !attachment ? parseTaskifyBotMenuKind(innerTags) : null;
+      if (isIncoming && !isGroupMessage && innerTags.some((tag) => Array.isArray(tag) &&
+          tag[0] === "taskify-bot-command-permissions" && tag[1] === "v1" && tag[2] === "response")) {
+        const roleTag = innerTags.find((tag) => Array.isArray(tag) && tag[0] === "role");
+        const requestId = replyToEventId;
+        // The permission reply itself proves that the authenticated bot answered
+        // this exact encrypted request. The gateway only returns it after role
+        // admission; do not trust an unsolicited manifest.
+        const role = roleTag?.[1];
+        if (requestId && (role === "owner" || role === "family" || role === "friend")) {
+          saveCommandPermissionReceipt(
+            (peerPubkey || event.pubkey).toLowerCase(), identity.pubkey, {
+              role,
+              commands: innerTags.flatMap((tag) => Array.isArray(tag) && tag[0] === "command" && typeof tag[1] === "string" ? [tag[1]] : []),
+            },
+          );
+        }
+      }
 
       const message: WalletDmMessage = {
         id: crypto.randomUUID(),

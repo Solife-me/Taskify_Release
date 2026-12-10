@@ -18,11 +18,15 @@ SESSION_ROW = re.compile(
     r"\s*\d+[.)]\s+\*\*(.+?)\*\*\s*(?:\(current\))?\s*[—–-]\s*"
     r"`([0-9]{8}_[0-9]{6}_[0-9A-Fa-f]{8})`(?:\s*[—–-].*)?", re.IGNORECASE,
 )
+PERMISSION_RESPONSE = ["taskify-bot-command-permissions", VERSION, "response"]
+PERMISSION_COMMAND = ("command_permissions", ("Show your authenticated command permissions", ""))
+PERMISSION_HINT = ("commands", "whoami", "status", "sessions", "resume", "title", "usage")
 
 
 LOCAL_COMMANDS = (
     ("whoami", ("Show your Nostr access role", "")),
     ("commands", ("Show commands available to your role", "")),
+    PERMISSION_COMMAND,
 )
 OWNER_COMMANDS = (
     ("role", ("Manage family and friend access", "")),
@@ -30,6 +34,18 @@ OWNER_COMMANDS = (
     ("approve", ("Approve a reviewed operation", "<request ID>")),
     ("deny", ("Deny a pending operation", "<request ID>")),
 )
+
+
+def _command_roles(name):
+    if name == "command_permissions":
+        return ("owner", "family", "friend")
+    if name in {"role", "pending", "approve", "deny"}:
+        return ("owner",)
+    if name in {"sessions", "resume", "title", "status", "usage"}:
+        return ("owner", "family")
+    if name in {"commands", "whoami"}:
+        return ("owner", "family", "friend")
+    return ("owner",)
 
 
 def command_tags(registry, available):
@@ -49,12 +65,14 @@ def command_tags(registry, available):
         tag = ["command", name, description]
         if hint.startswith("<"):
             tag.append("requires-arguments")
+        tag.extend(f"role:{role}" for role in _command_roles(name))
         commands.setdefault(name, tag)
 
     for name, (description, args) in LOCAL_COMMANDS + OWNER_COMMANDS:
         tag = ["command", name, description]
         if args.startswith("<"):
             tag.append("requires-arguments")
+        tag.extend(f"role:{role}" for role in _command_roles(name))
         commands.setdefault(name, tag)
 
     # Keep the pickers and help visible at the top even when there are many commands.
@@ -67,6 +85,12 @@ def command_tags(registry, available):
         ["client", "hermes-agent"],
         *ordered,
     ]
+
+
+def permission_tags(role, commands):
+    return [PERMISSION_RESPONSE, ["role", role], *(
+        ["command", name] for name in commands
+    )]
 
 
 def command_menu(role, allowed, family_commands, registry=()):

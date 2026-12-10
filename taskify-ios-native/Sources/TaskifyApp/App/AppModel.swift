@@ -890,7 +890,7 @@ final class AppModel {
         // Touching the version var registers the observation dependency, so
         // views re-render when a background refresh saves new commands.
         _ = botCommandsVersion
-        return botCommandsCache.commands(for: publicKey)
+        return botCommandsCache.authorizedCommands(for: publicKey, identityPublicKey: identityPublicKey)
     }
 
     /// True when the peer is known to be a bot (has a cached commands list).
@@ -918,6 +918,18 @@ final class AppModel {
         ), !commands.isEmpty else { return }
         botCommandsCache.save(commands, for: parsed)
         botCommandsVersion += 1
+        await refreshCommandPermissions(publicKey: parsed)
+    }
+
+    private func refreshCommandPermissions(publicKey: String) async {
+        guard !botCommandsCache.shouldRefreshPermissions(for: publicKey, identityPublicKey: identityPublicKey)
+        else { return }
+        do {
+            try await sendDirectMessage(to: publicKey, content: "/command_permissions",
+                                        additionalTags: [BotCommandPermissionContract.requestMarker])
+        } catch {
+            return
+        }
     }
 
     func markDirectMessageThreadRead(peerPublicKey: String) {
@@ -6260,15 +6272,17 @@ final class AppModel {
                     pendingPushContents: &pendingPushContents
                 )
             }
-            if !pendingChatMessages.isEmpty {
-                // One copy, one sort and one cap for the batch. Ingesting each message on its
-                // own re-sorted the whole history per message during a relay backfill.
-                let accepted = updatedSnapshot.ingestDirectMessages(pendingChatMessages)
-                if !accepted.isEmpty {
-                    effects.snapshotChanged = true
-                    for (rumorID, content) in pendingPushContents where accepted.contains(rumorID) {
-                        recordDMPushCategory(forIncomingContent: content)
-                    }
+            let accepted = pendingChatMessages.isEmpty
+                ? Set<String>() : updatedSnapshot.ingestDirectMessages(pendingChatMessages)
+            // One copy, one sort and one cap for the batch. Ingesting each message on its
+            // own re-sorted the whole history per message during a relay backfill.
+            for message in pendingChatMessages where accepted.contains(message.rumorEventID) {
+                applyCommandPermission(message, identity: identity)
+            }
+            if !accepted.isEmpty {
+                effects.snapshotChanged = true
+                for (rumorID, content) in pendingPushContents where accepted.contains(rumorID) {
+                    recordDMPushCategory(forIncomingContent: content)
                 }
             }
             if effects.snapshotChanged {
@@ -6288,6 +6302,20 @@ final class AppModel {
             sharedInboxQueue.recordProcessed(decryptedEvents.map(\.wrapEventID))
             await Task.yield()
         }
+    }
+
+    private func applyCommandPermission(_ message: NostrDirectMessage, identity: NostrIdentity) {
+        guard let requestID = message.replyToEventID,
+              let request = snapshot.directMessageHistory.first(where: { $0.rumorEventID == requestID }),
+              !request.isIncoming,
+              request.content.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                == "/command_permissions",
+              let receipt = BotCommandPermissionContract.receipt(
+                message: message, bot: message.senderPublicKey, requestID: requestID)
+        else { return }
+        botCommandsCache.savePermission(receipt, for: message.senderPublicKey,
+            identityPublicKey: identity.publicKeyHex)
+        botCommandsVersion += 1
     }
 
     private func applySharedInboxRumor(
