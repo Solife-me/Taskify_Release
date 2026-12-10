@@ -134,6 +134,7 @@ Backups
 | Protocol | Purpose | Key Files |
 |---|---|---|
 | **NIP-01** | Core Nostr event structure | `nostr/`, `domains/nostr/` |
+| **NIP-11 / NIP-56 / BUD-09** | Signed kind 1984 reports to the selected relay serving an encrypted event, operator contact discovery, and blob reports to the file host | `taskify-ios-native/Sources/TaskifyCore/Nostr/PrivateChatReport.swift` |
 | **NIP-17** | Private DMs, kind-10050 inbox relay preferences, sender/recipient delivery copies | `taskify-ios-native/Sources/TaskifyCore/Nostr/NostrSharedInbox.swift`, `taskify-ios-native/Sources/TaskifyCore/Nostr/NIP17InboxRelayResolver.swift` |
 | **NIP-59** | Gift-wrapped Nostr events with randomized timestamps and ephemeral outer keys | `taskify-ios-native/Sources/TaskifyCore/Nostr/NostrSharedInbox.swift` |
 | **NIP-42** | Relay authentication | `nostr/RelayAuth.ts`, `taskify-ios-native/Sources/TaskifyCore/Sync/TaskSyncEngine.swift`, `push-relay/src/server.js` |

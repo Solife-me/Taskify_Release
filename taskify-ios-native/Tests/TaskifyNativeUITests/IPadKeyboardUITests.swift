@@ -21,15 +21,15 @@ final class IPadKeyboardUITests: XCTestCase {
     }
 
     func testCommandNumberSwitchesTabs() throws {
-        let app = try launch(tab: "boards")
+        let app = try launch(tab: "boards", chat: true)
 
         app.typeKey("2", modifierFlags: .command)
         XCTAssertTrue(app.buttons["Sort and filter upcoming tasks"].waitForExistence(timeout: 5))
 
         app.typeKey("3", modifierFlags: .command)
-        XCTAssertTrue(app.buttons["wallet-mode-button"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["New message"].waitForExistence(timeout: 5))
 
-        app.typeKey("5", modifierFlags: .command)
+        app.typeKey("4", modifierFlags: .command)
         XCTAssertTrue(app.buttons["Nostr & Sync"].firstMatch.waitForExistence(timeout: 5)
             || app.staticTexts["Nostr & Sync"].waitForExistence(timeout: 1))
     }

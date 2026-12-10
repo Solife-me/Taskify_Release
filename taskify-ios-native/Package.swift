@@ -11,7 +11,6 @@ let package = Package(
     ],
     products: [
         .library(name: "TaskifyCore", targets: ["TaskifyCore"]),
-        .library(name: "TaskifyWallet", targets: ["TaskifyWallet"]),
         .library(name: "TaskifyWatchShared", targets: ["TaskifyWatchShared"]),
     ],
     dependencies: [
@@ -19,14 +18,6 @@ let package = Package(
         .package(
             url: "https://github.com/21-DOT-DEV/swift-secp256k1.git",
             exact: "0.25.1"
-        ),
-        .package(
-            url: "https://github.com/cashubtc/cdk-swift.git",
-            exact: "0.18.3"
-        ),
-        .package(
-            url: "https://github.com/BlockchainCommons/URKit.git",
-            revision: "ebba59b2e1538cb368d98147dd58c452e6d1dc47"
         ),
     ],
     targets: [
@@ -40,19 +31,6 @@ let package = Package(
             ],
             path: "Sources/TaskifyCore"
         ),
-        // The Cashu wallet, apart from the core so the core builds for watchOS (C10-5). Only the
-        // iPhone and Mac apps link it, and it is deleted after the December 1, 2026 phase-out.
-        .target(
-            name: "TaskifyWallet",
-            dependencies: [
-                "TaskifyCore",
-                "TaskifyWatchShared",
-                .product(name: "P256K", package: "swift-secp256k1"),
-                .product(name: "Cdk", package: "cdk-swift"),
-                .product(name: "URKit", package: "URKit"),
-            ],
-            path: "Sources/TaskifyWallet"
-        ),
         .target(
             name: "TaskifyWatchShared",
             dependencies: [
@@ -62,7 +40,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TaskifyCoreTests",
-            dependencies: ["TaskifyCore", "TaskifyWallet", "TaskifyWatchShared"],
+            dependencies: ["TaskifyCore", "TaskifyWatchShared"],
             path: "Tests/TaskifyCoreTests"
         ),
         // Compile the Watch transport, store, and image cache for deterministic runtime

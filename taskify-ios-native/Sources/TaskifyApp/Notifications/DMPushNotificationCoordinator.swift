@@ -61,15 +61,6 @@ enum TaskifyDMPushSettings {
         UserDefaults.standard.set(deviceToken, forKey: deviceTokenKey)
     }
 
-    static func saveSelection(
-        _ selection: DMPushNotificationSelection,
-        accountID: String,
-        defaults: UserDefaults = .standard
-    ) {
-        defaults.set(selection.rawValue, forKey: selectionKey)
-        DMPushNotificationSharedSettings.saveSelection(selection, accountID: accountID)
-    }
-
     static func saveDeviceToken(_ token: String) {
         UserDefaults.standard.set(token, forKey: deviceTokenKey)
     }

@@ -30,7 +30,6 @@ struct TaskifyNativeApp: App {
 
     private struct Workspace {
         let model: AppModel
-        let wallet: WalletViewModel
         let blossomPurchases: BlossomStoragePurchases
         let blossomRenewals: BlossomRenewals
 
@@ -39,13 +38,11 @@ struct TaskifyNativeApp: App {
             AttachmentFiles.purgeExpiredTemporaryFiles()
             ShareTransferStore.purgeOrphanedFiles()
             model = AppModel(syncEngine: Self.makeSyncEngine())
-            wallet = WalletViewModel()
             blossomPurchases = BlossomStoragePurchases()
             blossomRenewals = BlossomRenewals(purchases: blossomPurchases)
-            model.registerWalletPaymentReceiver(wallet)
             TaskNotificationActionRouter.shared.register(model: model)
             TaskifyDMPushCoordinator.shared.register(model: model)
-            TaskifyBackgroundSyncCoordinator.shared.register(model: model, wallet: wallet)
+            TaskifyBackgroundSyncCoordinator.shared.register(model: model)
             TaskifyWatchBridge.shared.activate(model: model)
 
             // Keep Shortcuts phrase and parameter data in sync after launch.
@@ -76,8 +73,6 @@ struct TaskifyNativeApp: App {
         TaskNotificationActionRouter.shared.unregister(model: workspace.model)
         TaskifyWatchBridge.shared.suspendForLocalReset()
         UIApplication.shared.unregisterForRemoteNotifications()
-        workspace.wallet.appDidEnterBackground()
-        workspace.wallet.resetNostrAccountScopedState()
         Task {
             await workspace.blossomRenewals.selectAccount("")
             await workspace.model.stopForAccountSwitch()
@@ -107,12 +102,10 @@ struct TaskifyNativeApp: App {
 
     private func workspaceView(_ workspace: Workspace) -> some View {
         let model = workspace.model
-        let wallet = workspace.wallet
         return RootTabView(requestLocalReset: { try requestLocalReset(in: workspace) })
             .environment(model)
             .environment(workspace.blossomPurchases)
             .environment(workspace.blossomRenewals)
-            .environmentObject(wallet)
             .tint(appAccent)
             .preferredColorScheme(.dark)
             .taskifyInterfaceScale(TaskifyInterfaceScale(rawValue: interfaceScaleRaw) ?? .system)
@@ -149,14 +142,6 @@ struct TaskifyNativeApp: App {
                 guard !model.isLoading, !model.showsFirstRunOnboarding else { return }
                 await model.refreshShareState(retry: true)
                 await model.importSharedTaskDrafts()
-                // Cashu recovery is important but unrelated to drawing the Boards tab.
-                // Let the populated board accept its first gestures before starting the
-                // wallet's database/recovery work on launch.
-                try? await Task.sleep(for: .milliseconds(900))
-                guard !Task.isCancelled else { return }
-                await wallet.start(
-                    recoverLightningReceives: scenePhase == .active
-                )
             }
             .onChange(of: scenePhase) { _, phase in
                 guard !localResetRequested else { return }
@@ -173,11 +158,9 @@ struct TaskifyNativeApp: App {
                     model.refreshSyncIfNeeded()
                     model.refreshFullWeekRecurrencesIfNeeded()
                     model.refreshAccountSyncIfNeeded()
-                    wallet.appDidBecomeActive()
                 case .background:
                     model.flushAppStateSync()
                     TaskifyBackgroundSyncCoordinator.shared.appDidEnterBackground()
-                    wallet.appDidEnterBackground()
                 case .inactive:
                     break
                 @unknown default:

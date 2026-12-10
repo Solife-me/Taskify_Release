@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import TaskifyWatchShared
 
 public enum NostrPublicKey {
     public static func parse(_ value: String) -> Data? {
@@ -1739,6 +1740,25 @@ public enum TaskifyShareItem: Equatable, Sendable {
     case calendarEvent(SharedCalendarEventDelivery)
     case assignmentResponse(SharedTaskAssignmentResponse)
     case board(SharedBoardDelivery)
+
+    public var containsObjectionableChatText: Bool {
+        let fields: [String?]
+        switch self {
+        case let .task(task):
+            fields = [task.title, task.note]
+                + (task.subtasks ?? []).map(\.title)
+                + (task.documents ?? []).map(\.name)
+        case let .contact(contact):
+            fields = [contact.primaryName, contact.about]
+        case let .calendarEvent(event):
+            fields = [event.title]
+        case .assignmentResponse:
+            return false
+        case let .board(board):
+            fields = [board.boardName]
+        }
+        return fields.compactMap { $0 }.contains(where: TaskifyChatSafety.isObjectionable)
+    }
 }
 
 public struct TaskifyShareEnvelope: Equatable, Sendable {

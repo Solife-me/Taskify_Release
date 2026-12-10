@@ -4,7 +4,6 @@ import PhotosUI
 import QuickLook
 import SwiftUI
 import TaskifyCore
-import TaskifyWallet
 import TaskifyWatchShared
 import UIKit
 import UniformTypeIdentifiers
@@ -314,13 +313,6 @@ struct SharedContactChatCard: View {
                                 .lineLimit(1)
                         }
                     }
-                }
-
-                if let lud16 = item.contact.lud16 {
-                    Label(lud16, systemImage: "bolt.fill")
-                        .font(.caption)
-                        .foregroundStyle(TaskifyTheme.tertiaryText)
-                        .lineLimit(1)
                 }
 
                 if item.isIncoming {
@@ -930,14 +922,6 @@ struct DirectMessageBubble: View, Equatable {
         Array(TaskContentLinks.allURLs(in: message.content).prefix(2))
     }
 
-    /// A Cashu token pasted or forwarded as plain chat text rather than sent through the formal
-    /// NUT-18 payment-request flow. Only offered for incoming messages — the sender already has
-    /// their own record of a token they sent.
-    private var detectedPaymentToken: String? {
-        guard message.isIncoming, message.attachment == nil else { return nil }
-        return CashuPaymentRequestContract.firstTokenSubstring(in: message.content)
-    }
-
     var body: some View {
         // No per-row DragGesture here: a drag recognizer attached to every bubble races the
         // scroll view's pan recognizer on each touch-down and scrolling becomes sticky to the
@@ -1066,9 +1050,7 @@ struct DirectMessageBubble: View, Equatable {
             .taskifyGlass(cornerRadius: 20)
         } else {
             VStack(alignment: .leading, spacing: 6) {
-                if let detectedPaymentToken {
-                    DirectMessagePaymentCard(token: detectedPaymentToken)
-                } else if let preview = message.sharedItemPreview {
+                if let preview = message.sharedItemPreview {
                     Label(preview, systemImage: "square.and.arrow.up")
                 } else {
                     DirectMessageMarkdownText(
@@ -1417,62 +1399,6 @@ struct DirectMessageLinkCard: View {
         } else {
             Image(systemName: "link")
                 .font(.subheadline.bold())
-        }
-    }
-}
-
-/// A Cashu token sent as plain chat text rather than through the formal payment-request flow.
-/// The Taskify wallet is being phased out, so these are never redeemed here: the card only
-/// copies the token for the user to redeem in another Cashu wallet.
-struct DirectMessagePaymentCard: View {
-    let token: String
-    @State private var copied = false
-
-    private var summary: CashuOfflineTokenSummary? {
-        CashuWalletService.offlineTokenSummary(token)
-    }
-
-    var body: some View {
-        Button {
-            UIPasteboard.general.string = token
-            copied = true
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "bitcoinsign.circle.fill")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(TaskifyTheme.accent)
-                    .frame(width: 34, height: 34)
-                    .background(TaskifyTheme.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(summary.map { "\($0.amount.formatted()) sats" } ?? "Cashu token received")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(TaskifyTheme.primaryText)
-                    Text(copied ? "Copied — paste it into another Cashu wallet" : "Not redeemed")
-                        .font(.caption2)
-                        .foregroundStyle(TaskifyTheme.secondaryText)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 2)
-                Label(copied ? "Copied" : "Copy token", systemImage: copied ? "checkmark" : "doc.on.doc")
-                    .font(.caption2.bold())
-                    .foregroundStyle(TaskifyTheme.accent)
-            }
-            .padding(8)
-            .frame(maxWidth: 270, alignment: .leading)
-            .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .stroke(Color.white.opacity(0.10), lineWidth: 0.7)
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(summary.map { "Copy \($0.amount) sat Cashu token" } ?? "Copy Cashu token")
-        .task(id: copied) {
-            guard copied else { return }
-            try? await Task.sleep(for: .seconds(2.5))
-            copied = false
         }
     }
 }

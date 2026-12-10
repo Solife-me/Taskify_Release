@@ -2,13 +2,14 @@ import TaskifyWatchShared
 import Foundation
 
 public enum ShareDeliveryError: LocalizedError {
-    case invalidRecipient, noRelays, invalidAttachment, emptyMessage
+    case invalidRecipient, noRelays, invalidAttachment, emptyMessage, objectionableMessage
     public var errorDescription: String? {
         switch self {
         case .invalidRecipient: "This chat is no longer available for the current account."
         case .noRelays: "This chat has no advertised DM inbox relays. Open Taskify and try again."
         case .invalidAttachment: "The attachment is invalid."
         case .emptyMessage: "Enter a message or select a file."
+        case .objectionableMessage: "Edit the message to remove language flagged by the chat safety filter."
         }
     }
 }
@@ -40,6 +41,10 @@ public enum ShareMessageDelivery {
 
     static func prepared(_ input: ShareTransfer, identity: NostrIdentity, routes: [String: [String]]) throws -> ShareTransfer {
         if !input.deliveries.isEmpty { return input }
+        guard !TaskifyChatSafety.isObjectionable(input.text ?? ""),
+              !TaskifyChatSafety.isObjectionable(input.filename ?? "") else {
+            throw ShareDeliveryError.objectionableMessage
+        }
         var job = input
         let recipient = job.recipient
         var tags = recipient.members.filter { $0 != identity.publicKeyHex }.map { ["p", $0] }

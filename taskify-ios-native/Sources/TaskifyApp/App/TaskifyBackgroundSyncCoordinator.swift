@@ -8,7 +8,6 @@ final class TaskifyBackgroundSyncCoordinator {
     static let refreshIdentifier = "solife.me.Taskify.Native.refresh"
 
     private weak var model: AppModel?
-    private weak var wallet: WalletViewModel?
     private var isRegistered = false
     private var refreshOperation: Task<Void, Never>?
     private var handoffOperation: Task<Void, Never>?
@@ -17,9 +16,8 @@ final class TaskifyBackgroundSyncCoordinator {
 
     private init() {}
 
-    func register(model: AppModel, wallet: WalletViewModel) {
+    func register(model: AppModel) {
         self.model = model
-        self.wallet = wallet
         scheduleNextRefresh()
     }
 
@@ -50,7 +48,6 @@ final class TaskifyBackgroundSyncCoordinator {
 
     func suspendForLocalReset() {
         model = nil
-        wallet = nil
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshIdentifier)
         refreshOperation?.cancel()
         if let currentRefresh { complete(currentRefresh, success: false) }
@@ -76,10 +73,7 @@ final class TaskifyBackgroundSyncCoordinator {
         }
         handoffOperation = Task { @MainActor [weak self, weak model] in
             guard let self, let model else { return }
-            async let syncHandoff: Void = model.prepareForBackground()
-            async let walletRefresh = self.wallet?.performBackgroundLightningRefresh() ?? true
-            _ = await (syncHandoff, walletRefresh)
-            _ = await self.wallet?.performBackgroundPaymentRequestRefresh()
+            await model.prepareForBackground()
             guard !Task.isCancelled else { return }
             endBackgroundTask()
             handoffOperation = nil
@@ -90,10 +84,7 @@ final class TaskifyBackgroundSyncCoordinator {
         guard isRegistered, model != nil else { return }
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshIdentifier)
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshIdentifier)
-        let delay: TimeInterval = wallet?.hasOutstandingLightningInvoices == true
-            ? 60
-            : 15 * 60
-        request.earliestBeginDate = Date().addingTimeInterval(delay)
+        request.earliestBeginDate = Date().addingTimeInterval(15 * 60)
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
@@ -124,12 +115,7 @@ final class TaskifyBackgroundSyncCoordinator {
 
         refreshOperation = Task { @MainActor [weak self, weak task] in
             guard let self, let task, let model else { return }
-            async let syncSucceeded = model.performBackgroundRefresh()
-            async let walletSucceeded = self.wallet?.performBackgroundLightningRefresh() ?? true
-            let results = await (syncSucceeded, walletSucceeded)
-            let paymentRequestSucceeded = await self.wallet?
-                .performBackgroundPaymentRequestRefresh() ?? true
-            let success = results.0 && results.1 && paymentRequestSucceeded
+            let success = await model.performBackgroundRefresh()
             guard !Task.isCancelled else { return }
             complete(task, success: success)
         }

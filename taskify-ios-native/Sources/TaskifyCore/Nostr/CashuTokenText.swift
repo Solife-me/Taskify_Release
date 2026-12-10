@@ -1,7 +1,6 @@
 import Foundation
 
-/// Recognizes Cashu ecash in message text without the wallet (C10-5). Chat and notifications only
-/// need to know that a message carries a token, and to copy it out; redeeming is the wallet's job.
+/// Recognizes legacy bearer tokens so chat can preserve them and suppress sensitive previews.
 public enum CashuTokenText {
     private static let tokenTextExpression = try! NSRegularExpression(
         pattern: #"cashu[A-Za-z0-9_+/=-]{10,}"#,
@@ -23,9 +22,8 @@ public enum CashuTokenText {
         return candidate.isEmpty ? nil : candidate
     }
 
-    /// The token carried by a structured `{mint, proofs}` payment payload (a NUT-18 payment or a
-    /// Lightning-address forward), or nil for anything else.
-    public static func structuredPaymentToken(from content: String) -> String? {
+    /// Identifies structured legacy payments without decoding or reconstructing bearer tokens.
+    public static func isStructuredPaymentPayload(_ content: String) -> Bool {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let data = trimmed.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data),
@@ -34,37 +32,8 @@ public enum CashuTokenText {
               !mint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let proofs = dictionary["proofs"] as? [[String: Any]],
               !proofs.isEmpty else {
-            return nil
+            return false
         }
-        return tokenString(
-            mint: mint,
-            proofs: proofs,
-            unit: dictionary["unit"] as? String,
-            memo: dictionary["memo"] as? String
-        )
-    }
-
-    /// A V3 `cashuA` token for one mint's proofs.
-    public static func tokenString(
-        mint: String,
-        proofs: [[String: Any]],
-        unit: String?,
-        memo: String?
-    ) -> String? {
-        var token: [String: Any] = ["token": [["mint": mint, "proofs": proofs]]]
-        if let unit { token["unit"] = unit }
-        if let memo { token["memo"] = memo }
-        guard JSONSerialization.isValidJSONObject(token),
-              let tokenData = try? JSONSerialization.data(
-                withJSONObject: token,
-                options: [.sortedKeys]
-              ) else {
-            return nil
-        }
-        let encoded = tokenData.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        return "cashuA" + encoded
+        return true
     }
 }

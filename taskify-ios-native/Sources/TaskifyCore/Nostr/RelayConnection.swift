@@ -332,25 +332,6 @@ public actor NostrRelayConnection {
         ])
     }
 
-    /// NIP-47: the wallet's response to one specific request.
-    public func subscribeToNWCResponses(
-        id: String,
-        walletPublicKey: String,
-        clientPublicKey: String,
-        requestID: String
-    ) async throws {
-        try await send([
-            "REQ",
-            id,
-            [
-                "kinds": [23_195],
-                "authors": [walletPublicKey.lowercased()],
-                "#p": [clientPublicKey.lowercased()],
-                "#e": [requestID.lowercased()],
-            ] as [String: Any],
-        ])
-    }
-
     /// Secure relays only, except plain `ws://` on this device for local development.
     nonisolated static func isAllowedRelayURL(_ url: URL) -> Bool {
         switch url.scheme?.lowercased() {

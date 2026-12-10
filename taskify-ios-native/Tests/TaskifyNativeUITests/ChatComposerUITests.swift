@@ -9,6 +9,39 @@ final class ChatComposerUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testReportFlowAndOutgoingChatFilter() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_INITIAL_TAB"] = "chat"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_LOCAL_SENDS"] = "1"
+        app.launch()
+
+        let contact = app.staticTexts["UI Test Contact"].firstMatch
+        XCTAssertTrue(contact.waitForExistence(timeout: 15))
+        contact.tap()
+        let latest = app.staticTexts["Newest fixture message"].firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        latest.press(forDuration: 0.8)
+        let report = app.buttons["Report Message"].firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout: 5))
+        report.tap()
+        XCTAssertTrue(app.navigationBars["Report Message"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No configured inbox relay confirmed that it still serves this event."].exists)
+        XCTAssertFalse(app.buttons["Open Email Draft"].exists)
+        XCTAssertTrue(app.buttons["Copy Report"].exists)
+        app.buttons["Done"].tap()
+
+        let composer = app.textViews.firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("Send me nudes")
+        app.buttons["Send message"].tap()
+        XCTAssertTrue(app.staticTexts["Edit the message to remove language flagged by the chat safety filter."]
+            .waitForExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Send me nudes")
+    }
+
     func testOutgoingBubbleAppearsWhileWaitingForRelayAcceptance() throws {
         let app = XCUIApplication()
         app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
@@ -73,14 +106,16 @@ final class ChatComposerUITests: XCTestCase {
         app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
         app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
         app.launchEnvironment["TASKIFY_UI_TEST_BOARD_FIXTURE"] = "1"
-        for tab in ["boards", "upcoming", "wallet", "settings"] {
+        app.launchArguments += ["-taskify.wallet.enabled.v1", "YES"]
+        for tab in ["boards", "upcoming", "chat", "settings"] {
             app.launchEnvironment["TASKIFY_INITIAL_TAB"] = tab
             app.launch()
             guard app.windows.firstMatch.frame.width >= 700 else {
                 throw XCTSkip("Run on an iPad simulator")
             }
-            XCTAssertTrue(app.buttons["Chat"].waitForExistence(timeout: 15),
+            XCTAssertTrue(app.buttons["ipad-page-chat"].waitForExistence(timeout: 15),
                           "App navigation must remain accessible from \(tab)")
+            XCTAssertFalse(app.buttons["ipad-page-wallet"].exists)
             XCTAssertTrue(app.otherElements["taskify-startup-loading"].waitForNonExistence(timeout: 15))
             attach(app, name: "ipad-\(tab)-portrait")
             app.terminate()

@@ -25,7 +25,6 @@
 		45B0FD54A518483096597A9F /* Sources/TaskifyApp/App/FastingRemindersSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50694F99A59C46F29A34D542 /* Sources/TaskifyApp/App/FastingRemindersSettings.swift */; };
 		4DE210899E6D8A850055ABE6 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8A5E0768C8D7B1E2BECC61D8 /* Foundation.framework */; };
 		614C954B821CAA17D51AA24B /* Sources/TaskifyApp/App/StartupViewSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8578A541E8A9F26924788981 /* Sources/TaskifyApp/App/StartupViewSettings.swift */; };
-		796D1AE211EE8CD2720A10F9 /* Sources/TaskifyApp/App/NpubCashSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0009C830AAB8965BF019980 /* Sources/TaskifyApp/App/NpubCashSettings.swift */; };
 		9731A21014C92A8CB3F1A5EB /* FirstRunOnboardingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF2D5621648AA754EA642832 /* FirstRunOnboardingUITests.swift */; };
 		B00000000000000000000101 /* Sources/TaskifyApp/App/TaskifyNativeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000201 /* Sources/TaskifyApp/App/TaskifyNativeApp.swift */; };
 		E1AFE0000000000000000001 /* TaskifyLocalReset.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1AFE0000000000000000002 /* TaskifyLocalReset.swift */; };
@@ -85,20 +84,6 @@
 		B0000000000000000000W21 /* TaskifyCore in Frameworks */ = {isa = PBXBuildFile; productRef = B0000000000000000000W14 /* TaskifyCore */; };
 		B0000000000000000000W22 /* TaskifyWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B0000000000000000000W01 /* TaskifyWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B00000000000000000000120 /* TaskifyCore in Frameworks */ = {isa = PBXBuildFile; productRef = B00000000000000000000601 /* TaskifyCore */; };
-		C10500000000000000000001 /* TaskifyWallet in Frameworks */ = {isa = PBXBuildFile; productRef = C10500000000000000000002 /* TaskifyWallet */; };
-		B00000000000000000000121 /* Sources/TaskifyApp/Features/Wallet/WalletView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000222 /* Sources/TaskifyApp/Features/Wallet/WalletView.swift */; };
-		C90200000000000000000F01 /* Sources/TaskifyApp/Features/Wallet/WalletRecoveryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90200000000000000000F00 /* Sources/TaskifyApp/Features/Wallet/WalletRecoveryView.swift */; };
-		C90100000000000000000F01 /* Sources/TaskifyApp/Features/Wallet/WalletMoveFundsOutSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90100000000000000000F00 /* Sources/TaskifyApp/Features/Wallet/WalletMoveFundsOutSheet.swift */; };
-		C1A500000000000000000F01 /* Sources/TaskifyApp/Features/Wallet/WalletKeychainStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A500000000000000000F00 /* Sources/TaskifyApp/Features/Wallet/WalletKeychainStores.swift */; };
-		B00000000000000000009A07 /* Sources/TaskifyApp/Features/Wallet/CashuQRCodeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A08 /* Sources/TaskifyApp/Features/Wallet/CashuQRCodeView.swift */; };
-		B00000000000000000009A0D /* Sources/TaskifyApp/Features/Wallet/WalletComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A0E /* Sources/TaskifyApp/Features/Wallet/WalletComponents.swift */; };
-		B00000000000000000009A15 /* Sources/TaskifyApp/Features/Wallet/WalletSettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A16 /* Sources/TaskifyApp/Features/Wallet/WalletSettingsViews.swift */; };
-		B00000000000000000009A17 /* Sources/TaskifyApp/Features/Wallet/WalletMintViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A18 /* Sources/TaskifyApp/Features/Wallet/WalletMintViews.swift */; };
-		B00000000000000000009A19 /* Sources/TaskifyApp/Features/Wallet/WalletReceiveViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A1A /* Sources/TaskifyApp/Features/Wallet/WalletReceiveViews.swift */; };
-		B00000000000000000009A1B /* Sources/TaskifyApp/Features/Wallet/WalletSendViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A1C /* Sources/TaskifyApp/Features/Wallet/WalletSendViews.swift */; };
-		B00000000000000000009A1D /* Sources/TaskifyApp/Features/Wallet/WalletHistoryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A1E /* Sources/TaskifyApp/Features/Wallet/WalletHistoryViews.swift */; };
-		B00000000000000000009A01 /* Sources/TaskifyApp/Features/Wallet/NWCWalletViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A02 /* Sources/TaskifyApp/Features/Wallet/NWCWalletViews.swift */; };
-		B00000000000000000009A05 /* Sources/TaskifyApp/Features/Wallet/WalletViewModel+NWC.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A06 /* Sources/TaskifyApp/Features/Wallet/WalletViewModel+NWC.swift */; };
 		B00000000000000000000122 /* Sources/TaskifyApp/Features/Boards/BibleTrackerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000223 /* Sources/TaskifyApp/Features/Boards/BibleTrackerStore.swift */; };
 		B00000000000000000000123 /* Sources/TaskifyApp/Features/Boards/BibleTrackerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000224 /* Sources/TaskifyApp/Features/Boards/BibleTrackerView.swift */; };
 		B0000000000000000000S02 /* Sources/Shared/TaskifyQuickAddIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0000000000000000000S01 /* Sources/Shared/TaskifyQuickAddIntent.swift */; };
@@ -133,8 +118,6 @@
 		C10000000000000000000201 /* TaskifyWatchWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000000101 /* TaskifyWatchWidgetBundle.swift */; };
 		C10000000000000000000202 /* TaskifyWatchShared in Frameworks */ = {isa = PBXBuildFile; productRef = C10000000000000000000401 /* TaskifyWatchShared */; };
 		C10000000000000000000203 /* TaskifyWatchWidgets.appex in Embed Watch Extensions */ = {isa = PBXBuildFile; fileRef = C10000000000000000000001 /* TaskifyWatchWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		B0B1638B8F63CC397381704D /* WalletMoveFundsOutUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57F458985178452A2D282E74 /* WalletMoveFundsOutUITests.swift */; };
-		B00000000000000000009A03 /* NWCWalletUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000009A04 /* NWCWalletUITests.swift */; };
 		BBEF918D598C4A00A1D2A1A5 /* TaskSelectionUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B57A04A7BDAAD50903529915 /* TaskSelectionUITests.swift */; };
 		C1A7000000000000000000B2 /* SpotlightUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A7000000000000000000B1 /* SpotlightUITests.swift */; };
 		D5EA1D000000000000000009 /* SiriReminderUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5EA1D000000000000000008 /* SiriReminderUITests.swift */; };
@@ -224,8 +207,6 @@
 		1A62BC5630844B0DB46DFD5B /* Sources/TaskifyApp/App/TaskStreakSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/App/TaskStreakSettings.swift; sourceTree = SOURCE_ROOT; };
 		46E40FCC301F6E5C00C80779 /* TaskifyNative.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TaskifyNative.entitlements; sourceTree = "<group>"; };
 		50694F99A59C46F29A34D542 /* Sources/TaskifyApp/App/FastingRemindersSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/App/FastingRemindersSettings.swift; sourceTree = SOURCE_ROOT; };
-		57F458985178452A2D282E74 /* WalletMoveFundsOutUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WalletMoveFundsOutUITests.swift; sourceTree = "<group>"; };
-		B00000000000000000009A04 /* NWCWalletUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NWCWalletUITests.swift; sourceTree = "<group>"; };
 		58CCC7B6E02E12A1FD9558AE /* TimeZonePickerUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TimeZonePickerUITests.swift; sourceTree = "<group>"; };
 		126856C2CE041F21E7DFDC1B /* IPadKeyboardUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = IPadKeyboardUITests.swift; sourceTree = "<group>"; };
 		69AB7FE65898EA9D39EC4DAE /* TaskifyNativeUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TaskifyNativeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -233,7 +214,6 @@
 		8A5E0768C8D7B1E2BECC61D8 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		8BE60E2576148EFF86B5FB8E /* Sources/TaskifyApp/Features/Tasks/TimeZonePickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Tasks/TimeZonePickerSheet.swift; sourceTree = SOURCE_ROOT; };
 		9C3FC3D0DAC095EE87D44D86 /* Sources/TaskifyApp/App/TaskOrderingSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/App/TaskOrderingSettings.swift; sourceTree = SOURCE_ROOT; };
-		A0009C830AAB8965BF019980 /* Sources/TaskifyApp/App/NpubCashSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/App/NpubCashSettings.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000201 /* Sources/TaskifyApp/App/TaskifyNativeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/App/TaskifyNativeApp.swift; sourceTree = SOURCE_ROOT; };
 		E1AFE0000000000000000002 /* TaskifyLocalReset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/App/TaskifyLocalReset.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000202 /* Sources/TaskifyApp/App/AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/App/AppModel.swift; sourceTree = SOURCE_ROOT; };
@@ -294,19 +274,6 @@
 		B00000000000000000009A26 /* Sources/TaskifyApp/Features/Contacts/ChatMessageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Contacts/ChatMessageViews.swift; sourceTree = SOURCE_ROOT; };
 		C0A100000000000000000002 /* Sources/TaskifyApp/Features/Contacts/ChatAudioMessaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Contacts/ChatAudioMessaging.swift; sourceTree = SOURCE_ROOT; };
 		C0A100000000000000000004 /* Sources/TaskifyApp/Features/Contacts/ChatAttachmentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Contacts/ChatAttachmentViews.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000000222 /* Sources/TaskifyApp/Features/Wallet/WalletView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletView.swift; sourceTree = SOURCE_ROOT; };
-		C90200000000000000000F00 /* Sources/TaskifyApp/Features/Wallet/WalletRecoveryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletRecoveryView.swift; sourceTree = SOURCE_ROOT; };
-		C90100000000000000000F00 /* Sources/TaskifyApp/Features/Wallet/WalletMoveFundsOutSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletMoveFundsOutSheet.swift; sourceTree = SOURCE_ROOT; };
-		C1A500000000000000000F00 /* Sources/TaskifyApp/Features/Wallet/WalletKeychainStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletKeychainStores.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000009A08 /* Sources/TaskifyApp/Features/Wallet/CashuQRCodeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/CashuQRCodeView.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000009A0E /* Sources/TaskifyApp/Features/Wallet/WalletComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletComponents.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000009A16 /* Sources/TaskifyApp/Features/Wallet/WalletSettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletSettingsViews.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000009A18 /* Sources/TaskifyApp/Features/Wallet/WalletMintViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletMintViews.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000009A1A /* Sources/TaskifyApp/Features/Wallet/WalletReceiveViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletReceiveViews.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000009A1C /* Sources/TaskifyApp/Features/Wallet/WalletSendViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletSendViews.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000009A1E /* Sources/TaskifyApp/Features/Wallet/WalletHistoryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/WalletHistoryViews.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000009A02 /* Sources/TaskifyApp/Features/Wallet/NWCWalletViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Wallet/NWCWalletViews.swift; sourceTree = SOURCE_ROOT; };
-		B00000000000000000009A06 /* Sources/TaskifyApp/Features/Wallet/WalletViewModel+NWC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/TaskifyApp/Features/Wallet/WalletViewModel+NWC.swift"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000223 /* Sources/TaskifyApp/Features/Boards/BibleTrackerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Boards/BibleTrackerStore.swift; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000224 /* Sources/TaskifyApp/Features/Boards/BibleTrackerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TaskifyApp/Features/Boards/BibleTrackerView.swift; sourceTree = SOURCE_ROOT; };
 		B0000000000000000000S01 /* Sources/Shared/TaskifyQuickAddIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Shared/TaskifyQuickAddIntent.swift; sourceTree = SOURCE_ROOT; };
@@ -385,7 +352,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				B00000000000000000000120 /* TaskifyCore in Frameworks */,
-				C10500000000000000000001 /* TaskifyWallet in Frameworks */,
 				A20000000000000000000202 /* TaskifyWatchShared in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -529,7 +495,6 @@
 				1A62BC5630844B0DB46DFD5B /* Sources/TaskifyApp/App/TaskStreakSettings.swift */,
 				9C3FC3D0DAC095EE87D44D86 /* Sources/TaskifyApp/App/TaskOrderingSettings.swift */,
 				8578A541E8A9F26924788981 /* Sources/TaskifyApp/App/StartupViewSettings.swift */,
-				A0009C830AAB8965BF019980 /* Sources/TaskifyApp/App/NpubCashSettings.swift */,
 				B00000000000000000000206 /* Sources/TaskifyApp/Features/Upcoming/UpcomingView.swift */,
 				C80700000000000000000F08 /* Sources/TaskifyApp/Features/Upcoming/TaskifyEventEditorSheet.swift */,
 				C80700000000000000000F06 /* Sources/TaskifyApp/Features/Upcoming/NewUpcomingItemSheet.swift */,
@@ -579,19 +544,6 @@
 				C0A100000000000000000002 /* Sources/TaskifyApp/Features/Contacts/ChatAudioMessaging.swift */,
 				C0A100000000000000000004 /* Sources/TaskifyApp/Features/Contacts/ChatAttachmentViews.swift */,
 				B00000000000000000000811 /* Sources/TaskifyApp/Features/Contacts/ProfileView.swift */,
-				B00000000000000000000222 /* Sources/TaskifyApp/Features/Wallet/WalletView.swift */,
-				C90200000000000000000F00 /* Sources/TaskifyApp/Features/Wallet/WalletRecoveryView.swift */,
-				C90100000000000000000F00 /* Sources/TaskifyApp/Features/Wallet/WalletMoveFundsOutSheet.swift */,
-				C1A500000000000000000F00 /* Sources/TaskifyApp/Features/Wallet/WalletKeychainStores.swift */,
-				B00000000000000000009A08 /* Sources/TaskifyApp/Features/Wallet/CashuQRCodeView.swift */,
-				B00000000000000000009A0E /* Sources/TaskifyApp/Features/Wallet/WalletComponents.swift */,
-				B00000000000000000009A16 /* Sources/TaskifyApp/Features/Wallet/WalletSettingsViews.swift */,
-				B00000000000000000009A18 /* Sources/TaskifyApp/Features/Wallet/WalletMintViews.swift */,
-				B00000000000000000009A1A /* Sources/TaskifyApp/Features/Wallet/WalletReceiveViews.swift */,
-				B00000000000000000009A1C /* Sources/TaskifyApp/Features/Wallet/WalletSendViews.swift */,
-				B00000000000000000009A1E /* Sources/TaskifyApp/Features/Wallet/WalletHistoryViews.swift */,
-				B00000000000000000009A02 /* Sources/TaskifyApp/Features/Wallet/NWCWalletViews.swift */,
-				B00000000000000000009A06 /* Sources/TaskifyApp/Features/Wallet/WalletViewModel+NWC.swift */,
 			);
 			name = "App Sources";
 			sourceTree = "<group>";
@@ -630,8 +582,6 @@
 		EC13A37E76EA16E524FD21D0 /* TaskifyNativeUITests */ = {
 			isa = PBXGroup;
 			children = (
-				57F458985178452A2D282E74 /* WalletMoveFundsOutUITests.swift */,
-				B00000000000000000009A04 /* NWCWalletUITests.swift */,
 				18EC57FC792E425B9E02B191 /* BibleTrackerUITests.swift */,
 				12239A0D89265BA5F111C0D7 /* ScrollPerformanceUITests.swift */,
 				DF2D5621648AA754EA642832 /* FirstRunOnboardingUITests.swift */,
@@ -737,7 +687,6 @@
 				B00000000000000000000302 /* Sources */,
 				B00000000000000000000301 /* Frameworks */,
 				B00000000000000000000303 /* Resources */,
-				B00000000000000000000304 /* Generate CashuDevKitFFI dSYM */,
 				B0000000000000000000W13 /* Embed Foundation Extensions */,
 				A10000000000000000000603 /* Embed Watch Content */,
 			);
@@ -752,7 +701,6 @@
 			name = TaskifyNative;
 			packageProductDependencies = (
 				B00000000000000000000601 /* TaskifyCore */,
-				C10500000000000000000002 /* TaskifyWallet */,
 				A20000000000000000000301 /* TaskifyWatchShared */,
 			);
 			productName = TaskifyNative;
@@ -933,29 +881,6 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
-/* Begin PBXShellScriptBuildPhase section */
-		B00000000000000000000304 /* Generate CashuDevKitFFI dSYM */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			name = "Generate CashuDevKitFFI dSYM";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"${SRCROOT}/Scripts/generate-cashudevkit-dsym.sh\"\n";
-			showEnvVarsInLog = 0;
-		};
-/* End PBXShellScriptBuildPhase section */
-
 /* Begin PBXSourcesBuildPhase section */
 		R1000000000000000000000B /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -970,8 +895,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B0B1638B8F63CC397381704D /* WalletMoveFundsOutUITests.swift in Sources */,
-				B00000000000000000009A03 /* NWCWalletUITests.swift in Sources */,
 				CA3D6C947B9B4D7AB9E6165C /* BibleTrackerUITests.swift in Sources */,
 				204177419B8968CC8C904B29 /* ScrollPerformanceUITests.swift in Sources */,
 				9731A21014C92A8CB3F1A5EB /* FirstRunOnboardingUITests.swift in Sources */,
@@ -1028,7 +951,6 @@
 				FF5C3B1D78B447EAB70D819E /* Sources/TaskifyApp/App/TaskStreakSettings.swift in Sources */,
 				D8975E95F45CC36870A25CAB /* Sources/TaskifyApp/App/TaskOrderingSettings.swift in Sources */,
 				614C954B821CAA17D51AA24B /* Sources/TaskifyApp/App/StartupViewSettings.swift in Sources */,
-				796D1AE211EE8CD2720A10F9 /* Sources/TaskifyApp/App/NpubCashSettings.swift in Sources */,
 				B00000000000000000000106 /* Sources/TaskifyApp/Features/Upcoming/UpcomingView.swift in Sources */,
 				C80700000000000000000F09 /* Sources/TaskifyApp/Features/Upcoming/TaskifyEventEditorSheet.swift in Sources */,
 				C80700000000000000000F07 /* Sources/TaskifyApp/Features/Upcoming/NewUpcomingItemSheet.swift in Sources */,
@@ -1070,19 +992,6 @@
 				C0A100000000000000000001 /* Sources/TaskifyApp/Features/Contacts/ChatAudioMessaging.swift in Sources */,
 				C0A100000000000000000003 /* Sources/TaskifyApp/Features/Contacts/ChatAttachmentViews.swift in Sources */,
 				B00000000000000000000810 /* Sources/TaskifyApp/Features/Contacts/ProfileView.swift in Sources */,
-				B00000000000000000000121 /* Sources/TaskifyApp/Features/Wallet/WalletView.swift in Sources */,
-				C90200000000000000000F01 /* Sources/TaskifyApp/Features/Wallet/WalletRecoveryView.swift in Sources */,
-				C90100000000000000000F01 /* Sources/TaskifyApp/Features/Wallet/WalletMoveFundsOutSheet.swift in Sources */,
-				C1A500000000000000000F01 /* Sources/TaskifyApp/Features/Wallet/WalletKeychainStores.swift in Sources */,
-				B00000000000000000009A07 /* Sources/TaskifyApp/Features/Wallet/CashuQRCodeView.swift in Sources */,
-				B00000000000000000009A0D /* Sources/TaskifyApp/Features/Wallet/WalletComponents.swift in Sources */,
-				B00000000000000000009A15 /* Sources/TaskifyApp/Features/Wallet/WalletSettingsViews.swift in Sources */,
-				B00000000000000000009A17 /* Sources/TaskifyApp/Features/Wallet/WalletMintViews.swift in Sources */,
-				B00000000000000000009A19 /* Sources/TaskifyApp/Features/Wallet/WalletReceiveViews.swift in Sources */,
-				B00000000000000000009A1B /* Sources/TaskifyApp/Features/Wallet/WalletSendViews.swift in Sources */,
-				B00000000000000000009A1D /* Sources/TaskifyApp/Features/Wallet/WalletHistoryViews.swift in Sources */,
-				B00000000000000000009A01 /* Sources/TaskifyApp/Features/Wallet/NWCWalletViews.swift in Sources */,
-				B00000000000000000009A05 /* Sources/TaskifyApp/Features/Wallet/WalletViewModel+NWC.swift in Sources */,
 				67DF407096EEB8D0283BC0DC,
 				F2D419080A494F22849E8B01,
 				C2A5E8AA6F55967225644E0D,
@@ -1174,7 +1083,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = TaskifyNotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyNotificationService/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.5;
@@ -1202,7 +1111,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = TaskifyNotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyNotificationService/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.5;
@@ -1229,7 +1138,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = TaskifyNotificationService.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyNotificationService/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.5;
@@ -1258,7 +1167,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = TaskifyWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1290,7 +1199,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = TaskifyWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1353,7 +1262,7 @@
 				APS_ENVIRONMENT = development;
 				CODE_SIGN_ENTITLEMENTS = TaskifyNative.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "$(TASKIFY_NATIVE_DEBUG_INFO_PLIST)";
@@ -1382,7 +1291,7 @@
 				APS_ENVIRONMENT = production;
 				CODE_SIGN_ENTITLEMENTS = TaskifyNative.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyApp/Resources/Info.plist;
@@ -1400,6 +1309,7 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				TASKIFY_BLOSSOM_TESTFLIGHT_ORIGIN = "https://blossom-sandbox.solife.me";
 			};
 			name = Release;
 		};
@@ -1442,7 +1352,7 @@
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Taskify;
@@ -1472,7 +1382,7 @@
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Taskify;
@@ -1500,7 +1410,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = TaskifyWatchWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyWatchWidgets/Info.plist;
@@ -1532,7 +1442,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = TaskifyWatchWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyWatchWidgets/Info.plist;
@@ -1558,8 +1468,8 @@
 			};
 			name = Release;
 		};
-		310F1F8FFEED769065395003 /* Share Debug */ = { isa = XCBuildConfiguration; buildSettings = { CURRENT_PROJECT_VERSION = 238; MARKETING_VERSION = 1.0.1; IPHONEOS_DEPLOYMENT_TARGET = 17.5; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Automatic; CODE_SIGN_ENTITLEMENTS = TaskifyShareExtension.entitlements; INFOPLIST_FILE = Sources/TaskifyShareExtension/Info.plist; GENERATE_INFOPLIST_FILE = NO; PRODUCT_BUNDLE_IDENTIFIER = solife.me.Taskify.Native.Share; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); }; name = Debug; };
-		6C89F5E3190431CFA3653B92 /* Share Release */ = { isa = XCBuildConfiguration; buildSettings = { CURRENT_PROJECT_VERSION = 238; MARKETING_VERSION = 1.0.1; IPHONEOS_DEPLOYMENT_TARGET = 17.5; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Automatic; CODE_SIGN_ENTITLEMENTS = TaskifyShareExtension.entitlements; INFOPLIST_FILE = Sources/TaskifyShareExtension/Info.plist; GENERATE_INFOPLIST_FILE = NO; PRODUCT_BUNDLE_IDENTIFIER = solife.me.Taskify.Native.Share; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); }; name = Release; };
+		310F1F8FFEED769065395003 /* Share Debug */ = { isa = XCBuildConfiguration; buildSettings = { CURRENT_PROJECT_VERSION = 244; MARKETING_VERSION = 1.0.1; IPHONEOS_DEPLOYMENT_TARGET = 17.5; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Automatic; CODE_SIGN_ENTITLEMENTS = TaskifyShareExtension.entitlements; INFOPLIST_FILE = Sources/TaskifyShareExtension/Info.plist; GENERATE_INFOPLIST_FILE = NO; PRODUCT_BUNDLE_IDENTIFIER = solife.me.Taskify.Native.Share; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); }; name = Debug; };
+		6C89F5E3190431CFA3653B92 /* Share Release */ = { isa = XCBuildConfiguration; buildSettings = { CURRENT_PROJECT_VERSION = 244; MARKETING_VERSION = 1.0.1; IPHONEOS_DEPLOYMENT_TARGET = 17.5; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Automatic; CODE_SIGN_ENTITLEMENTS = TaskifyShareExtension.entitlements; INFOPLIST_FILE = Sources/TaskifyShareExtension/Info.plist; GENERATE_INFOPLIST_FILE = NO; PRODUCT_BUNDLE_IDENTIFIER = solife.me.Taskify.Native.Share; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); }; name = Release; };
 		2FCBC48C20CEC7C5076104BB /* Local */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1582,7 +1492,7 @@
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Taskify;
@@ -1612,7 +1522,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = TaskifyWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -1637,7 +1547,7 @@
 			};
 			name = Local;
 		};
-		756E28F9D8058B71150C3350 /* Local */ = { isa = XCBuildConfiguration; buildSettings = { CURRENT_PROJECT_VERSION = 238; MARKETING_VERSION = 1.0.1; IPHONEOS_DEPLOYMENT_TARGET = 17.5; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Automatic; CODE_SIGN_ENTITLEMENTS = TaskifyShareExtension.entitlements; INFOPLIST_FILE = Sources/TaskifyShareExtension/Info.plist; GENERATE_INFOPLIST_FILE = NO; PRODUCT_BUNDLE_IDENTIFIER = solife.me.Taskify.Native.Share; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); }; name = Local; };
+		756E28F9D8058B71150C3350 /* Local */ = { isa = XCBuildConfiguration; buildSettings = { CURRENT_PROJECT_VERSION = 244; MARKETING_VERSION = 1.0.1; IPHONEOS_DEPLOYMENT_TARGET = 17.5; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Automatic; CODE_SIGN_ENTITLEMENTS = TaskifyShareExtension.entitlements; INFOPLIST_FILE = Sources/TaskifyShareExtension/Info.plist; GENERATE_INFOPLIST_FILE = NO; PRODUCT_BUNDLE_IDENTIFIER = solife.me.Taskify.Native.Share; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; LD_RUNPATH_SEARCH_PATHS = ( "$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", ); }; name = Local; };
 		5A14D1304D553942E03601B3 /* Local */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1663,7 +1573,7 @@
 				APS_ENVIRONMENT = development;
 				CODE_SIGN_ENTITLEMENTS = TaskifyNative.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyApp/Resources/Info.plist;
@@ -1690,7 +1600,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = TaskifyWatchWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 238;
+				CURRENT_PROJECT_VERSION = 244;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/TaskifyWatchWidgets/Info.plist;
@@ -1800,11 +1710,6 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		C10500000000000000000002 /* TaskifyWallet */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = B00000000000000000000600 /* XCLocalSwiftPackageReference "" */;
-			productName = TaskifyWallet;
-		};
 		R10000000000000000000012 /* TaskifyCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = B00000000000000000000600 /* XCLocalSwiftPackageReference "" */;

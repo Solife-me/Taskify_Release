@@ -201,7 +201,7 @@ struct TaskifyWatchChatIndex {
         case .unsupportedAttachment: "Attachment — open on iPhone"
         case .unsupportedMessage: "Message — open on iPhone"
         case .reaction: "Reaction \(message.content)"
-        case .text: message.content
+        case .text: TaskifyChatSafety.visibleText(message.content)
         }
     }
 

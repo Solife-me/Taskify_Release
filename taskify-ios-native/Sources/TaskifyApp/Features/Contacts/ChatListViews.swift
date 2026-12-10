@@ -210,7 +210,7 @@ struct DirectMessageThreadRow: View {
                 HStack(spacing: 8) {
                     if let preview = latestStructuredPreview, latestIsStructured {
                         Label(
-                            isBlocked ? "Blocked sender" : preview.text,
+                            isBlocked ? "Blocked sender" : TaskifyChatSafety.visibleText(preview.text),
                             systemImage: preview.systemImage
                         )
                             .font(.subheadline)
