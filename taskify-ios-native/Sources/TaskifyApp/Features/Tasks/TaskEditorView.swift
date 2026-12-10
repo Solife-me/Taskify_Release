@@ -1592,6 +1592,7 @@ struct TaskEditorView: View {
     private func reminderChoice(at index: Int) -> EarlyReminderChoice {
         guard reminders.indices.contains(index) else { return .none }
         let reminder = reminders[index]
+        if reminder.minutesBefore == 0 { return .atTimeOfEvent }
         if reminder.rawValue.hasPrefix("custom-") { return .custom }
         guard let minutes = reminder.minutesBefore, minutes > 0 else { return .legacy }
         return EarlyReminderChoice.standardChoices.first(where: { $0.minutesBefore == minutes }) ?? .custom
@@ -1603,7 +1604,13 @@ struct TaskEditorView: View {
         if EarlyReminderChoice.standardChoices.contains(choice) {
             return choice.label
         }
-        return reminders[index].label
+        let reminder = reminders[index]
+        if choice == .custom, let minutes = reminder.minutesBefore,
+           minutes > 0, minutes.isMultiple(of: CustomReminderUnit.month.minutes) {
+            let months = minutes / CustomReminderUnit.month.minutes
+            return months == 1 ? "1 month before" : "\(months) months before"
+        }
+        return reminder.label
     }
 
     private func reminderRowTitle(at index: Int) -> String {
@@ -1837,6 +1844,7 @@ private enum CustomRepeatUnit: String, CaseIterable, Identifiable {
 
 private enum EarlyReminderChoice: String, Identifiable {
     case none
+    case atTimeOfEvent
     case fiveMinutes
     case fifteenMinutes
     case thirtyMinutes
@@ -1845,13 +1853,13 @@ private enum EarlyReminderChoice: String, Identifiable {
     case oneDay
     case twoDays
     case oneWeek
-    case oneMonth
     case custom
     case legacy
 
     var id: String { rawValue }
 
     static let standardChoices: [EarlyReminderChoice] = [
+        .atTimeOfEvent,
         .fiveMinutes,
         .fifteenMinutes,
         .thirtyMinutes,
@@ -1860,11 +1868,11 @@ private enum EarlyReminderChoice: String, Identifiable {
         .oneDay,
         .twoDays,
         .oneWeek,
-        .oneMonth,
     ]
 
     var minutesBefore: Int? {
         switch self {
+        case .atTimeOfEvent: 0
         case .fiveMinutes: 5
         case .fifteenMinutes: 15
         case .thirtyMinutes: 30
@@ -1873,7 +1881,6 @@ private enum EarlyReminderChoice: String, Identifiable {
         case .oneDay: 1_440
         case .twoDays: 2_880
         case .oneWeek: 10_080
-        case .oneMonth: 43_200
         case .none, .custom, .legacy: nil
         }
     }
@@ -1881,6 +1888,7 @@ private enum EarlyReminderChoice: String, Identifiable {
     var label: String {
         switch self {
         case .none: "None"
+        case .atTimeOfEvent: "At time of event"
         case .fiveMinutes: "5 minutes before"
         case .fifteenMinutes: "15 minutes before"
         case .thirtyMinutes: "30 minutes before"
@@ -1889,7 +1897,6 @@ private enum EarlyReminderChoice: String, Identifiable {
         case .oneDay: "1 day before"
         case .twoDays: "2 days before"
         case .oneWeek: "1 week before"
-        case .oneMonth: "1 month before"
         case .custom: "Custom"
         case .legacy: "Multiple"
         }

@@ -633,8 +633,12 @@ final class ScrollPerformanceUITests: XCTestCase {
         XCTAssertTrue(reminderMenu.isHittable)
         reminderMenu.tap()
         XCTAssertTrue(app.buttons["5 minutes before"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["1 month before"].exists)
-        app.buttons["15 minutes before"].tap()
+        XCTAssertFalse(app.buttons["1 month before"].exists)
+        XCTAssertTrue(app.buttons["Custom"].exists)
+        let atTimeOfEvent = app.buttons["At time of event"]
+        XCTAssertTrue(atTimeOfEvent.exists)
+        atTimeOfEvent.tap()
+        XCTAssertTrue(reminderMenu.label.contains("At time of event"))
 
         let secondReminderMenu = app.buttons["task-editor-alert-menu-1"]
         for _ in 0..<3 where !secondReminderMenu.isHittable {
@@ -647,6 +651,7 @@ final class ScrollPerformanceUITests: XCTestCase {
         XCTAssertTrue(secondReminderMenu.label.localizedCaseInsensitiveContains("2nd Reminder"))
         secondReminderMenu.tap()
         XCTAssertTrue(app.buttons["30 minutes before"].waitForExistence(timeout: 3))
+        XCTAssertFalse(atTimeOfEvent.isEnabled)
         app.buttons["30 minutes before"].tap()
 
         let thirdReminderMenu = app.buttons["task-editor-alert-menu-2"]
