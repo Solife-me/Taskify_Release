@@ -141,6 +141,19 @@ const SCHEMA = `
     json TEXT NOT NULL
   );
 
+  -- Public replaceable bot command catalogs. Keyed by the NIP-33 address
+  -- 30078:<pubkey>:<d>; no per-user data is added.
+  CREATE TABLE IF NOT EXISTS public_lists (
+    address TEXT PRIMARY KEY,
+    pubkey TEXT NOT NULL,
+    identifier TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    json TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS public_lists_author ON public_lists(pubkey, identifier, created_at);
+
   -- The Watch task cache: only the public coordinate, the signed ciphertext event and when it was
   -- last observed. No account, device, relay or board-secret column, by design.
   CREATE TABLE IF NOT EXISTS task_events (
@@ -328,6 +341,14 @@ export class RelayStore {
         'DELETE FROM events WHERE author = ? AND id IN (SELECT value FROM json_each(?))',
       ),
 
+      publicList: statement('SELECT id, created_at FROM public_lists WHERE address = ?'),
+      deletePublicList: statement('DELETE FROM public_lists WHERE address = ?'),
+      insertPublicList: statement(`INSERT INTO public_lists
+        (address, pubkey, identifier, kind, id, created_at, json) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+      publicListsFor: statement(`SELECT json FROM public_lists
+        WHERE pubkey IN (SELECT value FROM json_each(?))
+          AND identifier IN (SELECT value FROM json_each(?))
+        ORDER BY rowid`),
       preference: statement('SELECT id, created_at FROM preferences WHERE pubkey = ?'),
       deletePreference: statement('DELETE FROM preferences WHERE pubkey = ?'),
       insertPreference: statement('INSERT INTO preferences (pubkey, id, created_at, json) VALUES (?, ?, ?, ?)'),
@@ -409,6 +430,7 @@ export class RelayStore {
       events: rows('events', 'sequence'),
       reports: rows('reports', 'sequence'),
       preferences: rows('preferences', 'pubkey'),
+      publicLists: rows('public_lists', 'address'),
       taskEvents: rows('task_events', 'coordinate'),
       pushJobs: rows('push_jobs', 'id'),
       previews: rows('previews', 'token'),
@@ -624,6 +646,31 @@ export class RelayStore {
       }
       return true
     })
+  }
+
+  async putReplaceablePublicEvent(event) {
+    const pubkey = event.pubkey.toLowerCase()
+    const identifier = event.tags.find((tag) => Array.isArray(tag) && tag[0] === 'd')?.[1]
+    const address = `${event.kind}:${pubkey}:${identifier}`
+    return this.transaction(() => {
+      const current = this.sql.publicList.get(address)
+      if (current && (
+        current.created_at > event.created_at
+        || (current.created_at === event.created_at && current.id <= event.id)
+      )) return false
+      this.sql.deletePublicList.run(address)
+      this.sql.insertPublicList.run(address, pubkey, identifier, event.kind, event.id,
+        event.created_at, JSON.stringify(event))
+      return true
+    })
+  }
+
+  publicEventsFor(authors = [], identifiers = []) {
+    const normalizedAuthors = [...new Set(authors.map((author) => author.toLowerCase()))]
+    const normalizedIdentifiers = [...new Set(identifiers)]
+    if (normalizedAuthors.length === 0 || normalizedIdentifiers.length === 0) return []
+    return this.sql.publicListsFor.all(JSON.stringify(normalizedAuthors),
+      JSON.stringify(normalizedIdentifiers)).map(row => parseStored(row.json)).filter(Boolean)
   }
 
   async putPreference(event) {

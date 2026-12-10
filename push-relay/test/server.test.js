@@ -506,6 +506,53 @@ test('public inbox-preference queries must name the accounts they want', async (
   assert.equal(found[2].id, preference.id)
 })
 
+test('authenticated kind 30078 command catalogs are replaceable and readable by named author', async (t) => {
+  const { store, port } = await serverForTest(t)
+  const authorKey = generateSecretKey()
+  const author = getPublicKey(authorKey)
+  const socket = await connectAndAuthenticate(port, authorKey)
+  t.after(() => socket.close())
+  const publish = async (event) => {
+    socket.send(JSON.stringify(['EVENT', event]))
+    return nextFrame(socket, (frame) => frame[0] === 'OK' && frame[1] === event.id)
+  }
+  const older = finalizeEvent({
+    kind: 30_078, created_at: 1_700_000_000, content: '',
+    tags: [['d', 'taskify-bot-commands'], ['command', 'old', 'Old command']],
+  }, authorKey)
+  assert.deepEqual((await publish(older)).slice(2), [true, 'saved'])
+  const newer = finalizeEvent({
+    kind: 30_078, created_at: 1_700_000_001, content: '',
+    tags: [['d', 'taskify-bot-commands'], ['command', 'new', 'New command', 'role:owner']],
+  }, authorKey)
+  assert.deepEqual((await publish(newer)).slice(2), [true, 'saved'])
+  assert.deepEqual((await publish(older)).slice(2), [true, 'duplicate: older replaceable event'])
+
+  const eose = nextFrame(socket, (frame) => frame[0] === 'EOSE' && frame[1] === 'catalog')
+  socket.send(JSON.stringify(['REQ', 'catalog', {
+    kinds: [30_078], authors: [author], '#d': ['taskify-bot-commands'], limit: 1,
+  }]))
+  const event = await nextFrame(socket, (frame) => frame[0] === 'EVENT' && frame[1] === 'catalog')
+  assert.equal(event[2].id, newer.id)
+  assert.match(event[2].tags[1][2], /New command/)
+  await eose
+
+  const otherKey = generateSecretKey()
+  const other = await connectAndAuthenticate(port, otherKey)
+  t.after(() => other.close())
+  const spoofed = finalizeEvent({ kind: 30_078, created_at: 1_700_000_002, content: '',
+    tags: [['d', 'taskify-bot-commands']] }, authorKey)
+  other.send(JSON.stringify(['EVENT', spoofed]))
+  const refused = await nextFrame(other, (frame) => frame[0] === 'OK' && frame[1] === spoofed.id)
+  assert.equal(refused[2], false)
+  assert.match(refused[3], /author must match authenticated pubkey/)
+  assert.equal(store.publicEventsFor([author], ['taskify-bot-commands']).length, 1)
+
+  socket.send(JSON.stringify(['REQ', 'everyone', { kinds: [30_078] }]))
+  const closed = await nextFrame(socket, (frame) => frame[1] === 'everyone')
+  assert.equal(closed[0], 'CLOSED')
+})
+
 test('gift wraps are stored only for accounts that use this relay', async (t) => {
   const { store, port } = await serverForTest(t)
   const sender = await connectAndAuthenticate(port, generateSecretKey())
@@ -688,7 +735,7 @@ test('an event the relay refuses anyway is refused before its signature is check
   }
   const now = Math.floor(Date.now() / 1000)
   assert.deepEqual(await refusal(forged({ kind: 1, created_at: now, tags: [], content: 'hi' })),
-    [false, 'restricted: only kinds 5, 1059, 1984, and 10050 are accepted'])
+    [false, 'restricted: only kinds 5, 1059, 1984, 10050, and 30078 are accepted'])
   assert.deepEqual(await refusal(forged({ kind: 1059, created_at: now, tags: [['p', 'e'.repeat(64)]], content: 'opaque' })),
     [false, 'restricted: recipient does not use this relay'])
   assert.deepEqual(await refusal({ ...forged({ kind: 10_050, created_at: now, tags: [], content: '' }), pubkey: 'f'.repeat(64) }),

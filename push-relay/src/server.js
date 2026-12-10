@@ -151,6 +151,20 @@ function isPublicPreferenceQuery(filters) {
     )
 }
 
+function isPublicCommandQuery(filters) {
+  return Array.isArray(filters)
+    && filters.length > 0
+    && filters.length <= 5
+    && filters.every((filter) =>
+      Array.isArray(filter?.kinds)
+      && filter.kinds.length === 1
+      && filter.kinds[0] === 30_078
+      && Array.isArray(filter.authors) && filter.authors.length > 0 && filter.authors.length <= 100
+      && Array.isArray(filter['#d']) && filter['#d'].length === 1
+      && filter['#d'][0] === 'taskify-bot-commands'
+    )
+}
+
 function boundedLimit(filters, maximum = 500) {
   return Math.min(
     maximum,
@@ -978,6 +992,25 @@ export function createTaskifyPushServer({
       if (stored) broadcastEvent(event)
       return stored ? 'saved' : 'duplicate: older replaceable event'
     }
+    if (event?.kind === 30_078) {
+      if (event.pubkey?.toLowerCase() !== state.authenticatedPubkey) {
+        throw new Error('restricted: command catalog author must match authenticated pubkey')
+      }
+      if (!Array.isArray(event.tags) || typeof event.content !== 'string'
+          || event.content !== ''
+          || event.tags.length < 2 || event.tags.length > 130
+          || Buffer.byteLength(JSON.stringify(event)) > 64 * 1024) {
+        throw new Error('invalid: command catalog is malformed or too large')
+      }
+      const identifiers = event.tags.filter((tag) => Array.isArray(tag) && tag[0] === 'd')
+      if (identifiers.length !== 1 || identifiers[0][1] !== 'taskify-bot-commands') {
+        throw new Error('invalid: command catalog d tag is invalid')
+      }
+      if (!verifyEvent(event)) throw new Error('invalid: event signature is invalid')
+      const stored = await store.putReplaceablePublicEvent(event)
+      if (stored) broadcastEvent(event)
+      return stored ? 'saved' : 'duplicate: older replaceable event'
+    }
     if (event?.kind === 1984) {
       if (event.pubkey !== state.authenticatedPubkey) {
         throw new Error('restricted: report author must match authenticated pubkey')
@@ -998,7 +1031,7 @@ export function createTaskifyPushServer({
       if (!verifyEvent(event)) throw new Error('invalid: event signature is invalid')
       return store.recordReport(event, wraps[0][1]) ? 'saved for operator review' : 'duplicate: report already stored'
     }
-    if (event?.kind !== 1059) throw new Error('restricted: only kinds 5, 1059, 1984, and 10050 are accepted')
+    if (event?.kind !== 1059) throw new Error('restricted: only kinds 5, 1059, 1984, 10050, and 30078 are accepted')
     const recipient = giftWrapRecipient(event)
     // Only accounts that registered a device or published their inbox preference here use
     // this relay; storing wraps for any other key would let anyone fill it.
@@ -1026,7 +1059,11 @@ export function createTaskifyPushServer({
       throw new Error('restricted: subscription limit exceeded')
     }
     let events
-    if (isPublicPreferenceQuery(filters)) {
+    if (isPublicCommandQuery(filters)) {
+      const authors = filters.flatMap((filter) => filter.authors ?? []).filter((author) => PUBLIC_KEY.test(author))
+      const identifiers = filters.flatMap((filter) => filter['#d'] ?? [])
+      events = store.publicEventsFor(authors, identifiers)
+    } else if (isPublicPreferenceQuery(filters)) {
       const authors = filters.flatMap((filter) => filter.authors ?? []).filter((author) => PUBLIC_KEY.test(author))
       events = store.preferencesFor(authors)
     } else {
