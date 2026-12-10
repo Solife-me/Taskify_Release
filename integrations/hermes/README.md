@@ -51,7 +51,7 @@ fallback) over operator-approved routes, with configurable fallback relays.
    - `NOSTR_DM_ROLES` — `npub=family,npub=friend` seed roles (persisted to
      `~/.hermes/nostr_roles.json`; `/role` DM commands update that file).
 4. Restart the gateway after installing, including when upgrading from 0.1.3.
-   Once 0.1.4 has connected, subsequent plugin reloads retain the live adapter's
+   Once 0.1.5 has connected, subsequent plugin reloads retain the live adapter's
    owner and approval delivery bindings.
 
 For someone you trust to work with the files Hermes can read, assign the family role
@@ -125,6 +125,19 @@ conversation. This preserves recent context across restarts. Attachment entries
 store their labels and captions for quoting. File contents and decryption keys
 stay out of this cache. It starts filling as the updated plugin sees messages.
 
+## Sending generated files
+
+Hermes exposes a `send_attachment` tool to the agent. Give it the absolute local path of a completed
+image, document, audio file, or video. The plugin encrypts the file, uploads it to
+`https://blossom.solife.me`, and sends the Taskify kind-15 file message in the current authenticated
+conversation. The agent does not need a chat ID or any Nostr event construction.
+
+The upload uses Blossom's standard retention policy by default. Set `protected=true` on the tool only
+when you explicitly want protected retention. For family users, each upload needs owner approval once
+because the tool publishes to an external storage service. Friend users cannot use it. If the file
+message fails after the blob upload, the tool returns the error so the agent can report it instead of
+claiming a file was attached.
+
 ## Taskify command menu
 
 On startup the adapter publishes a signed kind-30078 `taskify-bot-commands`
@@ -183,7 +196,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.1.4
+version=0.1.5
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

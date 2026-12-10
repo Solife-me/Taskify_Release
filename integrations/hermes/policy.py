@@ -73,6 +73,11 @@ def get_actor() -> Optional[str]:
     return _current_actor_context()[0]
 
 
+def get_conversation() -> str:
+    """The authenticated Nostr chat or group room for the current agent turn."""
+    return _current_actor_context()[2]
+
+
 def _current_actor_context():
     actor, owner, conversation, profile = _actor_context.get()
     if profile is not None and profile == _profile_key():
@@ -630,7 +635,11 @@ FRIEND_ALLOWED = {
 # Tools a `family` member may use freely (read/browse only).
 # These state-changing or resource-intensive tools require owner approval.
 FAMILY_MEDIA_APPROVAL_REQUIRED = {"image_generate", "vision_analyze", "video_analyze", "text_to_speech"}
-FAMILY_APPROVAL_REQUIRED = FAMILY_MEDIA_APPROVAL_REQUIRED | {
+# Uploading generated text or media to the public attachment service is a state-changing
+# network action, even though the task itself is encrypted. It remains one-time owner-approved
+# for family users and is not available through the web-only friend lane.
+FAMILY_ATTACHMENT_TOOLS = {"send_attachment"}
+FAMILY_APPROVAL_REQUIRED = FAMILY_MEDIA_APPROVAL_REQUIRED | FAMILY_ATTACHMENT_TOOLS | {
     "terminal",        # installs, deletes, anything on the VM
     "execute_code",
     "write_file",
@@ -654,6 +663,7 @@ _DISPLAY = {
     "vision_analyze": "analyze an image",
     "video_analyze": "analyze a video",
     "text_to_speech": "generate spoken audio",
+    "send_attachment": "upload a file to Blossom",
 }
 
 
@@ -719,9 +729,10 @@ class ApprovalProxy:
         self._prompt_fn = None       # fn(actor, conversation) -> the sender's latest message text
         self._resume_fn = None       # async fn(request_rec) -> continue the blocked turn
         self._request_fn = None      # async fn(owner, request_rec) -> send a request card
+        self._attachment_fn = None   # async fn(conversation, path, caption, protected) -> result
 
     def bind(self, loop, sender_fn, owner_fn, group_fn=None, group_lookup=None,
-             prompt_fn=None, resume_fn=None, request_fn=None) -> None:
+             prompt_fn=None, resume_fn=None, request_fn=None, attachment_fn=None) -> None:
         self._loop = loop
         self._sender_fn = sender_fn
         self._owner_fn = owner_fn
@@ -730,6 +741,7 @@ class ApprovalProxy:
         self._prompt_fn = prompt_fn
         self._resume_fn = resume_fn
         self._request_fn = request_fn
+        self._attachment_fn = attachment_fn
 
     def notify_request(self, rec: dict) -> None:
         self.notify_owner(_approval_dm_text(rec), room_id=rec.get("room_id", ""), request=rec)
@@ -763,6 +775,21 @@ class ApprovalProxy:
             fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
         except Exception:
             pass
+
+    def send_attachment(self, conversation: str, path: str, caption: str = "",
+                        protected: bool = False):
+        """Send a local file from this adapter's loop and return its SendResult.
+
+        The tool runs on the agent thread, while the Nostr client is owned by the
+        gateway loop. Returning the concrete result lets the model tell the user
+        whether the encrypted upload and relay delivery actually completed.
+        """
+        if not (self._loop and self._attachment_fn and conversation):
+            raise RuntimeError("The Nostr attachment sender is unavailable")
+        future = asyncio.run_coroutine_threadsafe(
+            self._attachment_fn(conversation, path, caption, protected), self._loop,
+        )
+        return future.result(timeout=180)
 
     def last_prompt(self, actor_hex: str, conversation: str) -> str:
         """The sender's most recent message text, so a page can show WHAT was asked."""
@@ -995,7 +1022,7 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         tool = parts[3].lower().strip()
         if not target:
             return f"Could not parse npub/hex: {parts[2]}"
-        standing_tools = FAMILY_APPROVAL_REQUIRED - FAMILY_MEDIA_APPROVAL_REQUIRED
+        standing_tools = FAMILY_APPROVAL_REQUIRED - FAMILY_MEDIA_APPROVAL_REQUIRED - FAMILY_ATTACHMENT_TOOLS
         if tool not in standing_tools:
             return f"Standing allowances are available for: {', '.join(sorted(standing_tools))}."
         _allowances().set(target, tool, granted=True)
@@ -1019,7 +1046,7 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         "allowances and unused approvals.\n"
         "/role friend <npub> — isolated chat: web + conversation only\n"
         "/role allow <npub> <tool> — let a family user use a gated tool without approval requests\n"
-        f"  (allowable tools: {', '.join(sorted(FAMILY_APPROVAL_REQUIRED - FAMILY_MEDIA_APPROVAL_REQUIRED))})\n"
+        f"  (allowable tools: {', '.join(sorted(FAMILY_APPROVAL_REQUIRED - FAMILY_MEDIA_APPROVAL_REQUIRED - FAMILY_ATTACHMENT_TOOLS))})\n"
         "/role deny <npub> <tool> — revoke a tool allowance\n"
         "/role remove <npub>"
     )

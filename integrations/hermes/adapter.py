@@ -188,10 +188,11 @@ PLATFORM_NAME = "nostr"
 # decryption-nonce (+x/size/dim/filename) with the blob URL as content.
 # Sources: taskify-pwa/src/lib/messengerAttachmentCrypto.ts + useDmSend.ts.
 BLOSSOM_SERVER = "https://blossom.solife.me"
+BLOSSOM_RETENTION = ("standard", "protected")
 
-# Voice-reply blobs are deleted from Blossom after this TTL by
-# ~/.hermes/scripts/nostr_blossom_sweep.py. Blossom itself has no
-# client-settable retention (see _record_expiring_blob).
+# Generated voice replies are also tracked by ~/.hermes/scripts/nostr_blossom_sweep.py
+# for local cleanup after this TTL. The Blossom retention policy is chosen independently
+# with the kind-24242 `retention` tag.
 AUDIO_BLOB_TTL_SECONDS = int(os.environ.get("NOSTR_AUDIO_BLOB_TTL", "86400"))
 
 _MIME_BY_EXT = {
@@ -684,6 +685,18 @@ class NostrDmAdapter(BasePlatformAdapter):
                 def _is_known_room(cid: str):
                     return self._groups.rooms.get(cid) if self._groups else None
                 approval_proxy = _role_policy.ApprovalProxy()
+                async def _send_attachment(conversation, path, caption, protected):
+                    room_id = (conversation or "").strip().lower()
+                    if self._groups is not None and room_id in self._groups.rooms:
+                        return await self._send_file_msg(
+                            room_id, path, caption or None, None, group=True,
+                            retention="protected" if protected else "standard",
+                        )
+                    return await self.send_document(
+                        room_id, path, caption=caption or None,
+                        retention="protected" if protected else "standard",
+                    )
+
                 approval_proxy.bind(
                     loop,
                     lambda chat_id, text: self.send(chat_id, text[:MAX_MESSAGE_LENGTH]),
@@ -693,6 +706,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                     prompt_fn=lambda actor, conversation: self._last_prompt.get((actor, conversation)),
                     resume_fn=self._resume_family_request,
                     request_fn=self._send_family_approval,
+                    attachment_fn=_send_attachment,
                 )
             except Exception as e:
                 log.warning("[nostr-dm] approval proxy not bound: %s", e)
@@ -1774,9 +1788,17 @@ class NostrDmAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
     # outbound media (kind-15 file messages, Taskify/0xchat-compatible)
     # ------------------------------------------------------------------
-    async def _upload_blossom(self, ct: bytes, ct_sha256: str, timeout: int = 120) -> str:
-        """PUT raw AES-GCM ciphertext to the Blossom server; returns the blob URL."""
-        auth_tags = [["t", "upload"], ["x", ct_sha256],
+    async def _upload_blossom(self, ct: bytes, ct_sha256: str, timeout: int = 120,
+                              retention: str = "standard") -> str:
+        """PUT raw AES-GCM ciphertext to Blossom; returns the blob URL.
+
+        The kind-24242 ``retention`` tag selects the BUD-06 standard policy,
+        which is the default, or its protected policy. The ``expiration`` tag
+        limits only this upload authorization, never the stored blob.
+        """
+        if retention not in BLOSSOM_RETENTION:
+            raise ValueError("Blossom retention must be 'standard' or 'protected'")
+        auth_tags = [["t", "upload"], ["x", ct_sha256], ["retention", retention],
                      ["expiration", str(int(time.time()) + 86400)]]
         unsigned = (ns.EventBuilder(ns.Kind(24242), "Upload Blob")
                     .tags([ns.Tag.parse(t) for t in auth_tags])
@@ -1815,12 +1837,11 @@ class NostrDmAdapter(BasePlatformAdapter):
     def _record_expiring_blob(self, ct_sha256: str) -> None:
         """Append an uploaded audio blob to the local expiry ledger.
 
-        Blossom offers no client-settable retention: a kind-24242 ``expiration`` tag expires the
-        AUTH TOKEN only (BUD-11), server retention is a policy the server merely advertises via
-        an optional ``Sunset`` header (BUD-01), and blossom.solife.me does not implement
-        ``/list`` (verified 404), so an uploaded voice blob is otherwise unreachable forever.
-        ``DELETE /<sha256>`` IS supported (verified 204), so the sweeper replays these hashes.
-        Best-effort: a ledger write failure must never fail the send.
+        The kind-24242 ``expiration`` tag applies only to the upload AUTH token. The
+        ``retention`` tag chooses Blossom's standard or protected policy. Generated voice
+        replies are intentionally transient, so their hashes are also recorded here and
+        replayed through the supported ``DELETE /<sha256>`` endpoint. Best-effort: a ledger
+        write failure must never fail the send.
         """
         ledger = os.path.join(
             os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes")),
@@ -1857,7 +1878,8 @@ class NostrDmAdapter(BasePlatformAdapter):
     async def _send_file_msg(self, chat_id: str, path: str, caption: Optional[str],
                              reply_to: Optional[str], group: bool,
                              file_name: Optional[str] = None,
-                             expire_after_ttl: bool = False) -> SendResult:
+                             expire_after_ttl: bool = False,
+                             retention: str = "standard") -> SendResult:
         """Shared kind-15 file-message sender (DM or group fanout)."""
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _GCM
         try:
@@ -1878,14 +1900,11 @@ class NostrDmAdapter(BasePlatformAdapter):
             key, iv = os.urandom(32), os.urandom(16)
             ct = _GCM(key).encrypt(iv, pt, None)
             ct_sha = hashlib.sha256(ct).hexdigest()
-            url = await self._upload_blossom(ct, ct_sha)
+            url = await self._upload_blossom(ct, ct_sha, retention=retention)
             mime = _mimetype_for(file_name or path)
             fname = file_name or os.path.basename(path)
-            # Blossom has no client-requestable retention (the kind-24242 `expiration` tag is
-            # only the auth-token TTL), and this server does not implement /list, so an uploaded
-            # voice blob is unreachable forever once sent. Only TTS voice replies opt into the
-            # expiry ledger: photos, documents and any audio sent as a FILE are left to the
-            # server's own retention policy.
+            # The retention tag chooses the server policy. Voice replies additionally use the
+            # local expiry ledger because their generated audio is transient by design.
             if expire_after_ttl and _is_audio_mime(mime):
                 self._record_expiring_blob(ct_sha)
             extra_tags = self._k15_tags(path, mime, key, iv, ct_sha, len(pt))
@@ -1928,14 +1947,17 @@ class NostrDmAdapter(BasePlatformAdapter):
                               metadata: Optional[Dict[str, Any]] = None, **kwargs) -> SendResult:
         mt = _mimetype_for(image_path)
         if _is_image_mime(mt):
-            return await self._send_file_msg(chat_id, image_path, caption, reply_to, group=False)
+            return await self._send_file_msg(chat_id, image_path, caption, reply_to, group=False,
+                                             retention=kwargs.get("retention", "standard"))
         return await self.send_document(
-            chat_id, image_path, caption=caption, reply_to=reply_to, metadata=metadata)
+            chat_id, image_path, caption=caption, reply_to=reply_to, metadata=metadata,
+            retention=kwargs.get("retention", "standard"))
 
     async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None,
                          metadata: Optional[Dict[str, Any]] = None, **kwargs) -> SendResult:
-        return await self._send_file_msg(chat_id, video_path, caption, reply_to, group=False)
+        return await self._send_file_msg(chat_id, video_path, caption, reply_to, group=False,
+                                         retention=kwargs.get("retention", "standard"))
 
     async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None,
@@ -1972,7 +1994,8 @@ class NostrDmAdapter(BasePlatformAdapter):
                             file_name: Optional[str] = None, reply_to: Optional[str] = None,
                             metadata: Optional[Dict[str, Any]] = None, **kwargs) -> SendResult:
         return await self._send_file_msg(chat_id, file_path, caption, reply_to, group=False,
-                                         file_name=file_name)
+                                         file_name=file_name,
+                                         retention=kwargs.get("retention", "standard"))
 
     async def send_group(self, room_id: str, content: str, reply_to: Optional[str] = None,
                          metadata: Optional[Dict[str, Any]] = None) -> SendResult:
@@ -2080,6 +2103,11 @@ def register(ctx) -> None:
         register_audiobook_tool(ctx)
     except Exception as e:
         log.warning("[nostr-dm] audiobook_request tool not registered: %s", e)
+    try:
+        from .attachment_tools import register_attachment_tool
+        register_attachment_tool(ctx)
+    except Exception as e:
+        log.warning("[nostr-dm] send_attachment tool not registered: %s", e)
     ctx.register_platform(
         name=PLATFORM_NAME,
         label="Nostr (NIP-17 DM)",
