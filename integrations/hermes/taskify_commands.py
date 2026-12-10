@@ -87,6 +87,34 @@ def command_tags(registry, available):
     ]
 
 
+def permission_commands(role, allowed, family_commands=(), registry=()):
+    """Names allowed in an authenticated role receipt.
+
+    The public catalog includes plugin-local commands that do not exist in the
+    Hermes registry, so the receipt must union them with the gateway-backed
+    commands. Preserve catalog order while deduplicating display names.
+    """
+    names = []
+
+    def add(name):
+        if name not in names:
+            names.append(name)
+
+    for name, _ in LOCAL_COMMANDS:
+        add(name)
+    for name, _ in (OWNER_COMMANDS if role == "owner" else ()):
+        add(name)
+    if role == "family":
+        for name, canonical, _, _ in family_commands:
+            if allowed(canonical):
+                add(name)
+    elif role == "owner":
+        for command in registry:
+            if re.fullmatch(r"[a-z0-9_]{1,32}", command.name) and allowed(command.name):
+                add(command.name)
+    return names
+
+
 def permission_tags(role, commands):
     return [PERMISSION_RESPONSE, ["role", role], *(
         ["command", name] for name in commands

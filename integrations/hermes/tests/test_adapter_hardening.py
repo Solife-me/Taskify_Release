@@ -562,7 +562,9 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(["taskify-bot-command-permissions", "v1", "response"], tags)
         self.assertIn(["role", "family"], tags)
         permitted = [tag[1] for tag in tags if tag[0] == "command"]
-        self.assertEqual(permitted, ["sessions", "resume", "usage"])
+        self.assertEqual(permitted, ["whoami", "commands", "command_permissions",
+                                     "sessions", "resume", "usage"])
+        self.assertEqual(permitted.count("resume"), 1)
         self.assertNotIn("role", permitted)
 
     async def test_group_reaction_dispatches_only_for_bot_target(self):

@@ -981,14 +981,12 @@ class NostrDmAdapter(BasePlatformAdapter):
         invocation = content.strip().split(maxsplit=1)[0].lower()
         if invocation == "/command_permissions":
             from hermes_cli.commands import COMMAND_REGISTRY
-            if role == "family":
-                names = [name for name, canonical, _, _ in _role_policy.FAMILY_DM_COMMANDS
-                         if self._gateway_command_allowed(sender, canonical)]
-            elif role == "owner":
-                names = [entry.name for entry in COMMAND_REGISTRY
-                         if self._gateway_command_allowed(sender, entry.name)]
-            else:
-                names = []
+            names = _taskify.permission_commands(
+                role,
+                lambda canonical: self._gateway_command_allowed(sender, canonical),
+                _role_policy.FAMILY_DM_COMMANDS if _role_policy is not None else (),
+                COMMAND_REGISTRY,
+            )
             await self.send(sender, "Your authenticated command permissions are ready.",
                             reply_to=rid, link_reply=True,
                             additional_tags=_taskify.permission_tags(role, names))

@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from taskify_commands import PickerMenus, command_menu, command_tags, model_listing, session_options
+from taskify_commands import (
+    PickerMenus, command_menu, command_tags, model_listing, permission_commands, session_options,
+)
 
 
 class TaskifyCommandTests(unittest.TestCase):
@@ -30,6 +32,26 @@ class TaskifyCommandTests(unittest.TestCase):
         self.assertEqual(roles["role"], ["role:owner"])
         self.assertEqual(roles["sessions"], ["role:owner", "role:family"])
         self.assertEqual(roles["command_permissions"], ["role:owner", "role:family", "role:friend"])
+
+    def test_permission_receipt_includes_plugin_local_commands_and_deduplicates(self):
+        registry = [
+            SimpleNamespace(name="model", description="Model"),
+            SimpleNamespace(name="resume", description="Resume"),
+            SimpleNamespace(name="cli", description="CLI only"),
+        ]
+        family = (("sessions", "resume", "Sessions", ""),
+                  ("resume", "resume", "Resume", "<id>"),
+                  ("status", "status", "Status", ""))
+        allowed = lambda name: name in {"model", "resume", "status"}
+        owner = permission_commands("owner", allowed, family, registry)
+        family_names = permission_commands("family", allowed, family, registry)
+        for name in ("commands", "command_permissions", "whoami", "role", "pending", "approve", "deny"):
+            self.assertIn(name, owner)
+        for name in ("commands", "command_permissions", "whoami", "sessions", "resume", "status"):
+            self.assertIn(name, family_names)
+        self.assertEqual(family_names.count("resume"), 1)
+        self.assertEqual(owner.count("model"), 1)
+        self.assertNotIn("cli", owner)
 
     def test_private_menu_only_names_permitted_commands(self):
         registry = [
