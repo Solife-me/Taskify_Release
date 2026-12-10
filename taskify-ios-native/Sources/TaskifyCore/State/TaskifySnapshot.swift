@@ -633,8 +633,27 @@ public struct TaskifySnapshot: Codable, Equatable, Sendable {
         return true
     }
 
+    public func isCompoundChildBoard(_ boardID: String) -> Bool {
+        guard let child = boards.first(where: { $0.id == boardID && $0.kind == .list }) else { return false }
+        return boards.contains { parent in
+            parent.kind == .compound && parent.children.contains(where: child.matchesReference)
+        }
+    }
+
     @discardableResult
     public mutating func deleteBoard(boardID: String) -> BoardDeletionResult? {
+        guard isCompoundChildBoard(boardID) else { return deleteBoardAndTasks(boardID: boardID) }
+        guard let index = boards.firstIndex(where: { $0.id == boardID && !$0.hidden }) else { return nil }
+
+        // Keep the real board available for its compound parents. Linked stubs are also archived.
+        boards[index].hidden = true
+        boards[index].archived = false
+        repairSelection()
+        return BoardDeletionResult(deletedBoardID: boardID, deletedTaskIDs: [], updatedCompoundBoardIDs: [])
+    }
+
+    @discardableResult
+    mutating func deleteBoardAndTasks(boardID: String) -> BoardDeletionResult? {
         guard let boardIndex = boards.firstIndex(where: {
             $0.id == boardID && !$0.hidden && $0.kind != .bible
         }) else { return nil }

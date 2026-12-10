@@ -1,3 +1,4 @@
+import { isCompoundOnlyBoard } from "./boardContracts.js";
 const MAX_SYNCED_BOARD_TOMBSTONES = 500;
 function normalizeBoardNostrId(value) {
     if (typeof value !== "string")
@@ -129,10 +130,13 @@ export function mergeBackupBoards(options) {
             const patched = { ...existing, id: existing.id || entryId || nostrId || existing.nostr?.boardId || existing.id, nostr: { boardId: existing.nostr?.boardId || nostrId, relays } };
             if (incomingOrder !== undefined)
                 patched.order = incomingOrder;
-            if (typeof entry.archived === "boolean")
-                patched.archived = entry.archived;
-            if (typeof entry.hidden === "boolean")
-                patched.hidden = entry.hidden;
+            const incomingLinkedPlaceholder = entry.hidden === true && entry.archived === true;
+            if (!isCompoundOnlyBoard(existing) || !incomingLinkedPlaceholder) {
+                if (typeof entry.archived === "boolean")
+                    patched.archived = entry.archived;
+                if (typeof entry.hidden === "boolean")
+                    patched.hidden = entry.hidden;
+            }
             const name = typeof entry.name === "string" ? entry.name.trim() : "";
             if (name && existing.name === "Shared Board")
                 patched.name = name;

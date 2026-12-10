@@ -39,6 +39,17 @@ export function compoundChildMatchesBoard(childId: string, board: Board): boolea
   return childId === board.id || (!!board.nostr?.boardId && childId === board.nostr.boardId);
 }
 
+export function isCompoundChildBoard(board: Board, boards: Board[]): boolean {
+  return board.kind === "lists" && boards.some((parent) =>
+    parent.kind === "compound" && parent.children.some((child) => compoundChildMatchesBoard(child, board)),
+  );
+}
+
+export function isCompoundOnlyBoard(board: Pick<Board, "kind" | "hidden" | "archived">): boolean {
+  // A linked placeholder is archived. An explicit removal from standalone boards is not.
+  return board.kind === "lists" && board.hidden === true && board.archived === false;
+}
+
 export function normalizeCompoundChildId(boards: Board[], childId: string): string {
   const match = findBoardByCompoundChildId(boards, childId);
   return match ? match.id : childId;

@@ -50,8 +50,10 @@ test("adds to the chosen board and nondefault list, resetting list selection whe
   await submit();
   expect(onConfirm).toHaveBeenLastCalledWith({ boardId: "home", columnId: "todo" });
 });
-test("resolves combined lists to their source boards, including shared board aliases", async () => {
-  const { onConfirm } = await render("all");
+test("resolves combined lists by shared board ID when the source has no standalone entry", async () => {
+  const compoundOnly = boards.map((board) => board.id === "work" ? { ...board, hidden: true, archived: false } : board);
+  const { onConfirm } = await render("all", compoundOnly);
+  expect([...document.querySelectorAll("select")[0].options].map((option) => option.value)).not.toContain("work");
   await select(1, JSON.stringify(["work", "later"]));
   await submit();
   expect(onConfirm).toHaveBeenCalledWith({ boardId: "work", columnId: "later" });

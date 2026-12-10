@@ -305,6 +305,11 @@ struct MacBoardEditor: View {
     @State private var relays = ""
     @State private var error: String?
     private var current: Board? { board.flatMap { model.board(withID: $0.id) } }
+    private var isCompoundChild: Bool {
+        guard let current else { return false }
+        return model.snapshot.isCompoundChildBoard(current.id)
+    }
+
     var body: some View {
         VStack {
             HStack {
@@ -393,17 +398,31 @@ struct MacBoardEditor: View {
                         }
                     }
                 }
-                if let current {
-                    Section { Button("Delete Board…", role: .destructive) { deletingBoard = true } }
+                if current != nil {
+                    Section {
+                        Button(isCompoundChild ? "Remove Standalone Board…" : "Delete Board…", role: .destructive) {
+                            deletingBoard = true
+                        }
+                    }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }.formStyle(.grouped)
         }.frame(width: 560, height: 620).onAppear { if let board { name = board.name; kind = board.kind; relays = board.effectiveRelayURLs.joined(separator: ", ") } }
-        .confirmationDialog("Delete this board and its tasks?", isPresented: $deletingBoard) {
+        .confirmationDialog(
+            isCompoundChild ? "Remove standalone board?" : "Delete this board and its tasks?",
+            isPresented: $deletingBoard
+        ) {
             if let board {
-                Button("Delete Board", role: .destructive) { if model.deleteBoard(boardID: board.id) { dismiss() } else { error = "The board could not be deleted." } }
+                Button(isCompoundChild ? "Remove Standalone Board" : "Delete Board", role: .destructive) {
+                    if model.deleteBoard(boardID: board.id) { dismiss() }
+                    else { error = "The board could not be removed." }
+                }
             }
             Button("Cancel", role: .cancel) {}
+        } message: {
+            if isCompoundChild {
+                Text("The board and its tasks will stay in your compound boards.")
+            }
         }
         .confirmationDialog(deletingColumn.map { "Delete “\($0.name)”?" } ?? "",
             isPresented: Binding(get: { deletingColumn != nil }, set: { if !$0 { deletingColumn = nil } }), presenting: deletingColumn) { column in

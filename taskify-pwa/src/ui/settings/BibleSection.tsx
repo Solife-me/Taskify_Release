@@ -1,5 +1,6 @@
 // @ts-nocheck
 import React, { useState, useEffect, useMemo } from "react";
+import { isCompoundOnlyBoard } from "taskify-core";
 import type { Settings } from "../../domains/tasks/settingsTypes";
 import type { Board, Weekday } from "../../domains/tasks/taskTypes";
 import type { ScriptureMemoryFrequency, ScriptureMemorySort } from "../../domains/scripture/scriptureTypes";
@@ -23,7 +24,7 @@ export function BibleSection({
   const [fastingPerMonthDraft, setFastingPerMonthDraft] = useState(() => String(settings.fastingRemindersPerMonth));
 
   const availableMemoryBoards = useMemo(
-    () => boards.filter((board) => !board.archived && board.kind !== "bible"),
+    () => boards.filter((board) => !board.archived && !isCompoundOnlyBoard(board) && board.kind !== "bible"),
     [boards],
   );
   const defaultScriptureMemoryBoardId = useMemo(

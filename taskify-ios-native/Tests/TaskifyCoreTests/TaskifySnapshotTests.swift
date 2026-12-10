@@ -444,7 +444,7 @@ final class TaskifySnapshotTests: XCTestCase {
         XCTAssertFalse(snapshot.visibleBoards.contains(where: { $0.id == projects.id }))
     }
 
-    func testDeletingBoardRemovesItsTasksAndCompoundReferences() throws {
+    func testRemovingCompoundChildFromStandaloneBoardsPreservesItsTasksAndMemberships() throws {
         var snapshot = TaskifySnapshot.empty
         let projects = try XCTUnwrap(snapshot.createListBoard(name: "Projects"))
         let home = try XCTUnwrap(snapshot.createListBoard(name: "Home"))
@@ -454,7 +454,7 @@ final class TaskifySnapshotTests: XCTestCase {
         ))
         let projectColumn = try XCTUnwrap(projects.columns.first)
         let projectTask = try XCTUnwrap(snapshot.addTask(
-            title: "Remove with board",
+            title: "Keep in compound board",
             boardID: projects.id,
             columnID: projectColumn.id,
             dueDate: nil
@@ -466,14 +466,32 @@ final class TaskifySnapshotTests: XCTestCase {
             dueDate: nil
         ))
 
+        let second = try XCTUnwrap(snapshot.createCompoundBoard(name: "Work", childBoardIDs: [projects.id]))
+        snapshot.selectBoard(projects.id)
+        var otherDevice = snapshot
+
         let result = try XCTUnwrap(snapshot.deleteBoard(boardID: projects.id))
 
-        XCTAssertEqual(result.deletedBoardID, projects.id)
-        XCTAssertEqual(result.deletedTaskIDs, [projectTask.id])
-        XCTAssertEqual(result.updatedCompoundBoardIDs, [compound.id])
-        XCTAssertFalse(snapshot.boards.contains(where: { $0.id == projects.id }))
-        XCTAssertFalse(snapshot.tasks.contains(where: { $0.id == projectTask.id }))
-        XCTAssertEqual(snapshot.compoundChildBoards(for: compound.id).map(\.id), [home.id])
+        XCTAssertTrue(result.deletedTaskIDs.isEmpty)
+        XCTAssertTrue(result.updatedCompoundBoardIDs.isEmpty)
+        XCTAssertFalse(snapshot.visibleBoards.contains(where: { $0.id == projects.id }))
+        XCTAssertNotEqual(snapshot.selectedBoardID, projects.id)
+        XCTAssertTrue(snapshot.tasks.contains(where: { $0.id == projectTask.id }))
+        XCTAssertTrue(snapshot.boardsForSync.contains(where: { $0.id == projects.id }))
+        XCTAssertEqual(snapshot.compoundChildBoards(for: compound.id).map(\.id), [projects.id, home.id])
+        XCTAssertEqual(snapshot.compoundChildBoards(for: second.id).map(\.id), [projects.id])
+
+        let restored = try JSONDecoder().decode(TaskifySnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(restored.compoundChildBoards(for: compound.id).map(\.id), [projects.id, home.id])
+        XCTAssertFalse(restored.visibleBoards.contains(where: { $0.id == projects.id }))
+
+        let backup = NostrAppBackupPayload(timestamp: 1, boards: []).updatingNativeBoards(
+            restored.boards, timestamp: 2
+        )
+        otherDevice.mergePWAAccountBackup(backup)
+        XCTAssertFalse(otherDevice.visibleBoards.contains(where: { $0.id == projects.id }))
+        XCTAssertEqual(otherDevice.compoundChildBoards(for: compound.id).map(\.id), [projects.id, home.id])
+        XCTAssertTrue(otherDevice.tasks.contains(where: { $0.id == projectTask.id }))
     }
 
     func testDeletingOnlyVisibleBoardRepairsTheWorkspace() throws {

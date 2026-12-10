@@ -1,9 +1,11 @@
 import { useState, useEffect, useMemo, useRef, type Dispatch, type DragEvent, type SetStateAction } from "react";
 import type { Board, Task } from "../../domains/tasks/taskTypes";
-import { compoundChildMatchesBoard, withBoardOrder } from "../../domains/tasks/boardUtils";
+import { isCompoundChildBoard, isCompoundOnlyBoard } from "taskify-core";
+import { withBoardOrder } from "../../domains/tasks/boardUtils";
 import { useToast } from "../../context/ToastContext";
 import { Modal } from "../Modal";
 import { DEFAULT_NOSTR_RELAYS } from "../../lib/relays";
+import { removeManagedBoard } from "./removeManagedBoard";
 import { BIBLE_BOARD_ID, BOARD_ID_REGEX } from "./settingsConstants";
 
 export function BoardsSection({
@@ -41,8 +43,8 @@ export function BoardsSection({
   const boardListRef = useRef<HTMLUListElement>(null);
   const [boardListMaxHeight, setBoardListMaxHeight] = useState<number | null>(null);
 
-  const unarchivedBoards = useMemo(() => boards.filter(b => !b.archived), [boards]);
-  const archivedBoards = useMemo(() => boards.filter(b => b.archived), [boards]);
+  const unarchivedBoards = useMemo(() => boards.filter(b => !b.archived && !(b.kind === "lists" && b.hidden)), [boards]);
+  const archivedBoards = useMemo(() => boards.filter(b => b.archived && !(b.kind === "lists" && b.hidden)), [boards]);
 
   // ─── ResizeObserver for board list height ─────────────────────────────────
   useEffect(() => {
@@ -150,7 +152,7 @@ export function BoardsSection({
     if (id === BIBLE_BOARD_ID) return;
     const board = boards.find(x => x.id === id);
     if (!board || board.archived) return;
-    const remainingUnarchived = boards.filter(b => b.id !== id && !b.archived);
+    const remainingUnarchived = boards.filter(b => b.id !== id && !b.archived && !isCompoundOnlyBoard(b));
     if (remainingUnarchived.length === 0) {
       alert("At least one board must remain unarchived.");
       return;
@@ -170,31 +172,7 @@ export function BoardsSection({
 
   function deleteBoard(id: string) {
     if (shouldReloadForNavigation()) return;
-    if (id === BIBLE_BOARD_ID) return;
-    const b = boards.find(x => x.id === id);
-    if (!b) return;
-    if (!confirm(`Delete board "${b.name}"? This will also remove its tasks.`)) return;
-    const updatedCompounds: Board[] = [];
-    setBoards(prev => {
-      const filtered = prev.filter(x => x.id !== id);
-      const cleaned = filtered.map((board) => {
-        if (board.kind !== "compound" || !b) return board;
-        const remainingChildren = board.children.filter((child) => !compoundChildMatchesBoard(child, b));
-        if (remainingChildren.length === board.children.length) return board;
-        const nb: Board = { ...board, children: remainingChildren };
-        if (nb.nostr) updatedCompounds.push(nb);
-        return nb;
-      });
-      if (currentBoardId === id) {
-        const newId = cleaned[0]?.id || "";
-        changeBoard(newId);
-      }
-      return withBoardOrder(cleaned);
-    });
-    updatedCompounds.forEach((board) => {
-      setTimeout(() => onBoardChanged(board.id, { board }), 0);
-    });
-    setTasks(prev => prev.filter(t => t.boardId !== id));
+    removeManagedBoard({ id, boards, setBoards, setTasks, currentBoardId, changeBoard, onBoardChanged });
   }
 
   function reorderBoards(dragId: string, targetId: string, before: boolean) {
@@ -378,7 +356,7 @@ export function BoardsSection({
                         deleteBoard(b.id);
                       }}
                     >
-                      Delete
+                      {isCompoundChildBoard(b, boards) ? "Remove" : "Delete"}
                     </button>
                   </div>
                 </li>
@@ -392,7 +370,7 @@ export function BoardsSection({
 }
 
 function isReorderableBoard(board: Board): boolean {
-  return !board.archived && board.kind !== "bible";
+  return !board.archived && board.kind !== "bible" && !(board.kind === "lists" && board.hidden);
 }
 
 function HiddenBoardIcon() {

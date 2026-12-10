@@ -29,6 +29,8 @@ import {
   ISO_DATE_PATTERN,
   compressedToRawHex,
   isExternalCalendarEvent,
+  isCompoundChildBoard,
+  isCompoundOnlyBoard,
   isListLikeBoard,
   normalizeReminderTime,
   reminderPresetIdForMode,
@@ -511,7 +513,7 @@ export default function App() {
     const requested = boards.find(
       (board) => board.id === appRoute.boardId || board.nostr?.boardId === appRoute.boardId,
     );
-    if (!requested || requested.id === currentBoardId) return;
+    if (!requested || requested.id === currentBoardId || isCompoundOnlyBoard(requested)) return;
     setCurrentBoardIdState(requested.id);
   }, [appRoute, boards, currentBoardId, setCurrentBoardIdState]);
 
@@ -521,7 +523,7 @@ export default function App() {
   }, [appRoute, appRouter, currentBoardId]);
 
   useEffect(() => {
-    if (!currentBoardId || boards.some((board) => board.id === currentBoardId)) return;
+    if (!currentBoardId || boards.some((board) => board.id === currentBoardId && !isCompoundOnlyBoard(board))) return;
     const fallback = boards.find((board) => !board.archived && !board.hidden);
     setCurrentBoardIdState(fallback?.id ?? "");
     if (appRoute.page === "boards") {
@@ -4295,7 +4297,8 @@ export default function App() {
       const title = payload?.title?.trim();
       if (!title) return null;
       const targetBoard = boards.find((board) => board.id === destination.boardId);
-      if (!targetBoard || targetBoard.archived || targetBoard.hidden) return null;
+      if (!targetBoard || (targetBoard.archived && !targetBoard.hidden)) return null;
+      if (targetBoard.hidden && !isCompoundChildBoard(targetBoard, visibleBoards)) return null;
       if (targetBoard.kind !== "week" && targetBoard.kind !== "lists") return null;
       if (targetBoard.kind === "lists" && !targetBoard.columns.some((column) => column.id === destination.columnId)) return null;
       const boardId = targetBoard.id;
@@ -4382,6 +4385,7 @@ export default function App() {
     },
     [
       boards,
+      visibleBoards,
       tasks,
       formatSenderLabel,
       nostrPK,

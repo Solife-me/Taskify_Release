@@ -1,7 +1,9 @@
 // @ts-nocheck
+import { isCompoundChildBoard, isCompoundOnlyBoard } from "taskify-core";
 import { localEventSigner } from "taskify-runtime-nostr";
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Modal } from "../Modal";
+import { removeManagedBoard } from "./removeManagedBoard";
 import { useToast } from "../../context/ToastContext";
 import {
   compoundChildMatchesBoard,
@@ -227,7 +229,7 @@ export function ManageBoardModal({
     if (id === BIBLE_BOARD_ID) return;
     const b = boards.find(x => x.id === id);
     if (!b || b.archived) return;
-    const remainingUnarchived = boards.filter(x => x.id !== id && !x.archived);
+    const remainingUnarchived = boards.filter(x => x.id !== id && !x.archived && !isCompoundOnlyBoard(x));
     if (remainingUnarchived.length === 0) {
       alert("At least one board must remain unarchived.");
       return;
@@ -468,32 +470,9 @@ export function ManageBoardModal({
 
   function deleteBoard(id: string) {
     if (shouldReloadForNavigation()) return;
-    if (id === BIBLE_BOARD_ID) return;
-    const b = boards.find(x => x.id === id);
-    if (!b) return;
-    if (!confirm(`Delete board "${b.name}"? This will also remove its tasks.`)) return;
-    const updatedCompounds: Board[] = [];
-    setBoards(prev => {
-      const filtered = prev.filter(x => x.id !== id);
-      const cleaned = filtered.map((brd) => {
-        if (brd.kind !== "compound" || !b) return brd;
-        const remainingChildren = brd.children.filter((child) => !compoundChildMatchesBoard(child, b));
-        if (remainingChildren.length === brd.children.length) return brd;
-        const nb: Board = { ...brd, children: remainingChildren };
-        if (nb.nostr) updatedCompounds.push(nb);
-        return nb;
-      });
-      if (currentBoardId === id) {
-        const newId = cleaned[0]?.id || "";
-        changeBoard(newId);
-      }
-      return withBoardOrder(cleaned);
-    });
-    updatedCompounds.forEach((brd) => {
-      setTimeout(() => onBoardChanged(brd.id, { board: brd }), 0);
-    });
-    setTasks(prev => prev.filter(t => t.boardId !== id));
-    onClose();
+    if (removeManagedBoard({ id, boards, setBoards, setTasks, currentBoardId, changeBoard, onBoardChanged })) {
+      onClose();
+    }
   }
 
   // ─── Inner components ──────────────────────────────────────────────────────
@@ -971,7 +950,7 @@ export function ManageBoardModal({
               <button className="accent-button button-sm pressable w-full justify-center" onClick={()=>{onShareBoard(board.id, showAdvanced ? relaysCsv : ""); setRelaysCsv('');}}>Share this board</button>
             </>
           )}
-          <button className="ghost-button button-sm pressable text-rose-400 mt-2 w-full justify-center" onClick={()=>deleteBoard(board.id)}>Delete board</button>
+          <button className="ghost-button button-sm pressable text-rose-400 mt-2 w-full justify-center" onClick={()=>deleteBoard(board.id)}>{isCompoundChildBoard(board, boards) ? "Remove standalone board" : "Delete board"}</button>
         </div>
       </div>
     </Modal>

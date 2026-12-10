@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sanitizeSettingsForNostrBackup, buildNostrBackupSnapshot, mergeBackupBoards } from "../dist/backupContracts.js";
+import { sanitizeSettingsForNostrBackup, buildNostrBackupSnapshot, mergeBackupBoards, type BackupBoardLike } from "../dist/backupContracts.js";
 
 test("sanitizeSettingsForNostrBackup strips local-only fields", () => {
   const out = sanitizeSettingsForNostrBackup({ backgroundImage: "x", accent: "y", pushNotifications: { deviceId: "d", enabled: true } }, { enabled: false });
@@ -91,4 +91,28 @@ test("mergeBackupBoards removes existing and incoming tombstoned boards", () => 
   });
   assert.deepEqual(out.map((board: any) => board.id), ["kept-local", "parent-local"]);
   assert.deepEqual((out[1] as any).children, ["kept-local"]);
+});
+
+test("backup visibility keeps a removed standalone board available to its compound parent", () => {
+  const child = {
+    id: "local-child", name: "Child", kind: "lists" as const, columns: [],
+    nostr: { boardId: "shared-child", relays: ["wss://r"] },
+  };
+  const parent = {
+    id: "local-parent", name: "Parent", kind: "compound" as const, children: [child.id],
+    nostr: { boardId: "shared-parent", relays: ["wss://r"] },
+  };
+  const mergeVisibility = (currentBoards: BackupBoardLike[], archived: boolean, hidden: boolean) =>
+    mergeBackupBoards({
+      currentBoards,
+      incomingBoards: [{ id: "remote-child", nostrId: "shared-child", archived, hidden }],
+      baseRelays: ["wss://r"],
+      normalizeRelayList: (relays) => relays ?? [],
+      createId: () => "generated",
+    });
+
+  const hidden = mergeVisibility([child, parent], false, true);
+  assert.deepEqual(hidden, [{ ...child, archived: false, hidden: true }, parent]);
+  assert.equal(mergeVisibility(hidden, true, true), hidden);
+  assert.deepEqual(mergeVisibility(hidden, false, false), [{ ...child, archived: false, hidden: false }, parent]);
 });

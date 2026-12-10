@@ -35,6 +35,13 @@ export function findBoardByCompoundChildId(boards, childId) {
 export function compoundChildMatchesBoard(childId, board) {
     return childId === board.id || (!!board.nostr?.boardId && childId === board.nostr.boardId);
 }
+export function isCompoundChildBoard(board, boards) {
+    return board.kind === "lists" && boards.some((parent) => parent.kind === "compound" && parent.children.some((child) => compoundChildMatchesBoard(child, board)));
+}
+export function isCompoundOnlyBoard(board) {
+    // A linked placeholder is archived. An explicit removal from standalone boards is not.
+    return board.kind === "lists" && board.hidden === true && board.archived === false;
+}
 export function normalizeCompoundChildId(boards, childId) {
     const match = findBoardByCompoundChildId(boards, childId);
     return match ? match.id : childId;

@@ -22,7 +22,7 @@ export {
   startOfWeekLocal as startOfWeek,
 } from "taskify-core";
 export type { CompoundChildId } from "taskify-core";
-import { revealsOnDueDate, startOfWeekLocal as startOfWeek } from "taskify-core";
+import { isCompoundOnlyBoard, revealsOnDueDate, startOfWeekLocal as startOfWeek } from "taskify-core";
 
 // ---- Board migration ----
 
@@ -159,17 +159,18 @@ export function migrateBoards(stored: any): Board[] | null {
 // ---- Startup board selection ----
 
 export function pickStartupBoard(boards: Board[], overrides?: Partial<Record<Weekday, string>>): string {
-  const visible = boards.filter(b => !b.archived && !b.hidden);
+  const standalone = boards.filter((board) => !isCompoundOnlyBoard(board));
+  const visible = standalone.filter(b => !b.archived && !b.hidden);
   const today = (new Date().getDay() as Weekday);
   const overrideId = overrides?.[today];
   if (overrideId) {
-    const match = visible.find(b => b.id === overrideId) || boards.find(b => !b.archived && b.id === overrideId);
+    const match = visible.find(b => b.id === overrideId) || standalone.find(b => !b.archived && b.id === overrideId);
     if (match) return match.id;
   }
   if (visible.length) return visible[0].id;
-  const firstUnarchived = boards.find(b => !b.archived);
+  const firstUnarchived = standalone.find(b => !b.archived);
   if (firstUnarchived) return firstUnarchived.id;
-  return boards[0]?.id || "";
+  return standalone[0]?.id || "";
 }
 
 // ---- Visibility helpers ----

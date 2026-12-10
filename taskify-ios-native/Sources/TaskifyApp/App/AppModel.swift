@@ -4511,7 +4511,9 @@ final class AppModel {
     func deleteBoard(boardID: String) -> Bool {
         let deletedBoard = snapshot.boards.first { $0.id == boardID }
         guard let result = snapshot.deleteBoard(boardID: boardID) else { return false }
-        if let deletedBoard, deletedBoard.kind != .bible {
+        if snapshot.boards.contains(where: { $0.id == boardID }) {
+            recordAccountBackupBoardEdit(boardID, fields: [.visibility])
+        } else if let deletedBoard, deletedBoard.kind != .bible {
             mergeAndPersistBoardTombstones([
                 NostrBoardTombstone(
                     nostrID: deletedBoard.effectiveNostrBoardID,

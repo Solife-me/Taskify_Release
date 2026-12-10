@@ -1,3 +1,5 @@
+import { isCompoundOnlyBoard } from "./boardContracts.js";
+
 export type NostrAppBackupBoard = {
   id: string;
   nostrId?: string;
@@ -199,8 +201,11 @@ export function mergeBackupBoards<TBoard extends BackupBoardLike>(options: {
       const relaysChanged = relays.join("|") !== currentRelays.join("|");
       const patched = { ...existing, id: existing.id || entryId || nostrId || existing.nostr?.boardId || existing.id, nostr: { boardId: existing.nostr?.boardId || nostrId, relays } } as TBoard;
       if (incomingOrder !== undefined) patched.order = incomingOrder;
-      if (typeof entry.archived === "boolean") patched.archived = entry.archived;
-      if (typeof entry.hidden === "boolean") patched.hidden = entry.hidden;
+      const incomingLinkedPlaceholder = entry.hidden === true && entry.archived === true;
+      if (!isCompoundOnlyBoard(existing) || !incomingLinkedPlaceholder) {
+        if (typeof entry.archived === "boolean") patched.archived = entry.archived;
+        if (typeof entry.hidden === "boolean") patched.hidden = entry.hidden;
+      }
       const name = typeof entry.name === "string" ? entry.name.trim() : "";
       if (name && existing.name === "Shared Board") patched.name = name;
       if (Array.isArray(entry.columns) && patched.kind === "lists") {

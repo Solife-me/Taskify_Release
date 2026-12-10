@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { isLegacyEncryptedMediaServer } from "taskify-core";
+import { isCompoundOnlyBoard, isLegacyEncryptedMediaServer } from "taskify-core";
 import {
   DEFAULT_ENCRYPTED_FILE_SERVER,
   DEFAULT_ENCRYPTED_FILE_STORAGE_SERVER,
@@ -32,7 +32,7 @@ import type {
   StartupView,
 } from "./settingsTypes";
 import type { Board, Weekday } from "./taskTypes";
-import { withBoardOrder } from "./boardUtils";
+import { pickStartupBoard, withBoardOrder } from "./boardUtils";
 
 type StateSetter<T> = (value: T | ((prev: T) => T)) => void;
 export type SetSettingsFn = (s: Partial<Settings>, source?: "backup") => void;
@@ -84,22 +84,6 @@ function migrateEncryptedFileServer(settings: Settings): Settings {
     encryptedFileStorageServer: DEFAULT_ENCRYPTED_FILE_STORAGE_SERVER,
     blossomMediaServerMigrated: true,
   };
-}
-
-function pickStartupBoard(boards: Board[], overrides?: Partial<Record<Weekday, string>>): string {
-  const visible = boards.filter((board) => !board.archived && !board.hidden);
-  const today = new Date().getDay() as Weekday;
-  const overrideId = overrides?.[today];
-  if (overrideId) {
-    const match =
-      visible.find((board) => board.id === overrideId) ||
-      boards.find((board) => !board.archived && board.id === overrideId);
-    if (match) return match.id;
-  }
-  if (visible.length) return visible[0].id;
-  const firstUnarchived = boards.find((board) => !board.archived);
-  if (firstUnarchived) return firstUnarchived.id;
-  return boards[0]?.id || "";
 }
 
 function normalizeStartupView(value: unknown): StartupView {
@@ -653,7 +637,7 @@ export function useSettingsSync(
     [boards, settings.scriptureMemoryBoardId],
   );
   const availableMemoryBoards = useMemo(
-    () => boards.filter((board) => !board.archived && board.kind !== "bible"),
+    () => boards.filter((board) => !board.archived && !isCompoundOnlyBoard(board) && board.kind !== "bible"),
     [boards],
   );
 

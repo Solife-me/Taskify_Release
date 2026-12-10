@@ -686,7 +686,7 @@ public extension TaskifySnapshot {
             for boardID in boards.compactMap({ board in
                 tombstonedIDs.contains(board.effectiveNostrBoardID.lowercased()) ? board.id : nil
             }) {
-                _ = deleteBoard(boardID: boardID)
+                _ = deleteBoardAndTasks(boardID: boardID)
             }
         }
         let fallbackRelays = payload.defaultRelayURLs.isEmpty
@@ -738,10 +738,11 @@ public extension TaskifySnapshot {
             if let index = boards.firstIndex(where: { $0.effectiveNostrBoardID.lowercased() == nostrID.lowercased() }) {
                 if !relays.isEmpty { boards[index].relayURLs = relays }
                 let predatesJoin = boards[index].accountJoinedAt.map { $0 >= payload.timestamp } ?? false
-                // A private linked-board placeholder does not express an account archive.
-                if !predatesJoin && entry.hidden != true {
+                // An archived, hidden placeholder carries no standalone visibility change.
+                let removedFromStandalone = boards[index].kind == .list && entry.hidden == true && entry.archived == false
+                if !predatesJoin && (entry.hidden != true || removedFromStandalone) {
                     if let archived = entry.archived { boards[index].archived = archived }
-                    if entry.hidden == false { boards[index].hidden = false }
+                    if let hidden = entry.hidden { boards[index].hidden = hidden }
                 }
                 if let disabled = entry.clearCompletedDisabled {
                     boards[index].clearCompletedDisabled = disabled

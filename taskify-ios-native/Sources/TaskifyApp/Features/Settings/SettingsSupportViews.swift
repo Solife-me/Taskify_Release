@@ -147,6 +147,10 @@ struct BoardManagerSheet: View {
         model.taskCount(forBoardID: boardID)
     }
 
+    private var isCompoundChild: Bool {
+        model.snapshot.isCompoundChildBoard(boardID)
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -192,17 +196,22 @@ struct BoardManagerSheet: View {
             Text("Create or restore another board before archiving this one.")
         }
         .confirmationDialog(
-            "Delete \(board?.name ?? "this board")?",
+            isCompoundChild ? "Remove standalone board?" : "Delete \(board?.name ?? "this board")?",
             isPresented: $showingDeleteConfirmation,
             titleVisibility: .visible
         ) {
-            Button("Delete board and \(taskCount) task\(taskCount == 1 ? "" : "s")", role: .destructive) {
+            Button(
+                isCompoundChild ? "Remove standalone board" : "Delete board and \(taskCount) task\(taskCount == 1 ? "" : "s")",
+                role: .destructive
+            ) {
                 guard model.deleteBoard(boardID: boardID) else { return }
                 dismiss()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes the local copy. It does not delete copies already held by collaborators.")
+            Text(isCompoundChild
+                ? "The board and its tasks will stay in your compound boards."
+                : "This removes the local copy. It does not delete copies already held by collaborators.")
         }
         .confirmationDialog(
             "Generate a new board ID?",
@@ -542,12 +551,15 @@ struct BoardManagerSheet: View {
             Button(role: .destructive) {
                 showingDeleteConfirmation = true
             } label: {
-                Label("Delete board", systemImage: "trash")
+                Label(isCompoundChild ? "Remove standalone board" : "Delete board",
+                      systemImage: isCompoundChild ? "minus.circle" : "trash")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
 
-            Text("Deleting removes this board and its locally stored tasks from this device.")
+            Text(isCompoundChild
+                ? "Keep this board and its tasks in your compound boards."
+                : "Deleting removes this board and its locally stored tasks from this device.")
                 .font(.caption2)
                 .foregroundStyle(TaskifyTheme.tertiaryText)
         }

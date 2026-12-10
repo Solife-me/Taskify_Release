@@ -414,6 +414,11 @@ dispatchAgentCommand({op:"task.setStatus", params:{taskId, status:"done"}})
 
 Compound boards reference multiple child boards. `boardScopeIds()` (`src/domains/tasks/boardUtils.ts`) resolves all child IDs recursively. Each child may have its own relay set (format: `"boardId@relay1,relay2"`), parsed by `parseCompoundChildInput()`.
 
+In board management, **Remove standalone board** hides a list board that belongs to a
+compound board. Its tasks, board ID, and relay settings stay available through every
+parent compound board. Use the compound board's child-management controls to remove
+a membership. Joining the list by its board ID restores the standalone entry.
+
 ### State Touched
 - `activeBoard` (React state)
 - NDK subscriptions (unmount old, mount new)

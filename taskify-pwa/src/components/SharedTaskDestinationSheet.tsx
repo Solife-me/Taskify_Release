@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Board } from "taskify-core";
+import { findBoardByCompoundChildId, type Board } from "taskify-core";
 import { ActionSheet } from "./ActionSheet";
 
 export type SharedTaskDestination = { boardId: string; columnId?: string };
@@ -16,8 +16,8 @@ export function SharedTaskDestinationSheet({ boards, initialBoardId, title, onCl
   const [listKey, setListKey] = useState("");
   const board = available.find((entry) => entry.id === boardId);
   const sources = board?.kind === "lists" ? [board] : board?.kind === "compound"
-    ? [...new Set(board.children.map((id) => boards.find((child) => id === child.id || id === child.nostr?.boardId)))]
-      .filter((child): child is Board => !!child && child.kind === "lists" && !child.archived && !child.hidden) : [];
+    ? [...new Set(board.children.map((id) => findBoardByCompoundChildId(boards, id)))]
+      .filter((child): child is Board => !!child && child.kind === "lists" && (!child.archived || child.hidden === true)) : [];
   const lists = sources.flatMap((source) => source.kind === "lists" ? source.columns.map((column) => ({
     key: JSON.stringify([source.id, column.id]),
     label: board?.kind === "compound" ? `${source.name} • ${column.name}` : column.name,
