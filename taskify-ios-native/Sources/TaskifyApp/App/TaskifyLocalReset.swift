@@ -11,7 +11,7 @@ import AlarmKit
 #endif
 
 /// A pending reset is kept outside the data being erased. Running it before the workspace
-/// starts keeps the old sync engine, wallet and store from writing data back during deletion.
+/// starts keeps the old sync engine and store from writing data back during deletion.
 @MainActor
 enum TaskifyLocalReset {
     private static let files = FileManager.default
@@ -38,13 +38,16 @@ enum TaskifyLocalReset {
             return
         }
 
-        // Match only Taskify's services, across both current and legacy Keychain access groups.
-        // The native service contains the Nostr key, wallet seed and P2PK recipient keys.
-        // iCloud recovery uses a different service so local deletion leaves the backup available.
-        for service in ["solife.me.Taskify.Native", "solife.me.Taskify.nwc", "TaskifyShareIdentity"] {
+        // Match the Nostr identities across current and legacy Keychain access groups.
+        // Other items in the native service and iCloud recovery are outside this reset.
+        for (service, account) in [
+            ("solife.me.Taskify.Native", "nostr-identity-private-key"),
+            ("TaskifyShareIdentity", "nostr"),
+        ] {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
             ]
             let status = SecItemDelete(query as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else {
@@ -62,9 +65,16 @@ enum TaskifyLocalReset {
             try removeItem(shareDirectory)
         }
 
-        for directory in [
-            URL.applicationSupportDirectory, .cachesDirectory, .documentsDirectory, files.temporaryDirectory,
-        ] {
+        let support = URL.applicationSupportDirectory
+        let native = support.appendingPathComponent("TaskifyNative", isDirectory: true)
+        // Legacy wallet files may still exist after an upgrade. Keep them opaque to the app.
+        try removeContents(of: support, keeping: ["TaskifyNative", "TaskifyWallet"])
+        try removeContents(
+            of: native,
+            keeping: ["Wallet", "nwc-sweep-journal.json"],
+            preservingPrefix: "nwc-token-sweep-"
+        )
+        for directory in [URL.cachesDirectory, .documentsDirectory, files.temporaryDirectory] {
             try removeContents(of: directory)
         }
 
@@ -88,21 +98,35 @@ enum TaskifyLocalReset {
             UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
         }
         if let appID = Bundle.main.bundleIdentifier {
-            UserDefaults.standard.removePersistentDomain(forName: appID)
+            let defaults = UserDefaults.standard
+            let legacyPrefixes = ["taskify.wallet.", "taskify.lightningAddress.", "taskify.npubCash.", "taskify.solife."]
+            let keys = defaults.persistentDomain(forName: appID)?.keys.sorted() ?? []
+            for key in keys where !legacyPrefixes.contains(where: { key.hasPrefix($0) }) {
+                defaults.removeObject(forKey: key)
+            }
         }
         WidgetCenter.shared.reloadAllTimelines()
         // Any failure above keeps the marker so the next launch retries before reading data.
         try files.removeItem(at: marker)
     }
 
-    private static func removeContents(of directory: URL) throws {
+    private static func removeContents(
+        of directory: URL,
+        keeping preserved: Set<String> = [],
+        preservingPrefix: String? = nil
+    ) throws {
         let entries: [URL]
         do {
             entries = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         } catch let error as CocoaError where isMissing(error) {
             return
         }
-        for entry in entries { try removeItem(entry) }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard !preserved.contains(name),
+                  preservingPrefix.map({ !name.hasPrefix($0) }) ?? true else { continue }
+            try removeItem(entry)
+        }
     }
 
     private static func removeItem(_ url: URL) throws {

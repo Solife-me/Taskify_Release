@@ -105,6 +105,7 @@ enum NostrDirectMessageError: LocalizedError {
     case identityUnavailable
     case invalidRecipient
     case emptyMessage
+    case objectionableMessage
     case noRelays
     case invalidAttachment
     case invalidGroup
@@ -117,6 +118,7 @@ enum NostrDirectMessageError: LocalizedError {
         case .identityUnavailable: "Your Nostr identity is unavailable."
         case .invalidRecipient: "That conversation has an invalid Nostr public key."
         case .emptyMessage: "Enter a message before sending."
+        case .objectionableMessage: "Edit the message to remove language flagged by the chat safety filter."
         case .noRelays: "No Nostr inbox relays are available for this recipient."
         case .invalidAttachment: "That encrypted attachment is invalid or incomplete."
         case .invalidGroup: "Choose at least two contacts. Groups can contain up to 17 people including you."

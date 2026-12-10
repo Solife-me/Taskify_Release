@@ -9,6 +9,12 @@ import UIKit
 import UniformTypeIdentifiers
 import VisionKit
 
+private struct ChatReportTarget: Identifiable {
+    let senderPublicKey: String
+    var rumorID: String? = nil
+    var id: String { rumorID ?? senderPublicKey }
+}
+
 enum ChatTimelineItem: Identifiable, Equatable {
     case message(NostrDirectMessage)
     case sharedTask(SharedInboxItem)
@@ -36,8 +42,38 @@ enum ChatTimelineItem: Identifiable, Equatable {
         }
     }
 
-    func matchesSearch(_ query: String, senderName: (String) -> String) -> Bool {
+    fileprivate var reportTarget: ChatReportTarget? {
         switch self {
+        case let .message(message):
+            guard message.isIncoming else { return nil }
+            return .init(senderPublicKey: message.senderPublicKey, rumorID: message.rumorEventID)
+        case let .sharedTask(item):
+            return .init(senderPublicKey: item.sender.publicKey, rumorID: item.rumorEventID)
+        case let .sharedContact(item):
+            guard item.isIncoming else { return nil }
+            return .init(senderPublicKey: item.sender.publicKey, rumorID: item.rumorEventID)
+        case let .calendarInvite(item):
+            return .init(senderPublicKey: item.sender.publicKey, rumorID: item.rumorEventID)
+        case let .sharedBoard(item):
+            return .init(senderPublicKey: item.sender.publicKey, rumorID: item.rumorEventID)
+        }
+    }
+
+    var isFilteredByChatSafety: Bool {
+        let share: TaskifyShareItem
+        switch self {
+        case let .message(message): return message.isFilteredByChatSafety
+        case let .sharedTask(item): share = .task(item.task)
+        case let .sharedContact(item): share = .contact(item.contact)
+        case let .calendarInvite(item): share = .calendarEvent(item.event)
+        case let .sharedBoard(item): share = .board(item.board)
+        }
+        return share.containsObjectionableChatText
+    }
+
+    func matchesSearch(_ query: String, senderName: (String) -> String) -> Bool {
+        guard !isFilteredByChatSafety else { return false }
+        return switch self {
         case let .message(message):
             message.matchesSearch(query, senderName: senderName(message.senderPublicKey))
         case let .sharedTask(item):
@@ -477,6 +513,7 @@ struct DirectMessageConversationView: View {
     @State private var showingContactSharePicker = false
     @State private var showingGroupDetails = false
     @State private var showingContactDetails = false
+    @State private var chatReportTarget: ChatReportTarget?
     @State private var isSearchingConversation = false
     @State private var searchQuery = ""
     @State private var selectedSearchResultID: String?
@@ -661,8 +698,8 @@ struct DirectMessageConversationView: View {
             }
         )
         let photoStacks = DirectMessagePhotoStacks.group(timeline.map { item in
-            if case let .message(message) = item { return message }
-            return nil
+            guard case let .message(message) = item, !message.isFilteredByChatSafety else { return nil }
+            return message
         })
         return ChatConversationPresentation(
             timeline: timeline,
@@ -976,6 +1013,9 @@ struct DirectMessageConversationView: View {
             GroupConversationDetailsView(groupID: peerPublicKey)
                 .environment(model)
         }
+        .sheet(item: $chatReportTarget) { target in
+            PrivateChatReportSheet(target: target)
+        }
         .sheet(isPresented: $showingContactDetails) {
             NavigationStack {
                 NostrContactDetailView(
@@ -1141,6 +1181,14 @@ struct DirectMessageConversationView: View {
                             Label("Contact Details", systemImage: "person.crop.circle")
                         }
                     }
+                    if group == nil, !isSelfConversation {
+                        Button("Report Sender", systemImage: "flag") {
+                            chatReportTarget = .init(senderPublicKey: peerPublicKey)
+                        }
+                        Button(isBlocked ? "Unblock Sender" : "Block Sender", systemImage: "hand.raised") {
+                            model.setDirectMessagePeerBlocked(peerPublicKey, blocked: !isBlocked)
+                        }
+                    }
                     Button {
                         model.archiveDirectMessageThread(peerPublicKey: peerPublicKey)
                         closeConversation()
@@ -1282,6 +1330,20 @@ struct DirectMessageConversationView: View {
             }
 
             switch item {
+            case _ where item.isFilteredByChatSafety:
+                reportableCard(item) {
+                    HStack {
+                        Label(TaskifyChatSafety.hiddenMessage, systemImage: "eye.slash")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if let target = item.reportTarget, target.senderPublicKey != model.identityPublicKey {
+                            Button("Report") { chatReportTarget = target }
+                                .accessibilityLabel("Report Message")
+                        }
+                    }
+                    .font(.callout)
+                    .padding(.vertical, 8)
+                }
             case let .message(message) where presentation.stackedMessageIDs.contains(message.id):
                 // Drawn by the photo stack its run's newest photo hosts.
                 Color.clear.frame(height: 0)
@@ -1339,6 +1401,20 @@ struct DirectMessageConversationView: View {
                     )
                     .equatable()
                     .contextMenu {
+                    if let photoStack, photoStack.count > 1, message.isIncoming {
+                        Menu("Report Photo", systemImage: "flag") {
+                            ForEach(Array(photoStack.enumerated()), id: \.element.id) { index, photo in
+                                Button("Photo \(index + 1)") {
+                                    chatReportTarget = .init(senderPublicKey: photo.senderPublicKey, rumorID: photo.rumorEventID)
+                                }
+                            }
+                        }
+                        Button("Block Sender", systemImage: "hand.raised") {
+                            model.setDirectMessagePeerBlocked(message.senderPublicKey, blocked: true)
+                        }
+                    } else {
+                        reportActions(item)
+                    }
                     Label(
                         "Sent \(Date(timeIntervalSince1970: TimeInterval(message.createdAt)).formatted(date: .abbreviated, time: .shortened))",
                         systemImage: "clock"
@@ -1377,30 +1453,38 @@ struct DirectMessageConversationView: View {
                     }
                 }
             case let .sharedTask(sharedTask):
-                SharedTaskChatCard(
-                    item: sharedTask,
-                    isSearchMatch: currentSearchMatches.contains(item.id),
-                    isSelectedSearchResult: selectedSearchResultID == item.id
-                )
+                reportableCard(item) {
+                    SharedTaskChatCard(
+                        item: sharedTask,
+                        isSearchMatch: currentSearchMatches.contains(item.id),
+                        isSelectedSearchResult: selectedSearchResultID == item.id
+                    )
+                }
             case let .sharedContact(sharedContact):
-                SharedContactChatCard(
-                    item: sharedContact,
-                    showsSentStatus: item.id == presentation.lastSentItemID,
-                    isSearchMatch: currentSearchMatches.contains(item.id),
-                    isSelectedSearchResult: selectedSearchResultID == item.id
-                )
+                reportableCard(item) {
+                    SharedContactChatCard(
+                        item: sharedContact,
+                        showsSentStatus: item.id == presentation.lastSentItemID,
+                        isSearchMatch: currentSearchMatches.contains(item.id),
+                        isSelectedSearchResult: selectedSearchResultID == item.id
+                    )
+                }
             case let .calendarInvite(invite):
-                SharedCalendarInviteChatCard(
-                    item: invite,
-                    isSearchMatch: currentSearchMatches.contains(item.id),
-                    isSelectedSearchResult: selectedSearchResultID == item.id
-                )
+                reportableCard(item) {
+                    SharedCalendarInviteChatCard(
+                        item: invite,
+                        isSearchMatch: currentSearchMatches.contains(item.id),
+                        isSelectedSearchResult: selectedSearchResultID == item.id
+                    )
+                }
             case let .sharedBoard(sharedBoard):
-                SharedBoardChatCard(
-                    item: sharedBoard,
-                    isSearchMatch: currentSearchMatches.contains(item.id),
-                    isSelectedSearchResult: selectedSearchResultID == item.id
-                )
+                reportableCard(item) {
+                    SharedBoardChatCard(
+                        item: sharedBoard,
+                        isSearchMatch: currentSearchMatches.contains(item.id),
+                        isSelectedSearchResult: selectedSearchResultID == item.id
+                    )
+                }
             }
         }
         .id(item.id)
@@ -1441,6 +1525,30 @@ struct DirectMessageConversationView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
+    }
+
+    @ViewBuilder
+    private func reportableCard<Content: View>(
+        _ item: ChatTimelineItem,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        if item.reportTarget != nil {
+            content().contextMenu { reportActions(item) }
+        } else {
+            content()
+        }
+    }
+
+    @ViewBuilder
+    private func reportActions(_ item: ChatTimelineItem) -> some View {
+        if let target = item.reportTarget, target.senderPublicKey != model.identityPublicKey {
+            Button("Report Message", systemImage: "flag") { chatReportTarget = target }
+            if !model.isDirectMessagePeerBlocked(target.senderPublicKey) {
+                Button("Block Sender", systemImage: "hand.raised") {
+                    model.setDirectMessagePeerBlocked(target.senderPublicKey, blocked: true)
+                }
+            }
+        }
     }
 
     private func sendHermesApproval(_ decision: HermesCommandApproval.Decision, for approval: HermesCommandApproval) {
@@ -2292,6 +2400,11 @@ struct DirectMessageConversationView: View {
         guard canSend else { return }
         let capturedReply = replyingTo
         let capturedAttachments = attachmentDrafts
+        guard !TaskifyChatSafety.isObjectionable(content),
+              !capturedAttachments.contains(where: { TaskifyChatSafety.isObjectionable($0.name) }) else {
+            model.errorMessage = NostrDirectMessageError.objectionableMessage.localizedDescription
+            return
+        }
         let account = model.identityPublicKey
         attachmentSendError = nil
         attachmentProgress = capturedAttachments.first.map { .encrypting(completed: 0, total: $0.size) }
@@ -2820,6 +2933,72 @@ private struct ChatScrollToLatestButton: UIViewRepresentable {
                 scrollView.setContentOffset(scrollView.contentOffset, animated: false)
             }
             view.subviews.forEach(stopMomentum)
+        }
+    }
+}
+
+
+private struct PrivateChatReportSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var reason: PrivateChatReport.Reason = .other
+    @State private var details = ""
+    @State private var couldNotOpenMail = false
+    @State private var copied = false
+
+    let target: ChatReportTarget
+
+    private var report: PrivateChatReport {
+        PrivateChatReport(
+            senderPublicKey: target.senderPublicKey, rumorID: target.rumorID,
+            reason: reason, details: details
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Reason", selection: $reason) {
+                        ForEach(PrivateChatReport.Reason.allCases) { reason in
+                            Text(reason.title).tag(reason)
+                        }
+                    }
+                    TextField("Details (optional)", text: $details, axis: .vertical)
+                        .lineLimit(3...6)
+                        .onChange(of: details) { _, value in
+                            if value.count > 1000 { details = String(value.prefix(1000)) }
+                        }
+                } footer: {
+                    Text("Your email draft for \(PrivateChatReport.supportEmail) includes the reported sender’s Nostr public key, the selected message ID if available, and any details you enter. Message text and attachments stay in chat. Review the draft before sending.")
+                }
+                Section {
+                    Button("Open Email Draft", systemImage: "envelope") {
+                        guard let url = report.emailURL else { couldNotOpenMail = true; return }
+                        openURL(url) { accepted in
+                            couldNotOpenMail = !accepted
+                        }
+                    }
+                    Button(copied ? "Report Copied" : "Copy Report", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.setItems(
+                            [["public.utf8-plain-text": report.body]],
+                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)]
+                        )
+                        copied = true
+                    }
+                } footer: {
+                    if couldNotOpenMail {
+                        Text("No email app opened. Copy the report and email it to \(PrivateChatReport.supportEmail).")
+                    }
+                }
+            }
+            .navigationTitle("Report to Taskify")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
     }
 }

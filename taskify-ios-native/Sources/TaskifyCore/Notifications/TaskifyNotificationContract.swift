@@ -21,7 +21,6 @@ public enum TaskifyNotificationContract {
 
     public enum Destination: String, Equatable, Sendable {
         case chat
-        case wallet
         case blossomStorage
     }
 

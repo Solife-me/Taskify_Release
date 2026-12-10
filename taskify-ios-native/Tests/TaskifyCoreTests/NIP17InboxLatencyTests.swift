@@ -108,7 +108,7 @@ final class NIP17InboxLatencyTests: XCTestCase {
         XCTAssertEqual(queue.nextBatch().last?.id, event(2).id)
     }
 
-    func testSavedMessageSkipListPreservesPaymentRecoveryAndUnconfirmedSends() {
+    func testSavedMessageSkipListIncludesLegacyPaymentsAndExcludesUnconfirmedSends() {
         func message(_ number: Int, content: String, incoming: Bool = true,
                      state: NostrDirectMessageDeliveryState? = nil) -> NostrDirectMessage {
             NostrDirectMessage(rumorEventID: "rumor-\(number)", wrapEventID: event(number).id,
@@ -125,10 +125,9 @@ final class NIP17InboxLatencyTests: XCTestCase {
             message(2, content: structuredPayment),
             message(3, content: "Still sending", incoming: false, state: .queued),
             message(4, content: "Confirmed", incoming: false, state: .sent),
-            // Chat-text tokens are left for the user to copy, never redeemed, so nothing replays them.
             message(5, content: "Here you go: cashuAeyJ0b2tlbiI6W119fQ"),
         ]
-        XCTAssertEqual(snapshot.savedNonPaymentInboxEventIDs(), [event(1).id, event(4).id, event(5).id])
+        XCTAssertEqual(snapshot.savedInboxEventIDs(), [event(1).id, event(2).id, event(4).id, event(5).id])
     }
 }
 

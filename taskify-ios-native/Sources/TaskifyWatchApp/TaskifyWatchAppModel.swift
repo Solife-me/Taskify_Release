@@ -520,6 +520,10 @@ final class TaskifyWatchAppModel: NSObject {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let revision = chatAccountRevision
         guard !content.isEmpty else { return false }
+        guard !TaskifyChatSafety.isObjectionable(content) else {
+            chatStatusMessage = "Edit the message to remove language flagged by the chat safety filter."
+            return false
+        }
         guard let chatContext else {
             chatStatusMessage = TaskifyWatchChatCoordinatorError.notConfigured.localizedDescription
             return false

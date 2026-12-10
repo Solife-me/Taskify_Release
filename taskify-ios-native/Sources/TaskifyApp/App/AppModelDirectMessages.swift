@@ -22,6 +22,11 @@ extension AppModel {
     ) async throws {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw NostrDirectMessageError.emptyMessage }
+        let containsObjectionableText = TaskifyShareEnvelope.decode(content: text)?.item.containsObjectionableChatText
+            ?? TaskifyChatSafety.isObjectionable(text)
+        guard !containsObjectionableText else {
+            throw NostrDirectMessageError.objectionableMessage
+        }
 #if DEBUG
         if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CHAT_FIXTURE"] == "1",
            ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CHAT_LOCAL_SENDS"] == "1" {
@@ -125,6 +130,10 @@ extension AppModel {
         guard !attachments.isEmpty,
               attachments.count <= NostrDirectMessageAttachment.maximumBatchCount else {
             throw NostrDirectMessageError.invalidAttachment
+        }
+        guard !TaskifyChatSafety.isObjectionable(comment ?? ""),
+              !attachments.contains(where: { TaskifyChatSafety.isObjectionable($0.filename ?? "") }) else {
+            throw NostrDirectMessageError.objectionableMessage
         }
 #if DEBUG
         if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CHAT_FIXTURE"] == "1",

@@ -1,4 +1,5 @@
 import Foundation
+import TaskifyWatchShared
 
 public enum DMPushNotificationCategory: String, Codable, CaseIterable, Sendable {
     case message
@@ -62,7 +63,7 @@ public enum DMPushNotificationSharedSettings {
 /// whether the event is a conversation or an ecash payment.
 public enum DMPushNotificationPolicy {
     public static func category(forIncomingContent content: String) -> DMPushNotificationCategory {
-        if CashuTokenText.structuredPaymentToken(from: content) != nil {
+        if CashuTokenText.isStructuredPaymentPayload(content) {
             return .paymentReceived
         }
         return .message
@@ -109,14 +110,15 @@ public enum DMPushNotificationPreviewPolicy {
             || snapshot.hasLeftDirectMessageGroup(group.groupID) {
             return nil
         }
-        guard CashuTokenText.structuredPaymentToken(from: rumor.content) == nil else {
+        guard !CashuTokenText.isStructuredPaymentPayload(rumor.content) else {
             return nil
         }
 
         let sender = senderLabel(publicKey: rumor.publicKey, contacts: snapshot.contacts ?? [])
         let body: String
         if let envelope = TaskifyShareEnvelope.decode(content: rumor.content) {
-            body = shareDescription(envelope.item)
+            body = envelope.item.containsObjectionableChatText
+                ? TaskifyChatSafety.hiddenMessage : shareDescription(envelope.item)
         } else if let reaction = NostrDirectMessageReaction(
             decrypted: decrypted,
             identityPublicKey: identity
@@ -135,7 +137,11 @@ public enum DMPushNotificationPreviewPolicy {
         } else {
             return nil
         }
-        return .activity(title: sender.title, subtitle: sender.subtitle, body: body)
+        return .activity(
+            title: TaskifyChatSafety.visibleText(sender.title),
+            subtitle: sender.subtitle,
+            body: TaskifyChatSafety.visibleText(body)
+        )
     }
 
     /// The conversation an inline notification reply goes to: the sender of a one-to-one rumor, or
@@ -162,7 +168,7 @@ public enum DMPushNotificationPreviewPolicy {
     }
 
     public static func messagePreview(_ content: String, maximumLines: Int = 3, maximumCharacters: Int = 240) -> String {
-        let lines = content
+        let lines = TaskifyChatSafety.visibleText(content)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: true)

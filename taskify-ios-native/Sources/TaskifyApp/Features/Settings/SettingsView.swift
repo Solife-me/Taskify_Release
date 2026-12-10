@@ -1,7 +1,6 @@
 import LocalAuthentication
 import SwiftUI
 import TaskifyCore
-import TaskifyWallet
 import UIKit
 import UniformTypeIdentifiers
 import VisionKit
@@ -14,7 +13,6 @@ struct SettingsView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(BlossomRenewals.self) private var blossomRenewals
-    @EnvironmentObject private var wallet: WalletViewModel
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var watchBridge = TaskifyWatchBridge.shared
@@ -61,15 +59,9 @@ struct SettingsView: View {
     @State private var confirmingLocalBackupRestore = false
     @State private var localBackupMessage: String?
     @State private var confirmingWatchProvisioning = false
-    @State private var showingP2PKImport = false
-    @State private var p2pkImportSecret = ""
-    @State private var p2pkImportLabel = ""
-    @State private var p2pkMessage: String?
-    @State private var p2pkKeyToRemove: CashuP2PKKey?
     @State private var backgroundPhotoItem: PhotosPickerItem?
     @State private var backgroundPhotoIsLoading = false
     @State private var appearanceMessage: String?
-    @State private var dmPushSelection = TaskifyDMPushSettings.selection
     @State private var dmPushRelayURL = TaskifyDMPushSettings.relayURL
     @State private var dmPushServerURL = TaskifyDMPushSettings.serverURL
     /// Empty by default -- every settings group starts collapsed, matching the PWA's
@@ -89,8 +81,6 @@ struct SettingsView: View {
     private var backgroundIsBlurred = false
     @AppStorage(TaskifyAppearanceSettings.revisionKey)
     private var appearanceRevision = ""
-    @AppStorage(WalletPhaseOut.walletEnabledKey)
-    private var walletEnabled = false
 
     init(
         watchSetupRequestID: Binding<UUID?> = .constant(nil),
@@ -100,7 +90,6 @@ struct SettingsView: View {
         _watchSetupRequestID = watchSetupRequestID
         self.requestLocalReset = requestLocalReset
         self.reviewExpiringAttachments = reviewExpiringAttachments
-        _dmPushSelection = State(initialValue: TaskifyDMPushSettings.selection)
         _dmPushRelayURL = State(initialValue: TaskifyDMPushSettings.relayURL)
         _dmPushServerURL = State(initialValue: TaskifyDMPushSettings.serverURL)
     }
@@ -116,7 +105,7 @@ struct SettingsView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         // Ordered and grouped to track the PWA's Settings page (Boards, View,
-                        // Wallet, Chat, Bible, Push, Nostr, ...) instead of an alphabet-soup of
+                        // Chat, Bible, Push, Nostr, ...) instead of an alphabet-soup of
                         // individually titled cards, so the two apps read as the same page.
                         settingsGroup("Boards", systemImage: "square.grid.2x2.fill") {
                             boardsCard
@@ -270,7 +259,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("On the next launch, Taskify permanently removes the Nostr key, boards, tasks, messages, settings and any local wallet data from this iPhone or iPad. Any iCloud Keychain recovery copy is kept. Back up your keys, wallet funds and anything you need before continuing.")
+            Text("On the next launch, Taskify permanently removes the Nostr key, boards, tasks, messages, and app settings from this iPhone or iPad. Any iCloud Keychain recovery copy is kept. Back up your Nostr key and anything you need before continuing.")
         }
         .alert("Couldn’t schedule deletion", isPresented: $showingLocalResetError) {
             Button("OK", role: .cancel) {}
@@ -301,7 +290,7 @@ struct SettingsView: View {
                 pendingLocalBackupRestore = nil
             }
         } message: {
-            Text("This replaces every board, task, and related setting on this device with the contents of the backup file. It does not change your Nostr identity or wallet. This can't be undone.")
+            Text("This replaces every board, task, and related setting on this device with the contents of the backup file. Your Nostr identity is kept. This can't be undone.")
         }
         .confirmationDialog(
             "Enable independent Watch sync?",
@@ -313,27 +302,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your Nostr private key will be sent through the encrypted paired-device connection and stored only in the Watch's passcode-protected, device-only Keychain. Wallet keys and ecash are never sent.")
-        }
-        .confirmationDialog(
-            "Remove recipient key?",
-            isPresented: Binding(
-                get: { p2pkKeyToRemove != nil },
-                set: { if !$0 { p2pkKeyToRemove = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("Remove key", role: .destructive) {
-                guard let key = p2pkKeyToRemove else { return }
-                Task {
-                    do { try await wallet.removeP2PKKey(id: key.id) }
-                    catch { p2pkMessage = WalletViewModel.message(for: error) }
-                }
-                p2pkKeyToRemove = nil
-            }
-            Button("Cancel", role: .cancel) { p2pkKeyToRemove = nil }
-        } message: {
-            Text("Ecash locked to this key can no longer be redeemed on this device. Only remove it after you are certain no locked tokens remain.")
+            Text("Your Nostr private key will be sent through the encrypted paired-device connection and stored only in the Watch's passcode-protected, device-only Keychain.")
         }
         .task {
 #if DEBUG
@@ -351,7 +320,7 @@ struct SettingsView: View {
     }
 
     /// A tappable category header above a cluster of related cards, matching the PWA's Settings
-    /// page grouping (Boards, View, Wallet, Chat, Bible, ...) and its collapsed-by-default
+    /// page grouping (Boards, View, Chat, Bible, ...) and its collapsed-by-default
     /// Show/Hide accordions — native keeps each sub-topic as its own glass card rather than
     /// merging them into one PWA-style section (safer, since each card owns its own
     /// bindings/state), but collapsing the whole cluster behind one header still gets the same
@@ -564,7 +533,7 @@ struct SettingsView: View {
                     .foregroundStyle(TaskifyTheme.secondaryText)
             }
 
-            Text("Boards and settings stay synced in the background with any other Taskify client using the same account. Wallet data and device-only settings are never included.")
+            Text("Boards and settings stay synced in the background with any other Taskify client using the same account. Device-only settings stay on this device.")
                 .font(.caption2)
                 .foregroundStyle(TaskifyTheme.tertiaryText)
         }
@@ -2034,7 +2003,7 @@ struct SettingsView: View {
                     set: { model.setStartupTab($0) }
                 )
             ) {
-                ForEach(StartupTab.allCases.filter { $0 != .wallet || walletEnabled }, id: \.self) { tab in
+                ForEach(StartupTab.allCases, id: \.self) { tab in
                     Text(tab.title).tag(tab)
                 }
             }
@@ -2107,7 +2076,7 @@ struct SettingsView: View {
                 }
             }
 
-            Text("Downloads every board, task, contact, and Bible/scripture-memory setting to one file on this device. It does not include your Nostr identity or wallet seed — those already have their own backup flows above and in the Wallet tab.")
+            Text("Downloads every board, task, contact, and Bible/scripture-memory setting to one file on this device. Back up your Nostr identity separately above.")
                 .font(.caption)
                 .foregroundStyle(TaskifyTheme.secondaryText)
 
@@ -2216,22 +2185,6 @@ struct SettingsView: View {
                         .foregroundStyle(model.dmPushEnabled ? TaskifyTheme.accent : TaskifyTheme.tertiaryText)
                 }
 
-                Picker(
-                    "Notify me about",
-                    selection: Binding(
-                        get: { model.dmPushEnabled ? model.dmPushSelection : dmPushSelection },
-                        set: { selection in
-                            dmPushSelection = selection
-                            if model.dmPushEnabled { model.setDMPushSelection(selection) }
-                        }
-                    )
-                ) {
-                    ForEach(DMPushNotificationSelection.allCases, id: \.self) { selection in
-                        Text(selection.title).tag(selection)
-                    }
-                }
-                .pickerStyle(.menu)
-
                 if model.dmPushEnabled {
                     Text(model.dmPushRelayURL)
                         .font(.caption.monospaced())
@@ -2255,7 +2208,7 @@ struct SettingsView: View {
                     Button("Enable DM push") {
                         Task {
                             await model.enableDMPushNotifications(
-                                selection: dmPushSelection,
+                                selection: .messages,
                                 relayURL: dmPushRelayURL,
                                 serverURL: dmPushServerURL
                             )
@@ -2264,7 +2217,7 @@ struct SettingsView: View {
                     .buttonStyle(.borderedProminent)
                 }
 
-                Text("The push server sends the same generic New Message alert to iPhone and Apple Watch, then Taskify fetches and decrypts the NIP-17 gift wrap on-device. The category choice controls decrypted follow-up handling; the generic arrival alert cannot be categorized until the notification extension ships. Payment amounts appear only after the wallet successfully redeems them. Apple and the relay do not receive the category, sender, amount, or message text.")
+                Text("The push server sends a generic New Message alert to iPhone and Apple Watch. Taskify decrypts the message on-device, so Apple and the relay only receive the generic alert.")
                     .font(.caption)
                     .foregroundStyle(TaskifyTheme.secondaryText)
             }

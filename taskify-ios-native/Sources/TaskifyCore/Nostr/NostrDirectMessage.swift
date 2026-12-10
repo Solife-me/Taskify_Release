@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import TaskifyWatchShared
 
 public struct NostrDirectMessageAttachment: Codable, Equatable, Sendable {
     public static let rumorKind = 15
@@ -461,13 +462,27 @@ public struct NostrDirectMessage: Identifiable, Codable, Equatable, Sendable {
         }
     }
 
-    public var displayContent: String { attachment?.messagePreview ?? sharedItemPreview ?? content }
+    private var previewContent: String { attachment?.messagePreview ?? sharedItemPreview ?? content }
+
+    public var isFilteredByChatSafety: Bool {
+        TaskifyChatSafety.isObjectionable(previewContent)
+            || (attachment != nil && TaskifyChatSafety.isObjectionable(attachment?.filename ?? ""))
+    }
+
+    public var displayContent: String {
+        isFilteredByChatSafety ? TaskifyChatSafety.hiddenMessage : previewContent
+    }
 
     /// Matches the fields surfaced by Taskify's conversation search without
     /// requiring the UI to understand attachment payload details.
     public func matchesSearch(_ query: String, senderName: String? = nil) -> Bool {
         let needle = Self.normalizedSearchText(query)
         guard !needle.isEmpty else { return false }
+        if isFilteredByChatSafety {
+            return [displayContent, senderName].compactMap { $0 }.contains {
+                Self.normalizedSearchText($0).contains(needle)
+            }
+        }
         let values = [
             content,
             displayContent,

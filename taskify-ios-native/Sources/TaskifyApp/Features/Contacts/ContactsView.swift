@@ -458,9 +458,6 @@ struct NostrContactDetailView: View {
                     if let nip05 = contact.profile?.nip05 {
                         nip05Field(nip05)
                     }
-                    if let lud16 = contact.profile?.lud16 {
-                        copyableField("Lightning", value: lud16, icon: "bolt")
-                    }
                     if let about = contact.profile?.about {
                         copyableField("About", value: about, icon: "person.text.rectangle")
                     }

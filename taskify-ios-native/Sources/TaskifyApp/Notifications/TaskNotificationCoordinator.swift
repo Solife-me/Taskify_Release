@@ -1,10 +1,6 @@
 import Foundation
 import Observation
 import TaskifyCore
-#if os(iOS)
-// The Mac app has no wallet: TaskifyWallet is linked only by the iPhone app.
-import TaskifyWallet
-#endif
 import UserNotifications
 #if canImport(AlarmKit)
 import AlarmKit
@@ -503,213 +499,6 @@ private struct ScheduledReminder: Sendable {
     }
 }
 
-#if os(iOS)
-struct DMPushRedeemedPaymentReceipt: Sendable {
-    let eventID: String
-    let amount: UInt64
-    let senderPublicKey: String
-}
-
-actor WalletPaymentNotificationCoordinator {
-    private static let identifierPrefix = "taskify.wallet.lightning."
-    private static let ecashIdentifierPrefix = "taskify.wallet.ecash."
-    private static let cashuRequestIdentifierPrefix = "taskify.wallet.cashu-request."
-    /// The wallet's recovery pipelines can re-surface a payment that was already fully received in
-    /// a past session — e.g. a durable delivery queue whose entry didn't get cleared before the app
-    /// was interrupted, or the same payment matching more than one recovery pipeline. Those
-    /// pipelines still legitimately return a "receipt" for it (the alternative is silently losing
-    /// track of genuinely-interrupted payments), so the dedup belongs here, at the point a
-    /// notification is about to be shown to the user: each of the three notification-worthy
-    /// identifiers below is durably remembered once shown, and never shown again, regardless of how
-    /// many more times the underlying recovery logic re-reports the same payment.
-    private static let deliveredIdentifiersKey = "taskify.wallet.notifiedPaymentIdentifiers"
-    private static let maximumTrackedIdentifiers = 500
-    private let center: UNUserNotificationCenter
-    private let defaults: UserDefaults
-
-    init(center: UNUserNotificationCenter = .current(), defaults: UserDefaults = .standard) {
-        self.center = center
-        self.defaults = defaults
-    }
-
-    func requestAuthorizationIfNeeded() async {
-        let settings = await center.notificationSettings()
-        guard settings.authorizationStatus == .notDetermined else { return }
-        _ = try? await center.requestAuthorization(options: [.alert, .sound])
-    }
-
-    func notifyPayments(_ quotes: [CashuLightningReceiveQuote]) async {
-        guard !quotes.isEmpty else { return }
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized, .provisional, .ephemeral:
-            break
-        case .notDetermined, .denied:
-            return
-        @unknown default:
-            return
-        }
-
-        for quote in quotes {
-            let identifier = Self.identifierPrefix + quote.id
-            guard !hasAlreadyNotified(identifier) else { continue }
-            let amount = quote.issuedAmount > 0 ? quote.issuedAmount : quote.amount
-            let content = UNMutableNotificationContent()
-            content.title = "Lightning payment received"
-            content.body = "\(amount.formatted()) sats were added to your Taskify wallet."
-            content.sound = .default
-            content.userInfo = [
-                "lightningQuoteID": quote.id,
-                "mintURL": quote.mintURL,
-                "amount": amount,
-                TaskifyNotificationContract.destinationKey:
-                    TaskifyNotificationContract.Destination.wallet.rawValue,
-            ]
-            let request = UNNotificationRequest(
-                identifier: identifier,
-                content: content,
-                trigger: nil
-            )
-            try? await center.add(request)
-            markNotified(identifier)
-        }
-    }
-
-    func notifyEcashReceipts(_ receipts: [CashuRecoveredReceive]) async {
-        guard !receipts.isEmpty else { return }
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized, .provisional, .ephemeral:
-            break
-        case .notDetermined, .denied:
-            return
-        @unknown default:
-            return
-        }
-
-        for receipt in receipts {
-            let identifier = Self.ecashIdentifierPrefix + receipt.pending.id
-            guard !hasAlreadyNotified(identifier) else { continue }
-            let content = UNMutableNotificationContent()
-            content.title = "Payment Received"
-            content.sound = .default
-            content.userInfo = [
-                "pendingReceiveID": receipt.pending.id,
-                "mintURL": receipt.pending.mintURL,
-                "amount": receipt.receivedAmount,
-                TaskifyNotificationContract.destinationKey:
-                    TaskifyNotificationContract.Destination.wallet.rawValue,
-            ]
-            let request = UNNotificationRequest(
-                identifier: identifier,
-                content: content,
-                trigger: nil
-            )
-            try? await center.add(request)
-            markNotified(identifier)
-        }
-    }
-
-    func notifyCashuRequestReceipts(
-        _ receipts: [CashuPaymentRequestReceipt],
-        senderNames: [String: String] = [:]
-    ) async {
-        guard !receipts.isEmpty else { return }
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized, .provisional, .ephemeral:
-            break
-        case .notDetermined, .denied:
-            return
-        @unknown default:
-            return
-        }
-
-        for receipt in receipts {
-            let identifier = Self.cashuRequestIdentifierPrefix + receipt.eventID
-            guard !hasAlreadyNotified(identifier) else { continue }
-            let content = UNMutableNotificationContent()
-            content.title = "Payment Received"
-            let sender = senderNames[receipt.senderPublicKey.lowercased()]
-            content.body = sender.map { "\(receipt.amount.formatted()) sats from \($0)" }
-                ?? "\(receipt.amount.formatted()) sats"
-            content.sound = .default
-            content.userInfo = [
-                "cashuPaymentRequestID": receipt.requestID,
-                "nostrEventID": receipt.eventID,
-                "mintURL": receipt.mintURL,
-                "amount": receipt.amount,
-                TaskifyNotificationContract.destinationKey:
-                    TaskifyNotificationContract.Destination.wallet.rawValue,
-            ]
-            let request = UNNotificationRequest(
-                identifier: identifier,
-                content: content,
-                trigger: nil
-            )
-            try? await center.add(request)
-            markNotified(identifier)
-        }
-    }
-
-    func notifyDMPushPaymentReceived(
-        _ receipts: [DMPushRedeemedPaymentReceipt],
-        senderNames: [String: String]
-    ) async {
-        guard !receipts.isEmpty else { return }
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized, .provisional, .ephemeral:
-            break
-        case .notDetermined, .denied:
-            return
-        @unknown default:
-            return
-        }
-        for receipt in receipts {
-            let identifier = Self.ecashIdentifierPrefix + receipt.eventID
-            guard !hasAlreadyNotified(identifier) else { continue }
-            let content = UNMutableNotificationContent()
-            content.title = "Payment Received"
-            let sender = senderNames[receipt.senderPublicKey.lowercased()]
-            content.body = sender.map { "\(receipt.amount.formatted()) sats from \($0)" }
-                ?? "\(receipt.amount.formatted()) sats"
-            content.sound = .default
-            content.userInfo = [
-                "nostrEventID": receipt.eventID,
-                "amount": receipt.amount,
-                TaskifyNotificationContract.destinationKey:
-                    TaskifyNotificationContract.Destination.wallet.rawValue,
-            ]
-            let request = UNNotificationRequest(
-                identifier: identifier,
-                content: content,
-                trigger: nil
-            )
-            try? await center.add(request)
-            markNotified(identifier)
-        }
-    }
-
-    private func hasAlreadyNotified(_ identifier: String) -> Bool {
-        deliveredIdentifiers().contains(identifier)
-    }
-
-    private func markNotified(_ identifier: String) {
-        var identifiers = deliveredIdentifiers()
-        identifiers.append(identifier)
-        if identifiers.count > Self.maximumTrackedIdentifiers {
-            identifiers.removeFirst(identifiers.count - Self.maximumTrackedIdentifiers)
-        }
-        defaults.set(identifiers, forKey: Self.deliveredIdentifiersKey)
-    }
-
-    private func deliveredIdentifiers() -> [String] {
-        defaults.stringArray(forKey: Self.deliveredIdentifiersKey) ?? []
-    }
-}
-#endif
-
 private final class NotificationPresentationDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -789,14 +578,6 @@ final class TaskNotificationNavigationRouter {
     private init() {}
 
     func route(to destination: TaskifyNotificationContract.Destination, accountID: String?) {
-        // Wallet notifications are intentionally device-wide because the cashu/NWC wallet is not
-        // partitioned by Nostr account. Every account-owned destination must carry its account.
-        if destination == .wallet,
-           accountID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
-            pendingDestination = destination
-            pendingAccountID = nil
-            return
-        }
         guard let accountID = accountID?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(), !accountID.isEmpty else {
@@ -813,7 +594,6 @@ final class TaskNotificationNavigationRouter {
             pendingDestination = nil
             pendingAccountID = nil
         }
-        if pendingDestination == .wallet, pendingAccountID == nil { return pendingDestination }
         guard TaskifyAccountScope.isSame(pendingAccountID, accountID) else { return nil }
         return pendingDestination
     }

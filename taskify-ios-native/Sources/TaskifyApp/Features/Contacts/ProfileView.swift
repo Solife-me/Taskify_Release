@@ -92,9 +92,6 @@ struct NostrProfileDetailView: View {
                     }
                     .taskifyGlass(cornerRadius: 28)
 
-                    if let lightning = contact.profile?.lud16, !lightning.isEmpty {
-                        copyField("Lightning", value: lightning)
-                    }
                     copyField("Nostr pubkey", value: contact.npub)
                     if let nip05 = contact.profile?.nip05, !nip05.isEmpty {
                         copyField("NIP-05", value: nip05)
@@ -340,10 +337,6 @@ struct NostrProfileEditorSheet: View {
                     TextField("Username", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("Lightning address (optional)", text: $lud16)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.emailAddress)
                     TextField("NIP-05 address (optional)", text: $nip05)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

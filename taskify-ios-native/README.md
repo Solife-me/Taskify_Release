@@ -2,10 +2,14 @@
 
 This is the clean native SwiftUI replacement for the current `taskify-ios/` WebView release app. The PWA is the behavior and visual reference. The WebView app remains untouched until the native parity gates are complete.
 
+The iOS app no longer includes the Cashu wallet, payment services, or wallet recovery.
+Existing native wallet storage is left in place. The PWA handles recovery for data
+already available to it, including compatible backups.
+
 ## Native iPadOS layout
 
 The native app and its iOS extensions now target both iPhone and iPad. They share
-all feature implementations, persistence, sync, wallet and messaging services.
+feature implementations, persistence, sync, and messaging services.
 iPad supports every orientation and resizable windows. Its adaptive navigation rail mirrors the
 PWA desktop shell: app pages stay at the top, the user's boards remain directly reachable below,
 and board creation lives beside that list. The rail collapses for narrow split-screen and Stage
@@ -13,24 +17,24 @@ Manager windows. iPhone keeps the existing tab-bar layout.
 Boards fit readable columns to the window and cap the floating entry controls.
 Wide Chat windows show the conversation list beside the selected conversation;
 wide Upcoming calendar windows show the selected day's agenda beside the calendar.
-Wallet and Settings keep their content centered at a readable width.
+Settings keeps its content centered at a readable width.
 Onboarding uses a centered panel capped at 540 points in wide windows, with its
 welcome title and actions grouped together. All onboarding steps scroll when the
 keyboard or accessibility text needs more space; compact windows keep the phone layout.
 
 Compact windows use stacked navigation. Multiple independent app windows remain
 disabled, consistent with the existing single-scene model. Physical iPad checks
-for camera/scanning, Photos/Files, share extension, notifications, wallet flows,
+for camera/scanning, Photos/Files, share extension, notifications,
 keyboard/trackpad and live account sync remain part of release QA.
 
 Validation on an iPad Pro 11-inch simulator: the Local build and the iPad UI
 checks in `ChatComposerUITests` pass, including side-by-side conversation access,
-draft retention across rotation, and launching Boards, Upcoming, Wallet and
+draft retention across rotation, and launching Boards, Upcoming, Chat, and
 Settings. Calendar/agenda layout was also visually inspected. The existing chat keyboard-dismissal
 and draft-retention UI test also passes on an iPhone 18 Pro simulator. These are layout
 checks with synthetic data, not live service parity tests. The unsigned simulator
-build reports Keychain error -34018 when Wallet attempts identity storage;
-wallet/account validation requires a build with the proper signing entitlements.
+build reports Keychain error -34018 when Taskify attempts identity storage.
+Account validation requires a build with the proper signing entitlements.
 
 Run the iPad checks with an available iPad simulator destination:
 
@@ -45,7 +49,7 @@ xcodebuild -project TaskifyNative.xcodeproj -scheme TaskifyNative \
 ## Current runnable slice
 
 - Native SwiftUI shell matching the PWA's dark glass appearance
-- Boards, Upcoming, Wallet, Chat, and Settings navigation with native Liquid Glass tab and floating controls on iOS 26+
+- Boards, Upcoming, Chat, and Settings navigation with native Liquid Glass tab and floating controls on iOS 26+
 - Weekly board columns that open on today, with a shared floating Liquid Glass quick-entry control where Return adds continuously and Plus adds then dismisses the keyboard
 - List-board creation, custom list columns, focus-aware quick task entry, free multi-column flick navigation, and proximity-accelerated edge scrolling while dragging tasks
 - Advanced list management with synced rename/reorder controls and guarded deletion that can preserve tasks by moving them to a neighboring list
@@ -121,16 +125,15 @@ xcodebuild -project TaskifyNative.xcodeproj -scheme TaskifyNative \
 - Native decryption and display of current and legacy PWA encrypted attachments, with image zoom, Quick Look document viewing, and a persistent size-bounded disk cache of decrypted chat attachments so previously viewed images and files redisplay instantly
 - Messages-style chat attachments and audio messages on iPhone, Mac and Watch: photos render as the bubble itself, a sender's back-to-back photos collapse into a fanned stack that opens a grid, files and audio sit in the thread as cards, and every attachment can be saved or shared from its long-press (Mac: context) menu, with photos also saved to Photos. Audio messages are recorded from the waveform button in the message field (hold to record and send with the keyboard closed, tap to record with it open), reviewed with play, "+ time" to record more, and send, and play back on a compact card with skip buttons and a scrubbable progress bar
 - PWA-familiar stacked image and document previews with media overflow labels, retry states, and readable file metadata
-- Behavior-preserving performance hardening for startup, populated boards, Upcoming filters, long Chat histories, wallet history, and attachment previews, with an interactive first-frame handoff, visible-board-only task grouping, single-pass task/count indexing, off-main relay merges and Watch projections, staggered relay/contact/wallet recovery, off-main wallet/media and NIP-17 replay decryption, deduplicated inbox batching, cached model projections, bounded media caches, and deterministic populated-screen UI regressions
+- Behavior-preserving performance hardening for startup, populated boards, Upcoming filters, long Chat histories and attachment previews, with an interactive first-frame handoff, visible-board-only task grouping, single-pass task/count indexing, off-main relay merges and Watch projections, staggered relay and contact recovery, off-main media and NIP-17 replay decryption, deduplicated inbox batching, cached model projections, bounded media caches, and deterministic populated-screen UI regressions
 - Native Photos and Files attachment controls with PWA-compatible AES-GCM encryption, remote-first Originless uploads, and task-level removal
 - Cached native rich link cards generated from URLs in task titles and notes, with duplicate inline URLs suppressed in task-card presentation
 - Native live-board and independent template sharing with PWA-compatible QR payloads, board-ID copy, the iOS share sheet, camera scanning, review-before-join, automatic board-name/relay import, and complete task plus Taskify-event template snapshots
 - Shared-board task cards show the creator's Nostr profile photo, falling back to initials from their profile or saved nickname. The task editor shows the creator's name. iOS recognizes boards shared or joined locally and existing boards with another contributor.
 - The board share sheet can search the full synced Nostr contact directory or send to a pasted npub or public key.
-- Native multi-mint Cashu wallet with ecash and Lightning send/receive, persistent invoice recovery and notifications, detailed payment history, seed backup/transfer recovery, outgoing-token redemption tracking, NUT-16 animated QR support, NUT-18/NUT-26 Cashu payment requests in both directions, recoverable Lightning transfers between configured mints, and durable offline ecash/payment-request inboxes with automatic retry and spent-token cleanup
 - Core unit and interoperability tests for state, persistence, list movement, recurrence, reminder timing, PWA task/attachment/account-backup/share-envelope cryptography fixtures, NIP-17 gift wraps, signing, merge clocks, and outbox behavior
 
-Nostr Cashu payment requests now work in both directions; advanced NWC, P2PK/contact payment fields, and external account calendar sync remain migration work instead of being backed by the abandoned native implementation. Native and PWA clients can exchange encrypted one-to-one/group messages, attachments, replies, and reactions as well as task shares and assignments, including Accept/Decline/Maybe status updates on the originating task, and both clients share the same encrypted private Nostr contact list. The current calendar slice reads calendars already available through Apple EventKit; PWA-managed Google account connection remains future work. Board and task relay sync has been manually confirmed in both directions between the native app and PWA. Compound boards retain their PWA child-board references and ordering, including hidden linked-board placeholders that continue syncing without cluttering the visible board picker. Synced PWA attachments are readable on iOS, native additions/removals use the PWA's encrypted remote attachment contract and configurable encrypted file server, and template shares publish a separate board, task, and Taskify-event snapshot that does not follow later live-board changes.
+Native and PWA clients can exchange encrypted one-to-one/group messages, attachments, replies, and reactions as well as task shares and assignments, including Accept/Decline/Maybe status updates on the originating task, and both clients share the same encrypted private Nostr contact list. The current calendar slice reads calendars already available through Apple EventKit; PWA-managed Google account connection remains future work. Board and task relay sync has been manually confirmed in both directions between the native app and PWA. Compound boards retain their PWA child-board references and ordering, including hidden linked-board placeholders that continue syncing without cluttering the visible board picker. Synced PWA attachments are readable on iOS, native additions/removals use the PWA's encrypted remote attachment contract and configurable encrypted file server, and template shares publish a separate board, task, and Taskify-event snapshot that does not follow later live-board changes.
 
 ## Open and build
 
@@ -143,8 +146,8 @@ Nostr Cashu payment requests now work in both directions; advanced NWC, P2PK/con
 In **Settings → Account & Data**, choose **Delete Local Account and Data** and confirm.
 Swipe Taskify away in the app switcher, then reopen it. Before starting sync or loading the
 workspace, Taskify clears this device’s Nostr identity, workspace, preferences, attachments,
-wallet keys and data, and scheduled alerts. The app then opens **Welcome to Taskify** with a
-fresh identity. Back up keys, funds, and any unsynced data before confirming. Existing copies on
+and scheduled alerts. The app then opens **Welcome to Taskify** with a fresh identity.
+Back up your Nostr key and any unsynced data before confirming. Existing copies on
 Nostr relays, exported backups, and other devices such as Apple Watch are separate.
 
 The `TaskifyWatch` watchOS 10 target is embedded in the iPhone app. To provision it, install the
@@ -349,7 +352,7 @@ must not build or send another snapshot.
 
 Incoming DMs are forwarded before the relay's history-complete signal and decrypted in groups
 of at most eight, with live arrivals prioritized over recovery. Saved ordinary messages skip
-repeat decryption; payment-bearing messages remain eligible for wallet recovery. Relay event
+repeat decryption. Relay event
 streams retain arrivals while consumers are busy, and outgoing publish pacing never blocks
 the relay listener. Push wakes refresh only inbox subscriptions on healthy sockets, repairing
 failed sockets individually. `NIP17InboxLatencyTests` covers delayed/missing history completion,
@@ -433,7 +436,7 @@ accepted invitation offers **Add Board Again** if the board is missing from the 
 1. Native shell and offline task vertical slice (complete)
 2. Nostr identity, Keychain, two-way encrypted PWA account-backup continuity, relay session, offline outbox, PWA-compatible task events, relay health UI, and two-way board/task interop (complete for the current slice)
 3. Rich task editing, advanced list-board management, compound boards, recurrence, native reminders, polished link/media previews, encrypted attachment read/write, live-board sharing/scanning, independent template sharing, two-way NIP-17 task/assignment delivery, and NIP-51 contact directory (complete); remaining calendar parity remains
-4. Encrypted Chat text, groups, replies, reactions, attachments, group details, search, conversation lifecycle controls, stranger separation, and refined PWA-familiar presentation (complete for the current slice); richer shared task/contact/calendar/payment cards and Wallet remain
+4. Encrypted Chat text, groups, replies, reactions, attachments, group details, search, conversation lifecycle controls, stranger separation, and refined PWA-familiar presentation (complete for the current slice); richer shared task, contact, and calendar cards remain
 5. Background sync (complete); widgets, App Intents, and accessibility/performance soak remain
 6. Switch the production target only after PWA/native interop and parity sign-off
 
@@ -553,8 +556,7 @@ the right-click message menu.
 ### Relay authentication and proof of work
 
 Native iOS/macOS metadata connections answer NIP-42 challenges using the current
-account. The sync engine retains its own paced authentication flow; NWC uses the
-wallet connection's client key. Blocked short-lived requests wait for a successful
+account. The sync engine retains its own paced authentication flow. Blocked short-lived requests wait for a successful
 AUTH acknowledgement and replay at most once for each challenge.
 
 NIP-11 `limitation.min_pow_difficulty` is cached (12 hours; failed discovery five

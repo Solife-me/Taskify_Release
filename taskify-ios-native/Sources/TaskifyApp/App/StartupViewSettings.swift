@@ -6,14 +6,12 @@ import Foundation
 enum StartupTab: String, CaseIterable {
     case boards = "main"
     case upcoming
-    case wallet
     case chat
 
     var title: String {
         switch self {
         case .boards: "Boards"
         case .upcoming: "Upcoming"
-        case .wallet: "Wallet"
         case .chat: "Chat"
         }
     }
@@ -23,7 +21,6 @@ enum StartupTab: String, CaseIterable {
         switch self {
         case .boards: .boards
         case .upcoming: .upcoming
-        case .wallet: .wallet
         case .chat: .chat
         }
     }

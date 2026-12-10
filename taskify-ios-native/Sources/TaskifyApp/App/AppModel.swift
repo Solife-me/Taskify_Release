@@ -3,10 +3,6 @@ import os
 import Security
 import SwiftUI
 import TaskifyCore
-#if os(iOS)
-// The Mac app has no wallet: TaskifyWallet is linked only by the iPhone app.
-import TaskifyWallet
-#endif
 import TaskifyWatchShared
 import WidgetKit
 
@@ -200,11 +196,6 @@ final class AppModel {
     private(set) var showFullWeekRecurring: Bool
     private(set) var chatMessageRetention: ChatMessageRetention
     private(set) var chatAttachmentRetention: ChatAttachmentRetention
-#if os(iOS)
-    private(set) var walletConversionEnabled = WalletCurrencySettings.conversionEnabled
-    private(set) var walletPrimaryCurrency = WalletCurrencySettings.primaryCurrency
-    private(set) var walletDenominationDisplay = WalletCurrencySettings.denominationDisplay
-#endif
     private(set) var startupTab: StartupTab
     private(set) var startupBoardIDsByWeekday: [Int: String]
     private(set) var appRelays: [String]
@@ -280,8 +271,6 @@ final class AppModel {
     @ObservationIgnored private var accountBackupPublishPending = false
     @ObservationIgnored private var syncState: TaskSyncState = .connecting
     @ObservationIgnored private var lastContactRefreshAt: Date?
-    @ObservationIgnored private var walletPaymentDeliveryHandler: (() -> Void)?
-    @ObservationIgnored private var walletDMPushRefreshHandler: ((Bool) async -> Bool)?
     @ObservationIgnored private var isHandlingDMPushWake = false
     @ObservationIgnored private var pendingDMPushCategories: Set<DMPushNotificationCategory> = []
     // Keychain reads are slow syscalls; shared-inbox events arrive in bursts during initial
@@ -448,8 +437,6 @@ final class AppModel {
         relayHistorySettleTask?.cancel()
         openTaskVerificationTask?.cancel()
         shareRefreshTask?.cancel()
-        walletPaymentDeliveryHandler = nil
-        walletDMPushRefreshHandler = nil
     }
 
     var visibleBoards: [Board] {
@@ -474,7 +461,6 @@ final class AppModel {
     var taskifyEventIDs: Set<String> {
         snapshotLookupCache.taskifyEventIDs(snapshot: tasksSnapshot)
     }
-    var walletPaymentRequestRelayURLs: [String] { sharedInboxRelayURLs }
     var pendingSharedInboxCount: Int { inboxSnapshot.pendingSharedInboxCount }
     var activeTaskIDs: Set<String> {
         snapshotLookupCache.activeTaskIDs(snapshot: tasksSnapshot)
@@ -625,22 +611,6 @@ final class AppModel {
         }
     }
 
-#if os(iOS)
-    func registerWalletPaymentReceiver(_ wallet: WalletViewModel) {
-        walletPaymentDeliveryHandler = { [weak wallet] in
-            wallet?.paymentDeliveryWasQueued()
-        }
-        walletDMPushRefreshHandler = { [weak wallet] notifyPayments in
-            await wallet?.performDMPushRefresh(
-                notifyPayments: notifyPayments,
-                senderName: { [weak self] publicKey in
-                    self?.dmPushSenderName(publicKey: publicKey) ?? "Unknown sender"
-                }
-            ) ?? false
-        }
-    }
-#endif
-
     func task(withID taskID: String) -> TaskItem? {
         snapshotLookupCache.task(id: taskID, snapshot: tasksSnapshot)
     }
@@ -651,15 +621,6 @@ final class AppModel {
 
     func directMessages(with peerPublicKey: String) -> [NostrDirectMessage] {
         snapshotLookupCache.directMessages(with: peerPublicKey, snapshot: chatSnapshot)
-    }
-
-    private func dmPushSenderName(publicKey: String) -> String {
-        if let contact = snapshotLookupCache.contact(publicKey: publicKey, snapshot: snapshot) {
-            return contact.displayName
-        }
-        guard let key = NostrPublicKey.parse(publicKey),
-              let npub = NostrPublicKey.npub(from: key) else { return "Unknown sender" }
-        return npub.count > 22 ? "\(npub.prefix(12))…\(npub.suffix(6))" : npub
     }
 
     func directMessageReactions(for message: NostrDirectMessage) -> [NostrDirectMessageReaction] {
@@ -1023,30 +984,6 @@ final class AppModel {
         chatAttachmentRetention = retention
         scheduleShareRefresh()
     }
-
-#if os(iOS)
-    func setWalletConversionEnabled(_ enabled: Bool) {
-        guard enabled != walletConversionEnabled else { return }
-        WalletCurrencySettings.setConversionEnabled(enabled)
-        walletConversionEnabled = enabled
-        walletPrimaryCurrency = WalletCurrencySettings.primaryCurrency
-        recordAccountBackupSettingEdit([WalletCurrencySettings.conversionEnabledPWAKey, WalletCurrencySettings.primaryCurrencyPWAKey])
-    }
-
-    func setWalletPrimaryCurrency(_ currency: WalletPrimaryCurrency) {
-        guard walletConversionEnabled, currency != walletPrimaryCurrency else { return }
-        WalletCurrencySettings.setPrimaryCurrency(currency)
-        walletPrimaryCurrency = WalletCurrencySettings.primaryCurrency
-        recordAccountBackupSettingEdit([WalletCurrencySettings.primaryCurrencyPWAKey])
-    }
-
-    func setWalletDenominationDisplay(_ display: WalletDenominationDisplay) {
-        guard display != walletDenominationDisplay else { return }
-        WalletCurrencySettings.setDenominationDisplay(display)
-        walletDenominationDisplay = display
-        recordAccountBackupSettingEdit([WalletCurrencySettings.denominationDisplayPWAKey])
-    }
-#endif
 
     func clearDirectMessageHistory() {
         guard snapshot.clearDirectMessageHistory().changed else { return }
@@ -2310,22 +2247,9 @@ final class AppModel {
             dmPushSelection = selection
             dmPushRelayURL = relayURL
             dmPushServerURL = serverURL.absoluteString
-            dmPushStatus = "Enabled for \(selection.title.lowercased())"
+            dmPushStatus = "Enabled"
         } catch {
             dmPushStatus = error.localizedDescription
-        }
-    }
-
-    func setDMPushSelection(_ selection: DMPushNotificationSelection) {
-        guard isAccountActive, !identityPublicKey.isEmpty else { return }
-        TaskifyDMPushSettings.saveSelection(
-            selection,
-            accountID: identityPublicKey,
-            defaults: accountDefaults
-        )
-        dmPushSelection = selection
-        if dmPushEnabled {
-            dmPushStatus = "Enabled for \(selection.title.lowercased())"
         }
     }
 
@@ -2385,7 +2309,7 @@ final class AppModel {
                 try await updateNIP17InboxRelayPreference(existing + [dmPushRelayURL], identity: identity)
             }
             guard acceptsAccountActivity(identity.publicKeyHex) else { return }
-            dmPushStatus = "Enabled for \(dmPushSelection.title.lowercased())"
+            dmPushStatus = "Enabled"
         } catch {
             dmPushStatus = "Needs attention: \(error.localizedDescription)"
         }
@@ -2412,10 +2336,7 @@ final class AppModel {
            dmPushSelection.allows(.message) {
             await TaskifyDMPushLocalNotifier.shared.notifyNewMessage(accountID: identityPublicKey)
         }
-        let paymentReceived = await walletDMPushRefreshHandler?(
-            dmPushSelection.allows(.paymentReceived)
-        ) ?? false
-        return categories.isEmpty && !paymentReceived ? .noData : .newData
+        return categories.isEmpty ? .noData : .newData
     }
 #endif
 
@@ -5029,7 +4950,7 @@ final class AppModel {
 
     /// Returns the raw nsec for export. Callers are responsible for gating this behind device
     /// authentication before displaying or copying it — the model performs no auth of its own,
-    /// matching how `WalletViewModel.recoveryPhrase()` leaves Face ID/passcode to the view layer.
+    /// leaving Face ID/passcode to the view layer.
     func exportIdentityNsec() throws -> String {
         return try activeIdentity().nsec
     }
@@ -5975,15 +5896,6 @@ final class AppModel {
         isAccountActive && identityPublicKey == accountID
     }
 
-#if os(iOS)
-    /// Captures the active account before a wallet-adjacent operation that authenticates with a
-    /// Nostr identity. Wallet funds remain device-wide, but solife.me/NWC-forwarding operations
-    /// must keep the identity that initiated them instead of rereading a newly switched key.
-    func accountIdentityForScopedWalletOperation() throws -> NostrIdentity {
-        try activeIdentity()
-    }
-#endif
-
     private func applyIdentity(_ identity: NostrIdentity) {
         guard isAccountActive,
               expectedAccountID == nil || identity.publicKeyHex == expectedAccountID else {
@@ -6277,15 +6189,13 @@ final class AppModel {
         var snapshotChanged = false
         var shouldReconfigureSync = false
         var taskIDsToSynchronize: Set<String> = []
-        var walletDeliveryQueued = false
-        var walletDeliveryFailed = false
     }
 
     private func enqueueSharedInboxEvents(_ events: [NostrEvent], isHistory: Bool) {
         guard !events.isEmpty else { return }
         if sharedInboxQueueIdentity != identityPublicKey {
             sharedInboxQueueIdentity = identityPublicKey
-            sharedInboxQueue = NIP17InboxProcessingQueue(knownEventIDs: snapshot.savedNonPaymentInboxEventIDs())
+            sharedInboxQueue = NIP17InboxProcessingQueue(knownEventIDs: snapshot.savedInboxEventIDs())
         }
         sharedInboxQueue.enqueue(events, isHistory: isHistory)
         startSharedInboxProcessingIfNeeded()
@@ -6373,14 +6283,7 @@ final class AppModel {
                 reconfigureSync()
             }
             synchronizeTasks(effects.taskIDsToSynchronize.sorted())
-            if effects.walletDeliveryQueued, !isHandlingDMPushWake {
-                walletPaymentDeliveryHandler?()
-            }
-            if effects.walletDeliveryFailed {
-                errorMessage = "Taskify could not save an incoming Cashu payment."
-            } else {
-                sharedInboxQueue.recordProcessed(decryptedEvents.map(\.wrapEventID))
-            }
+            sharedInboxQueue.recordProcessed(decryptedEvents.map(\.wrapEventID))
             await Task.yield()
         }
     }
@@ -6395,32 +6298,6 @@ final class AppModel {
         pendingPushContents: inout [String: String]
     ) {
         let rumor = decrypted.rumor
-        // This only ever succeeds for a payment fulfilling a NUT-18 request *this device*
-        // created (see receiveNostrPayment's requestID lookup) — it's for updating that
-        // request's received-amount bookkeeping, not general incoming-payment detection. It
-        // deliberately doesn't `return`: an unsolicited deposit (a Lightning-address forwarder
-        // like solife.me, or anything else that isn't fulfilling a request of ours) needs to
-        // keep flowing through to the generic detection below and to become a normal chat
-        // message, the same way the PWA still shows every payment inline in the DM thread.
-#if os(iOS)
-        if rumor.publicKey != identity.publicKeyHex,
-           let payloadJSON = CashuPaymentRequestContract.paymentPayloadJSON(from: rumor.content) {
-            do {
-                let inboxURL = try CashuNostrPaymentInboxStore.defaultURL()
-                let delivery = CashuNostrPaymentDelivery(
-                    eventID: decrypted.wrapEventID,
-                    payloadJSON: payloadJSON,
-                    senderPublicKey: rumor.publicKey,
-                    receivedAt: Date(timeIntervalSince1970: TimeInterval(rumor.createdAt))
-                )
-                if try CashuNostrPaymentInboxStore.enqueue(delivery, at: inboxURL) {
-                    effects.walletDeliveryQueued = true
-                }
-            } catch {
-                effects.walletDeliveryFailed = true
-            }
-        }
-#endif
         let group = NostrGroupConversation(
             rumor: rumor,
             identityPublicKey: identity.publicKeyHex
@@ -6585,34 +6462,6 @@ final class AppModel {
            !directMessage.holdsReceivedCashuToken {
             return
         }
-
-        // Unlike the NUT-18 payment-request path above, a Lightning-address forwarder (e.g.
-        // solife.me) has no request on this device to match a payload against — it just drops a
-        // token (or a bare {mint, proofs} payload, no "id") in DMs whenever someone pays the
-        // address. Detecting it here, alongside the message itself landing in chat, lets the
-        // wallet claim it automatically instead of requiring a tap on the chat bubble's payment
-        // card. This is a superset of the strict path above, so a message can safely match both —
-        // whichever pipeline runs first claims it; the mint's double-spend protection makes the
-        // second attempt a harmless no-op.
-#if os(iOS)
-        if directMessage.isIncoming,
-           let token = CashuPaymentRequestContract.structuredPaymentToken(from: directMessage.content) {
-            do {
-                let inboxURL = try CashuIncomingTokenInboxStore.defaultURL()
-                let delivery = CashuIncomingTokenDelivery(
-                    eventID: decrypted.wrapEventID,
-                    token: token,
-                    senderPublicKey: rumor.publicKey,
-                    receivedAt: Date(timeIntervalSince1970: TimeInterval(rumor.createdAt))
-                )
-                if try CashuIncomingTokenInboxStore.enqueue(delivery, at: inboxURL) {
-                    effects.walletDeliveryQueued = true
-                }
-            } catch {
-                effects.walletDeliveryFailed = true
-            }
-        }
-#endif
 
         pendingChatMessages.append(directMessage)
         if directMessage.isIncoming {
@@ -7992,11 +7841,6 @@ final class AppModel {
         } else if scriptureMemoryBoardID == nil {
             settings[ScriptureMemorySettings.boardIDPWAKey] = .null
         }
-#if os(iOS)
-        settings[WalletCurrencySettings.conversionEnabledPWAKey] = .boolean(walletConversionEnabled)
-        settings[WalletCurrencySettings.primaryCurrencyPWAKey] = .string(walletPrimaryCurrency.rawValue)
-        settings[WalletCurrencySettings.denominationDisplayPWAKey] = .string(walletDenominationDisplay.rawValue)
-#endif
         return settings
     }
 
@@ -8151,22 +7995,6 @@ final class AppModel {
                 scheduleSave()
             }
         }
-#if os(iOS)
-        if case .boolean(let enabled)? = payload.settings[WalletCurrencySettings.conversionEnabledPWAKey] {
-            WalletCurrencySettings.setConversionEnabled(enabled)
-            walletConversionEnabled = enabled
-        }
-        if case .string(let value)? = payload.settings[WalletCurrencySettings.primaryCurrencyPWAKey],
-           let currency = WalletPrimaryCurrency(rawValue: value) {
-            WalletCurrencySettings.setPrimaryCurrency(currency)
-        }
-        walletPrimaryCurrency = WalletCurrencySettings.primaryCurrency
-        if case .string(let value)? = payload.settings[WalletCurrencySettings.denominationDisplayPWAKey],
-           let display = WalletDenominationDisplay(rawValue: value) {
-            WalletCurrencySettings.setDenominationDisplay(display)
-            walletDenominationDisplay = display
-        }
-#endif
         applySyncedScriptureMemorySettings(from: payload)
         applySyncedFastingReminderSettings(from: payload)
     }

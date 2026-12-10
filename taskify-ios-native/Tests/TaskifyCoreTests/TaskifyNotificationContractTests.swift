@@ -209,12 +209,9 @@ final class TaskifyNotificationContractTests: XCTestCase {
             ]),
             .chat
         )
-        XCTAssertEqual(
-            TaskifyNotificationContract.destination(userInfo: [
-                TaskifyNotificationContract.destinationKey: "wallet",
-            ]),
-            .wallet
-        )
+        XCTAssertNil(TaskifyNotificationContract.destination(userInfo: [
+            TaskifyNotificationContract.destinationKey: "wallet",
+        ]))
         XCTAssertEqual(
             TaskifyNotificationContract.destination(userInfo: [
                 TaskifyNotificationContract.destinationKey: "blossomStorage",

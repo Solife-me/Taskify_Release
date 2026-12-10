@@ -6,7 +6,6 @@ import UIKit
 enum AppTab: String, CaseIterable, Identifiable {
     case boards
     case upcoming
-    case wallet
     case chat
     case settings
 
@@ -16,17 +15,10 @@ enum AppTab: String, CaseIterable, Identifiable {
         rawValue.capitalized
     }
 
-    /// The tabs this device shows. The Wallet tab only appears where the wallet was used
-    /// (see `WalletPhaseOut`).
-    static func visible(walletEnabled: Bool) -> [AppTab] {
-        allCases.filter { $0 != .wallet || walletEnabled }
-    }
-
     var icon: String {
         switch self {
         case .boards: "square.grid.2x2"
         case .upcoming: "calendar"
-        case .wallet: "dollarsign"
         case .chat: "message"
         case .settings: "gearshape"
         }
@@ -60,25 +52,17 @@ struct RootTabView: View {
     /// Reading the revision here — rather than the raw appearance flag in each card — is what makes
     /// `taskifyOverPhoto` update the moment a background is chosen or cleared in Settings.
     @AppStorage(TaskifyAppearanceSettings.revisionKey) private var appearanceRevision = ""
-    @AppStorage(WalletPhaseOut.walletEnabledKey) private var walletEnabled = false
 
     init(requestLocalReset: @escaping () throws -> Void) {
         self.requestLocalReset = requestLocalReset
 #if DEBUG
-        // Wallet UI tests run on fresh installs, which otherwise get no wallet. Written once: this
-        // init runs on every parent update, and each write re-renders the @AppStorage readers,
-        // which made an endless update loop (the app never idled, so wallet UI tests timed out).
-        if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_WALLET"] == "enabled",
-           !UserDefaults.standard.bool(forKey: WalletPhaseOut.walletEnabledKey) {
-            UserDefaults.standard.set(true, forKey: WalletPhaseOut.walletEnabledKey)
-        }
         let requestedTab = ProcessInfo.processInfo.environment["TASKIFY_INITIAL_TAB"]
             .flatMap(AppTab.init(rawValue:))
         let initialTab = requestedTab ?? StartupViewSettings.tab.appTab
 #else
         let initialTab = StartupViewSettings.tab.appTab
 #endif
-        _selectedTab = State(initialValue: initialTab == .wallet && !WalletPhaseOut.isWalletEnabled ? .boards : initialTab)
+        _selectedTab = State(initialValue: initialTab)
     }
 
     var body: some View {
@@ -152,10 +136,6 @@ struct RootTabView: View {
                 pendingWatchSetupRequestID = requestID
                 selectedTab = .settings
             }
-            .onChange(of: walletEnabled) { _, enabled in
-                // Closing the wallet out from its own settings leaves nothing on its tab.
-                if !enabled && selectedTab == .wallet { selectedTab = .boards }
-            }
             .onChange(of: notificationNavigationRouter.pendingDestination) { _, destination in
                 guard destination != nil else { return }
                 routePendingNotificationDestination()
@@ -216,8 +196,6 @@ struct RootTabView: View {
         switch destination {
         case .chat:
             selectedTab = .chat
-        case .wallet:
-            if walletEnabled { selectedTab = .wallet }
         case .blossomStorage:
             requestBlossomRenewalReview()
         }
@@ -268,7 +246,7 @@ struct RootTabView: View {
                         .safeAreaInset(edge: .bottom, spacing: 8) {
                             MaterialGlassTabBar(
                                 selectedTab: $selectedTab,
-                                tabs: AppTab.visible(walletEnabled: walletEnabled),
+                                tabs: AppTab.allCases,
                                 chatUnreadCount: chatUnreadCount
                             )
                                 .padding(.horizontal, 14)
@@ -319,17 +297,8 @@ struct RootTabView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .overlay(alignment: .top) {
-            WalletStatusToast()
-        }
         .background {
             ChatUnreadCountReader(count: $chatUnreadCount)
-        }
-        .background {
-            WalletPhaseOutNoticePresenter(
-                suppressed: model.isLoading || model.showsFirstRunOnboarding,
-                openWallet: { selectedTab = .wallet }
-            )
         }
         .overlay(alignment: .bottomLeading) {
             TaskifyPerfOverlay()
@@ -359,7 +328,7 @@ struct RootTabView: View {
 
     private var tabletNavigation: some View {
         NavigationSplitView {
-            List(AppTab.visible(walletEnabled: walletEnabled), selection: Binding<AppTab?>(
+            List(AppTab.allCases, selection: Binding<AppTab?>(
                 get: { selectedTab },
                 set: { if let tab = $0 { selectedTab = tab } }
             )) { tab in
@@ -383,7 +352,7 @@ struct RootTabView: View {
         NavigationSplitView {
             List {
                 Section("Pages") {
-                    ForEach(AppTab.visible(walletEnabled: walletEnabled)) { tab in
+                    ForEach(AppTab.allCases) { tab in
                         Button {
                             selectedTab = tab
                         } label: {
@@ -488,15 +457,6 @@ struct RootTabView: View {
             )
         case .upcoming:
             UpcomingView()
-        case .wallet:
-            if walletEnabled {
-                walletView
-            } else {
-                BoardsView(
-                    focusQuickAdd: $pendingQuickAdd,
-                    quickAddColumnID: $pendingQuickAddColumnID
-                )
-            }
         case .chat:
             ContactsView()
         case .settings:
@@ -522,12 +482,6 @@ struct RootTabView: View {
                 UpcomingView()
                     .taskifyTabBackdrop(isActive: selectedTab == .upcoming)
             }
-            if walletEnabled {
-                Tab(AppTab.wallet.title, systemImage: AppTab.wallet.icon, value: .wallet) {
-                    walletView
-                        .taskifyTabBackdrop(isActive: selectedTab == .wallet)
-                }
-            }
             Tab(value: AppTab.chat) {
                 ContactsView()
                     .taskifyTabBackdrop(isActive: selectedTab == .chat)
@@ -549,15 +503,6 @@ struct RootTabView: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
-    }
-
-    @ViewBuilder
-    private var walletView: some View {
-        if WalletPhaseOut.isRecoveryMode {
-            WalletRecoveryView()
-        } else {
-            WalletView()
-        }
     }
 
 }
@@ -641,32 +586,6 @@ private enum ChatTabIcon {
         }.withRenderingMode(.alwaysTemplate)
         cache[label] = image
         return image
-    }
-}
-
-/// The wallet's transient status banner. Isolated into its own view so a wallet publish
-/// invalidates just this overlay. Observing `WalletViewModel` (still `ObservableObject`, so any
-/// `@Published` write notifies every observer) directly from `RootTabView` rebuilt the entire
-/// tab tree — every tab body — each time the wallet refreshed.
-private struct WalletStatusToast: View {
-    @EnvironmentObject private var wallet: WalletViewModel
-
-    var body: some View {
-        if let message = wallet.statusMessage {
-            Text(message)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(TaskifyTheme.primaryText)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .taskifyGlassControl(in: Capsule())
-                .padding(.top, 62)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .task(id: message) {
-                    try? await Task.sleep(for: .seconds(2.8))
-                    guard wallet.statusMessage == message else { return }
-                    withAnimation { wallet.statusMessage = nil }
-                }
-        }
     }
 }
 
@@ -800,7 +719,6 @@ extension FocusedValues {
 /// Keyboard shortcuts for an iPad with a hardware keyboard; holding Command lists them.
 struct TaskifyKeyboardCommands: Commands {
     @FocusedValue(\.taskifyNavigator) private var navigator
-    @AppStorage(WalletPhaseOut.walletEnabledKey) private var walletEnabled = false
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -809,7 +727,7 @@ struct TaskifyKeyboardCommands: Commands {
                 .disabled(navigator == nil)
         }
         CommandMenu("Go") {
-            ForEach(Array(AppTab.visible(walletEnabled: walletEnabled).enumerated()), id: \.element) { index, tab in
+            ForEach(Array(AppTab.allCases.enumerated()), id: \.element) { index, tab in
                 Button(tab.title) { navigator?.select(tab) }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
                     .disabled(navigator == nil)

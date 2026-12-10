@@ -57,15 +57,10 @@ public struct NIP17InboxProcessingQueue: Sendable {
 }
 
 public extension TaskifySnapshot {
-    /// Skip crypto for saved ordinary messages. Payment-bearing messages must still replay:
-    /// their wallet journal may need to recover from an earlier disk/write failure.
-    func savedNonPaymentInboxEventIDs() -> Set<String> {
+    /// Skip decryption for messages and inbox items already stored locally.
+    func savedInboxEventIDs() -> Set<String> {
         var result = Set((directMessages ?? []).compactMap { message -> String? in
-            guard message.isIncoming || message.deliveryState == .sent,
-                  // Covers NUT-18 payment payloads too: each is a structured payment.
-                  CashuTokenText.structuredPaymentToken(from: message.content) == nil else {
-                return nil
-            }
+            guard message.isIncoming || message.deliveryState == .sent else { return nil }
             return message.wrapEventID
         })
         result.formUnion((directMessageReactions ?? []).map(\.wrapEventID))
