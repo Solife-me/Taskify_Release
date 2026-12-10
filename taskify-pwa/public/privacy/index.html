@@ -17,52 +17,34 @@
   <body>
     <main class="wrap">
       <h1>Taskify Privacy Policy</h1>
-      <p class="muted">Effective date: August 25, 2026</p>
+      <p class="muted">Last updated: December 9, 2026</p>
 
-      <p>
-        Taskify (“we”, “our”, or “us”) provides task planning and calendar-view features.
-        This Privacy Policy explains what information we collect, how we use it, and your choices.
-      </p>
+      <p>Taskify is a local-first task, calendar, and messaging app. This policy covers the Taskify apps and website operated by Solife, including optional services you can use through them.</p>
 
-      <h2>1) Information we collect</h2>
-      <ul>
-        <li><strong>Account/identity data:</strong> identifiers needed to operate Taskify (for example, app-specific public keys).</li>
-        <li><strong>Task and calendar data:</strong> tasks, events, and settings you create or sync.</li>
-        <li><strong>Technical data:</strong> basic logs required for reliability, debugging, and security.</li>
-      </ul>
+      <h2>Your device and Nostr identity</h2>
+      <p>Taskify stores your workspace on your device. Your Nostr public key identifies your account when you sync or use chat. The private key is used to sign and decrypt data on your device. If you enable iCloud Keychain recovery, a recovery copy can be stored through Apple. Keep any exported key or backup private.</p>
 
-      <h2>2) How we use information</h2>
-      <ul>
-        <li>Provide and maintain Taskify features.</li>
-        <li>Improve reliability, security, and performance.</li>
-        <li>Respond to support or abuse reports.</li>
-      </ul>
+      <h2>Sync, sharing, and chat</h2>
+      <p>When you use Nostr sync, your device sends signed events to the relays used by your account, boards, or chat. Encrypted tasks, private messages, and encrypted shared content are readable by the people with the relevant keys. Relays can retain encrypted events and see information needed to operate the network, such as public keys, routing data, timestamps, event sizes, and IP addresses. Public profiles and any content you explicitly publish as public can be read by others. Relays set their own retention and moderation policies.</p>
+      <p>Chat attachments, including photos, documents, and voice messages, are encrypted before Taskify uploads them. The storage provider receives the encrypted file and information needed to serve it, such as its hash, size, and request details. Chat recipients can decrypt files shared with them. External services you choose to use in chat, such as a bot, can read messages you send to them. Opening external links or loading profile images can disclose your IP address to the host.</p>
 
-      <h2>3) Data retention and deletion</h2>
-      <p>
-        We retain data as needed to operate Taskify and comply with legal obligations.
-      </p>
+      <h2>Optional Blossom storage and subscriptions</h2>
+      <p>Taskify can use Blossom-compatible file servers. You can choose a server for supported features. When you use Solife’s Blossom service, it processes authenticated requests associated with your Nostr public key, stores uploaded files and records ownership, usage, and retention settings. This is an optional service. Taskify’s on-device workspace does not require a Blossom subscription.</p>
+      <p>If you buy a Blossom subscription in the iOS app, Apple handles billing. Taskify sends an Apple-signed transaction to Solife’s Blossom service to activate, restore, and maintain storage access. The service associates the product and transaction identifiers, subscription status, and paid-through dates with your storage account. Solife does not receive your payment card or Apple Account password. You can manage or cancel the subscription through Apple’s subscription settings. A local Taskify reset does not cancel Apple billing.</p>
 
-      <h2>4) Security</h2>
-      <p>
-        We apply reasonable technical and organizational safeguards, including encryption for sensitive credentials at rest and in transit.
-      </p>
+      <h2>Notifications and web features</h2>
+      <p>If you enable notifications, Apple or your browser receives delivery information. Solife’s chat relay uses your Nostr public key, an installation identifier, and a push token or browser subscription to route alerts. It can temporarily store encrypted messages and notification data. On supported devices, Taskify can decrypt previews locally. Web reminders can store the reminder title, schedule, and browser delivery details until delivery or removal.</p>
+      <p>Some optional features use Solife’s web service hosted by Cloudflare. Link previews and Nostr address lookup send the relevant URL or address when those features use the service. When you use voice-to-task processing on a supported app or device, Taskify sends dictated text and any board or list context needed to create the task to the service and its Cloudflare AI processing. The web app also offers optional wallet features that connect to the payment providers you choose. Those providers process information needed for their service.</p>
 
-      <h2>5) Third-party services</h2>
-      <p>
-        Taskify may rely on third-party infrastructure providers to deliver service functionality.
-      </p>
+      <h2>Local reset, retention, and privacy requests</h2>
+      <p>You can use the local reset in iOS Settings to clear this device’s Taskify workspace and sign in with another Nostr identity or sync again. The reset leaves your Nostr identity on the network, independent relay copies, and any separate iCloud recovery copy in place. It does not delete files from media servers. You can remove files you manage from supported storage and turn off notifications in Settings.</p>
+      <p>Solife retains service records as needed to provide storage, verify purchases, deliver notifications, resolve support requests, prevent abuse, or meet legal obligations. For access to or deletion of data Solife controls, or to withdraw consent for an optional Solife service, email <a href="mailto:support@solife.me">support@solife.me</a>. Please include the service and, where relevant, your public key. Never send your private key. We may ask you to prove control of the account before acting. Independent relay or storage operators control the copies they hold.</p>
 
-      <h2>6) Children’s privacy</h2>
-      <p>Taskify is not directed to children under 13, and we do not knowingly collect personal data from children under 13.</p>
+      <h2>Reports and support</h2>
+      <p>Reporting options depend on your Taskify version and the operators serving the content. A report can include public identifiers, a message or file reference, a reason, and the details you choose to enter. Taskify does not automatically attach private message text or file decryption keys. The report screen identifies the destination before you send. A signed Nostr report sent to a relay may be visible to others. Solife’s Taskify Push Relay can retain signed reports for operator review for up to 30 days. For Taskify support or privacy questions, contact <a href="mailto:support@solife.me">support@solife.me</a>.</p>
 
-      <h2>7) Changes to this policy</h2>
-      <p>We may update this policy from time to time. Material changes will be reflected by updating the effective date above.</p>
-
-      <h2>8) Contact</h2>
-      <p>
-        Questions about this policy: <a href="mailto:support@solife.me">support@solife.me</a>
-      </p>
+      <h2>Children and changes to this policy</h2>
+      <p>Taskify is not directed to children under 13. We update this policy when our data practices change.</p>
     </main>
   </body>
 </html>
