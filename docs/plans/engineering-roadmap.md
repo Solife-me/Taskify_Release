@@ -399,6 +399,7 @@ reported crash cause; these transport regressions do not replace that verificati
 - The [Hermes plugin](../../integrations/hermes/README.md) and its regression tests live in the Taskify repo. The plugin retains its own manifest version and standalone ZIP. Plugin tests cover command argument tags, binding actions to encrypted replies, approval, delivery retries, and attachment cleanup.
 - iOS shows Approve and Deny beneath the latest Hermes command warning in a known bot DM and reads the expiry from the prompt. The Hermes plugin binds the encrypted reply to the prompt rumor and settles only its original native gateway request. Tests cover encrypted decisions, mismatches, replays, owner identity recovery within a profile, and SDK 0.44.8 and 0.45.2 compatibility.
 - Hermes plugin 0.1.4 preserves owner and approval delivery bindings across forced plugin reloads. Family grants use the authenticated conversation, and existing requests and grants need to be recreated. Native slash command modifiers go to Hermes's own approval queue.
+- Hermes plugin 0.1.5 adds a `send_attachment` agent tool for generated images and files. It encrypts the file, uploads it to `blossom.solife.me` with standard retention by default (or protected when requested), and sends the kind-15 message in the authenticated conversation. Family uploads require one-time owner approval; friend access remains web-only.
 
 
 ### Independent relay retries
