@@ -703,7 +703,9 @@ class NostrDmAdapter(BasePlatformAdapter):
         """Publish the public catalog using the same key that answers Taskify DMs."""
         client = None
         try:
-            tags = _taskify.discovery_tags()
+            from hermes_cli.commands import COMMAND_REGISTRY, _is_gateway_available
+
+            tags = _taskify.command_tags(COMMAND_REGISTRY, _is_gateway_available)
             relays = list(dict.fromkeys([*(await self._target_relays(self._my_hex)),
                                          *_taskify.DISCOVERY_RELAYS]))
             client = _relay_client(self._signer)

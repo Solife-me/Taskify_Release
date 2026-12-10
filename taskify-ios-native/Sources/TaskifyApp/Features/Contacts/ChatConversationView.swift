@@ -114,8 +114,6 @@ struct ChatConversationPresentation {
     /// Verified-bot Hermes session listings keyed by the visible `/sessions` response.
     let hermesSessionsByListingMessageID: [String: HermesSessionListing]
     let hermesCommandApprovals: [String: HermesCommandApproval]
-    let hermesCommandCatalog: HermesCommandCatalog?
-    let hermesCommandCatalogMessageIDs: Set<String>
 }
 
 /// A conversation owns only its current snapshot projection and a bounded amount of parsed
@@ -539,10 +537,6 @@ struct DirectMessageConversationView: View {
     }
     @State private var botCommandMenuHeight: CGFloat = 0
     @State private var botCommandMenuOverride: Bool?
-    @State private var showingPrivateCommandMenu = false
-    @State private var privateCommandSearch = ""
-    @State private var privateCommandRequest: Task<Void, Never>?
-    @State private var privateCommandError: String?
     @State private var isSendingHermesApproval = false
     let peerPublicKey: String
     let initialTimelineItemID: String?
@@ -642,8 +636,6 @@ struct DirectMessageConversationView: View {
             messages: messages,
             enabled: isBotConversation
         )
-        let hermesCatalogs = isBotConversation
-            ? HermesCommandCatalog.received(in: messages, from: peerPublicKey) : []
         let items =
             messages.filter {
                 !structuredRumorIDs.contains($0.rumorEventID) &&
@@ -723,9 +715,7 @@ struct DirectMessageConversationView: View {
             hermesMenusByListingMessageID: hermesProjection.menusByListingMessageID,
             hermesSessionsByListingMessageID: hermesProjection.sessionsByListingMessageID,
             hermesCommandApprovals: isBotConversation
-                ? HermesCommandApproval.pending(in: messages, botPublicKey: peerPublicKey) : [:],
-            hermesCommandCatalog: hermesCatalogs.last,
-            hermesCommandCatalogMessageIDs: Set(hermesCatalogs.map(\.messageID))
+                ? HermesCommandApproval.pending(in: messages, botPublicKey: peerPublicKey) : [:]
         )
     }
     private var isStranger: Bool {
@@ -1020,22 +1010,6 @@ struct DirectMessageConversationView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(UIDevice.current.userInterfaceIdiom == .pad ? .visible : .hidden, for: .tabBar)
-        .sheet(isPresented: $showingPrivateCommandMenu) {
-            privateCommandMenuSheet
-        }
-        .onChange(of: presentation.hermesCommandCatalog?.messageID) { _, id in
-            if id != nil {
-                privateCommandRequest?.cancel()
-                privateCommandRequest = nil
-                privateCommandError = nil
-            }
-        }
-        .onChange(of: model.identityPublicKey) { _, _ in
-            privateCommandRequest?.cancel()
-            privateCommandRequest = nil
-            showingPrivateCommandMenu = false
-            privateCommandError = nil
-        }
         .sheet(isPresented: $showingGroupDetails) {
             GroupConversationDetailsView(groupID: peerPublicKey)
                 .environment(model)
@@ -1372,16 +1346,7 @@ struct DirectMessageConversationView: View {
                 // Drawn by the photo stack its run's newest photo hosts.
                 Color.clear.frame(height: 0)
             case let .message(message):
-                if presentation.hermesCommandCatalogMessageIDs.contains(message.id), !isBlocked {
-                    Button {
-                        openPrivateCommandMenu()
-                    } label: {
-                        Label("View Commands", systemImage: "list.bullet")
-                    }
-                    .buttonStyle(.bordered)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 9)
-                } else if let hermesMenu = presentation.hermesMenusByListingMessageID[message.id] {
+                if let hermesMenu = presentation.hermesMenusByListingMessageID[message.id] {
                     HStack(alignment: .top, spacing: 0) {
                         HermesModelPickerChatView(
                             peerPublicKey: peerPublicKey,
@@ -1815,97 +1780,12 @@ struct DirectMessageConversationView: View {
         return draft.dropFirst().lowercased()
     }
 
-    private var usesPrivateBotCommands: Bool {
-        HermesCommandCatalog.isDiscoveryOnly(botCommands) || presentation.hermesCommandCatalog != nil
-    }
-
     private var visibleBotCommands: [BotCommand]? {
         guard offersBotCommands else { return nil }
-        let commands = usesPrivateBotCommands ? presentation.hermesCommandCatalog?.commands ?? [] : botCommands
-        if let botCommandMenuOverride { return botCommandMenuOverride && !commands.isEmpty ? commands : nil }
+        if let botCommandMenuOverride { return botCommandMenuOverride ? botCommands : nil }
         guard let query = botCommandQuery else { return nil }
-        let matched = commands.filter { $0.name.hasPrefix(query) }
+        let matched = botCommands.filter { $0.name.hasPrefix(query) }
         return matched.isEmpty ? nil : matched
-    }
-
-    private func openPrivateCommandMenu() {
-        guard offersBotCommands else { return }
-        privateCommandSearch = ""
-        showingPrivateCommandMenu = true
-        requestPrivateCommandCatalog()
-    }
-
-    private func requestPrivateCommandCatalog(force: Bool = false) {
-        guard privateCommandRequest == nil, offersBotCommands else { return }
-        if !force, let catalog = presentation.hermesCommandCatalog,
-           Date().timeIntervalSince1970 - Double(catalog.createdAt) < 60 { return }
-        let account = model.identityPublicKey
-        privateCommandError = nil
-        privateCommandRequest = Task { @MainActor in
-            do {
-                try await model.sendDirectMessage(to: peerPublicKey, content: "/commands")
-                try await Task.sleep(for: .seconds(12))
-                guard account == model.identityPublicKey else { return }
-                privateCommandError = "Hermes hasn’t returned its command list."
-            } catch is CancellationError {
-                return
-            } catch {
-                guard account == model.identityPublicKey else { return }
-                privateCommandError = error.localizedDescription
-            }
-            privateCommandRequest = nil
-        }
-    }
-
-    private var privateCommandMenuSheet: some View {
-        let query = privateCommandSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let commands = (presentation.hermesCommandCatalog?.commands ?? []).filter {
-            query.isEmpty || "/\($0.name)".localizedCaseInsensitiveContains(query) ||
-                $0.description.localizedCaseInsensitiveContains(query)
-        }
-        return NavigationStack {
-            List {
-                if let privateCommandError {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(privateCommandError).foregroundStyle(.secondary)
-                        Button("Try Again") { requestPrivateCommandCatalog(force: true) }
-                    }
-                }
-                if privateCommandRequest != nil, commands.isEmpty {
-                    ProgressView("Loading commands")
-                } else if !query.isEmpty, commands.isEmpty {
-                    Text("No matching commands").foregroundStyle(.secondary)
-                }
-                ForEach(commands) { command in
-                    Button {
-                        showingPrivateCommandMenu = false
-                        chooseBotCommand(command)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("/\(command.name)").font(.headline)
-                            if !command.description.isEmpty {
-                                Text(command.description).font(.subheadline).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isSending || isSendingAttachment ||
-                        (command.requiresArguments == true && !draft.isEmpty && botCommandQuery == nil))
-                    .accessibilityIdentifier("hermes-command-\(command.name)")
-                }
-            }
-            .navigationTitle("Commands")
-            .searchable(text: $privateCommandSearch, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: "Search commands")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { showingPrivateCommandMenu = false }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
     }
 
     private func chooseBotCommand(_ command: BotCommand) {
@@ -2163,11 +2043,7 @@ struct DirectMessageConversationView: View {
 
                 if offersBotCommands {
                     Button {
-                        if usesPrivateBotCommands {
-                            openPrivateCommandMenu()
-                        } else {
-                            botCommandMenuOverride = visibleBotCommands == nil
-                        }
+                        botCommandMenuOverride = visibleBotCommands == nil
                     } label: {
                         Image(systemName: "list.bullet")
                             .font(.system(size: 17, weight: .semibold))
@@ -2239,12 +2115,7 @@ struct DirectMessageConversationView: View {
                                 maximumHeight: composerTextBudget,
                                 onEditingChanged: { isComposerEditing = $0 }
                             )
-                            .onChange(of: draft) { old, _ in
-                                botCommandMenuOverride = nil
-                                if !old.hasPrefix("/"), botCommandQuery != nil, usesPrivateBotCommands {
-                                    requestPrivateCommandCatalog()
-                                }
-                            }
+                            .onChange(of: draft) { _, _ in botCommandMenuOverride = nil }
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                                 composerTextHeight = height
                             }

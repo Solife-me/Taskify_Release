@@ -5,14 +5,25 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from taskify_commands import PickerMenus, command_menu, discovery_tags, model_listing, session_options
+from taskify_commands import PickerMenus, command_menu, command_tags, model_listing, session_options
 
 
 class TaskifyCommandTests(unittest.TestCase):
-    def test_public_catalog_only_discovers_private_menu(self):
-        tags = discovery_tags()
+    def test_public_catalog_lists_commands_the_bot_accepts(self):
+        registry = [
+            SimpleNamespace(name="queue", description="Queue\na prompt", args_hint="<prompt>"),
+            SimpleNamespace(name="model", description="Choose a model", args_hint="[model]"),
+            SimpleNamespace(name="sessions", description=" " * 1, args_hint=""),
+            SimpleNamespace(name="cli", description="CLI only"),
+        ]
+        tags = command_tags(registry, lambda command: command.name != "cli")
         self.assertEqual(tags[0], ["d", "taskify-bot-commands"])
-        self.assertEqual(tags[3:], [["command", "commands", "Show the commands available to you"]])
+        self.assertIn(["command", "model", "Choose a model"], tags)
+        self.assertIn(["command", "role", "Manage family and friend access"], tags)
+        self.assertIn(["command", "queue", "Queue a prompt", "requires-arguments"], tags)
+        self.assertIn(["command", "whoami", "Show your Nostr access role"], tags)
+        self.assertIn(["command", "commands", "Show commands available to your role"], tags)
+        self.assertNotIn(["command", "cli", "CLI only"], tags)
 
     def test_private_menu_only_names_permitted_commands(self):
         registry = [
@@ -26,6 +37,9 @@ class TaskifyCommandTests(unittest.TestCase):
         owner_menu = command_menu("owner", allowed, family, registry)
         family_menu = command_menu("family", allowed, family, registry)
         friend_menu = command_menu("friend", allowed, family, registry)
+        # The readable menu stays role-scoped even though the public catalog is a union.
+        self.assertNotIn("/role", family_menu)
+        self.assertNotIn("/approve", family_menu)
         self.assertIn("/model [model]", owner_menu)
         self.assertIn("/queue <prompt>", owner_menu)
         self.assertIn("/role", owner_menu)

@@ -113,60 +113,6 @@ public enum BotCommandsContract {
     }
 }
 
-/// The role-specific command list returned in an encrypted Hermes DM.
-public struct HermesCommandCatalog: Equatable, Sendable {
-    public let messageID: String
-    public let createdAt: Int
-    public let commands: [BotCommand]
-
-    public static func isDiscoveryOnly(_ commands: [BotCommand]) -> Bool {
-        commands.count == 1 && commands.first?.name == "commands" &&
-            commands.first?.description == "Show the commands available to you"
-    }
-
-    public static func received(in messages: [NostrDirectMessage], from bot: String) -> [Self] {
-        let requests = Set(messages.lazy.filter {
-            !$0.isIncoming && $0.groupID == nil && $0.attachment == nil &&
-                $0.deliveryState != .failed &&
-                $0.content.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "/commands"
-        }.map(\.rumorEventID))
-        guard !requests.isEmpty else { return [] }
-        return messages.compactMap { message in
-            guard message.isIncoming, message.senderPublicKey == bot, message.groupID == nil,
-                  message.attachment == nil, !message.isFilteredByChatSafety,
-                  let parent = message.replyToEventID, requests.contains(parent),
-                  let commands = parse(message.content) else { return nil }
-            return Self(messageID: message.rumorEventID, createdAt: message.createdAt, commands: commands)
-        }
-    }
-
-    private static func parse(_ text: String) -> [BotCommand]? {
-        let prefix = "Available commands · "
-        guard text.hasPrefix(prefix) else { return nil }
-        let lines = text.split(whereSeparator: \.isNewline)
-        guard let heading = lines.first,
-              ["owner", "family", "friend"].contains(String(heading.dropFirst(prefix.count))) else { return nil }
-        var seen = Set<String>()
-        var commands: [BotCommand] = []
-        for line in lines.dropFirst() {
-            guard line.hasPrefix("/") else { break }
-            guard let separator = line.range(of: " — ") else { return nil }
-            let invocation = line[line.index(after: line.startIndex)..<separator.lowerBound]
-            let parts = invocation.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-            guard let rawName = parts.first,
-                  rawName.range(of: #"^[a-z0-9_]{1,32}$"#, options: .regularExpression) != nil else { return nil }
-            let name = String(rawName)
-            guard seen.insert(name).inserted else { continue }
-            let description = String(line[separator.upperBound...].prefix(BotCommandsContract.maxDescriptionLength))
-            let requiresArguments = parts.count == 2 && parts[1].first == "<"
-            commands.append(BotCommand(name: name, description: description,
-                                       requiresArguments: requiresArguments ? true : nil))
-            if commands.count == BotCommandsContract.maxCommandCount { break }
-        }
-        return commands.contains(where: { $0.name == "commands" }) ? commands : nil
-    }
-}
-
 /// Fetches a peer's bot commands from its relays. Modeled on
 /// `NostrContactFinder.profiles`: one connection per relay in a task group,
 /// collecting until EOSE/timeout; the newest event by `createdAt` wins.

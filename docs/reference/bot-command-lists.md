@@ -82,14 +82,11 @@ Use the Commands button or type `/` to filter by prefix. Selecting a command sen
 immediately when it needs no arguments. Commands marked `requires-arguments` open
 argument entry.
 
-Hermes advertises `/commands` as its public entry point. Its reply lists the
-commands available to the sender's role in that encrypted conversation. Hermes
-`/model` and `/sessions` replies render interactive pickers in verified bot
-conversations. Hermes can mark a listing inside the encrypted NIP-17 message.
-The picker then sends an action with an `e` tag that references the original
-listing's rumor ID. Hermes checks the sender and the options in that listing
-before dispatching the command. Clients can also read legacy listings as text
-and use ordinary slash commands.
+The Hermes integration publishes its full static command catalog, the same way
+other bot publishers do. Role enforcement happens when a command is dispatched:
+the plugin's Nostr role policy and the Hermes gateway decide whether the sender
+may run it. A family member who picks a command above their role gets a refusal,
+not an execution.
 
 The native iOS client revalidates the list whenever the conversation opens or returns to the foreground, even if its persisted cache is fresh. Cached commands stay available while the request runs or if the relays cannot be reached. Passive contact lookups retain a 24-hour cache interval.
 

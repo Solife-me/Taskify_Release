@@ -121,19 +121,27 @@ stay out of this cache. It starts filling as the updated plugin sees messages.
 
 ## Taskify command menu
 
-On startup the adapter publishes a signed kind-30078
-`taskify-bot-commands` list with one public entry, `/commands`. Tap it
-in Taskify's command picker or type `/commands` in a direct chat. Hermes builds
-the list for your current role and returns it in an encrypted DM. Use `/whoami`
-to check your Nostr role. The reply is readable on clients without a command picker.
+On startup the adapter publishes a signed kind-30078 `taskify-bot-commands`
+list to its inbox and Taskify's discovery relays. The list contains the public
+command names and descriptions from the Hermes gateway registry, so Taskify's
+composer picker is populated from that published list. The list is the
+union of what the bot understands. The Nostr role policy, the adapter's command
+gate, and the Hermes gateway still decide what each sender may actually run.
 
-Owners can type `/model` to open the model picker. Family members can use
-`/sessions` to list their named sessions and `/resume <session ID>` to switch
-to a session just offered in that DM. Hermes also checks session ownership.
-If the Hermes profile uses its own slash allowlist, only the commands it
-permits appear in the role menu. Grant the family member no Hermes admin access.
-The family DM command keys available through that allowlist are `resume`,
-`title`, `status`, and `usage`.
+Open a direct chat with the bot in Taskify and use the commands button or type
+`/` to filter by prefix. Selecting a command sends it immediately when it needs
+no arguments. Commands marked `requires-arguments` open argument entry.
+`/model` uses the gateway's provider catalog to show model buttons. `/sessions`
+uses the gateway's named-session reply with stable session IDs.
+
+Send `/commands` in a direct chat for a readable list of the commands your role
+can use, or `/whoami` to check your Nostr access role. Owners can type `/model`
+to open the model picker. Family members can use `/sessions` to list their named
+sessions and `/resume <session ID>` to switch to a session just offered in that
+DM. Hermes also checks session ownership. If the Hermes profile uses its own
+slash allowlist, only the commands it permits appear in the role menu. Grant
+the family member no Hermes admin access. The family DM command keys available
+through that allowlist are `resume`, `title`, `status`, and `usage`.
 
 Taskify clients that support encrypted picker actions bind each picker tap to its original encrypted reply.
 Hermes checks the sender and the options it offered before passing the command

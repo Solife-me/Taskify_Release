@@ -170,37 +170,6 @@ struct BotCommandsTests {
         #expect(BotCommandsCache(defaults: defaults).commands(for: identity.publicKeyHex) == updated)
     }
 
-    @Test("private commands require a linked request and use only the verified bot's catalog")
-    func privateCommandCatalog() throws {
-        let bot = identity.publicKeyHex
-        let request = NostrDirectMessage(
-            rumorEventID: "request", wrapEventID: "request-wrap", peerPublicKey: bot,
-            senderPublicKey: String(repeating: "b", count: 64), content: "/commands",
-            createdAt: 100, isIncoming: false, deliveryState: .sent
-        )
-        var reply = NostrDirectMessage(
-            rumorEventID: "response", wrapEventID: "response-wrap", peerPublicKey: bot,
-            senderPublicKey: bot, content: """
-            Available commands · family
-            /commands — Show the commands available to you
-            /sessions — List your named sessions
-            /resume <session ID> — Switch to a session listed by /sessions
-            /title [name] — Show or rename this chat's current session
-
-            You can ask for web research and work with files.
-            """, createdAt: 101, isIncoming: true, replyToEventID: request.id
-        )
-        let catalog = try #require(HermesCommandCatalog.received(in: [reply, request], from: bot).first)
-        #expect(catalog.messageID == reply.id)
-        #expect(catalog.commands.map(\.name) == ["commands", "sessions", "resume", "title"])
-        #expect(catalog.commands.first(where: { $0.name == "resume" })?.requiresArguments == true)
-        #expect(catalog.commands.first(where: { $0.name == "title" })?.requiresArguments == nil)
-        #expect(HermesCommandCatalog.received(in: [reply], from: bot).isEmpty)
-        #expect(HermesCommandCatalog.received(in: [request, reply], from: "different bot").isEmpty)
-        reply.replyToEventID = nil
-        #expect(HermesCommandCatalog.received(in: [request, reply], from: bot).isEmpty)
-    }
-
     @Test("cache persists commands per peer and keys are case-insensitive")
     func cachePersistsCommands() throws {
         let suiteName = "BotCommandsTests-\(UUID().uuidString)"

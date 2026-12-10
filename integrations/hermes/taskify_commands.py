@@ -20,51 +20,72 @@ SESSION_ROW = re.compile(
 )
 
 
-DISCOVERY_COMMAND = ("commands", "Show the commands available to you", "")
 LOCAL_COMMANDS = (
-    DISCOVERY_COMMAND,
-    ("whoami", "Show your Nostr access role", ""),
+    ("whoami", ("Show your Nostr access role", "")),
+    ("commands", ("Show commands available to your role", "")),
 )
 OWNER_COMMANDS = (
-    ("role", "Manage family and friend access", ""),
-    ("pending", "Review family tool requests", "[request ID]"),
-    ("approve", "Approve a reviewed operation", "<request ID>"),
-    ("deny", "Deny a pending operation", "<request ID>"),
+    ("role", ("Manage family and friend access", "")),
+    ("pending", ("Review family tool requests", "[request ID]")),
+    ("approve", ("Approve a reviewed operation", "<request ID>")),
+    ("deny", ("Deny a pending operation", "<request ID>")),
 )
 
 
-def discovery_tags():
-    """Use one public entry point without publishing anyone's private permissions."""
-    name, description, _ = DISCOVERY_COMMAND
+def command_tags(registry, available):
+    """Publish the bot's static command catalog.
+
+    A NIP-51 list is public, so it cannot vary per sender. It advertises what the
+    bot understands; `_send_role_menu` and the gateway still decide what each
+    Nostr role may actually run.
+    """
+    commands = {}
+    for command in registry:
+        name = command.name
+        if not re.fullmatch(r"[a-z0-9_]{1,32}", name) or not available(command):
+            continue
+        description = " ".join(command.description.split())[:100]
+        hint = " ".join((getattr(command, "args_hint", "") or "").split())[:80]
+        tag = ["command", name, description]
+        if hint.startswith("<"):
+            tag.append("requires-arguments")
+        commands.setdefault(name, tag)
+
+    for name, (description, args) in LOCAL_COMMANDS + OWNER_COMMANDS:
+        tag = ["command", name, description]
+        if args.startswith("<"):
+            tag.append("requires-arguments")
+        commands.setdefault(name, tag)
+
+    # Keep the pickers and help visible at the top even when there are many commands.
+    ordered = [commands.pop(name) for name in ("model", "sessions", "help") if name in commands]
+    ordered.extend(commands.values())
+    ordered = ordered[:100]
     return [
         ["d", COMMAND_D_TAG],
-        ["alt", "Taskify bot commands"],
+        ["alt", f"Taskify bot commands ({len(ordered)})"],
         ["client", "hermes-agent"],
-        ["command", name, description],
+        *ordered,
     ]
 
 
 def command_menu(role, allowed, family_commands, registry=()):
-    """Build the response inside an authenticated DM, with plain-text support for every client."""
-    commands = dict((name, (description, args)) for name, description, args in LOCAL_COMMANDS)
+    """Readable per-role reply for clients without a command picker."""
+    commands = {}
     if role == "owner":
-        supported = {
+        commands.update({
             command.name: (" ".join(command.description.split())[:100],
                            " ".join((getattr(command, "args_hint", "") or "").split())[:80])
             for command in registry
             if re.fullmatch(r"[a-z0-9_]{1,32}", command.name) and allowed(command.name)
-        }
-        if "resume" in supported:
-            commands["sessions"] = ("Browse named sessions", "")
-        for name in ("model", "resume", "status", "help"):
-            if name in supported:
-                commands[name] = supported.pop(name)
-        commands.update((name, (description, args)) for name, description, args in OWNER_COMMANDS)
-        for name, details in supported.items():
-            commands.setdefault(name, details)
+        })
+        commands.update({name: (description, args) for name, (description, args) in OWNER_COMMANDS})
     elif role == "family":
         commands.update((name, (description, args)) for name, canonical, description, args in family_commands
                         if allowed(canonical))
+    commands.update({name: (description, args) for name, (description, args) in LOCAL_COMMANDS})
+    if "resume" in commands:
+        commands["sessions"] = ("Browse named sessions", "")
 
     lines = [f"Available commands · {role}"]
     lines.extend(f"/{name}{' ' + args if args else ''} — {description}"
@@ -75,7 +96,6 @@ def command_menu(role, allowed, family_commands, registry=()):
     elif role == "friend":
         lines.extend(("", "Ask a question to start a web-assisted chat."))
     return "\n".join(lines)
-
 
 
 def model_listing(providers, current_model, current_provider, max_length):

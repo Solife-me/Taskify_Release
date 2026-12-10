@@ -27,36 +27,6 @@ final class ChatRenderUITests: XCTestCase {
 }
 
 extension ChatRenderUITests {
-    func testHermesPrivateCommandPickerLoadsAndSendsAvailableCommands() {
-        let app = XCUIApplication()
-        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
-        app.launchEnvironment["TASKIFY_INITIAL_TAB"] = "chat"
-        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
-        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_LOCAL_SENDS"] = "1"
-        app.launchEnvironment["TASKIFY_UI_TEST_HERMES_COMMANDS"] = "1"
-        app.launch()
-
-        let contact = app.staticTexts["UI Test Contact"].firstMatch
-        XCTAssertTrue(contact.waitForExistence(timeout: 15))
-        contact.tap()
-        app.buttons["Commands"].tap()
-
-        XCTAssertTrue(app.buttons["hermes-command-sessions"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["hermes-command-resume"].exists)
-        XCTAssertFalse(app.buttons["hermes-command-restart"].exists)
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.exists)
-        search.tap()
-        search.typeText("status")
-        let status = app.buttons["hermes-command-status"]
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["hermes-command-sessions"].exists)
-        status.tap()
-
-        XCTAssertTrue(app.staticTexts["/status"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["View Commands"].firstMatch.exists)
-    }
-
     func testHermesCommandApprovalButtonsSendDecisionAndCloseThePrompt() {
         let app = XCUIApplication()
         app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"

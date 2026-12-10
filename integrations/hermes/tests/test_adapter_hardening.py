@@ -523,6 +523,9 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/usage", reply.content())
             for command in ("/title", "/model", "/restart"):
                 self.assertNotIn(command, reply.content())
+            # The readable role menu is addressed to the requester only.
+            p_tags = [tag[1] for tag in adapter._tag_vectors(reply) if tag[0] == "p"]
+            self.assertEqual(p_tags, [sender])
 
             for command in ("/usage reset", "/model example --global", "/restart", "/resume --all",
                             "/resume 20261109_013330_790ece03"):

@@ -5792,13 +5792,6 @@ final class AppModel {
             ))
             snapshot.directMessages = messages
         }
-        if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_HERMES_COMMANDS"] == "1" {
-            botCommandsCache.save(
-                [BotCommand(name: "commands", description: "Show the commands available to you")],
-                for: peerPublicKey
-            )
-            botCommandsVersion += 1
-        }
         if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_HERMES_APPROVAL"] == "1" {
             botCommandsCache.save([BotCommand(name: "status", description: "Show session status")], for: peerPublicKey)
             botCommandsVersion += 1
