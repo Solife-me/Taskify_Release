@@ -528,6 +528,64 @@ final class TaskifyMacUITests: XCTestCase {
         )
     }
 
+    func testEncryptedArrivalRendersInOpenThread() {
+        let app = launchInFreshWindow(environment: chatArrivalEnvironment(onStartup: false))
+        openChatArrivalThread(in: app)
+        XCTAssertFalse(chatArrivalBubble(in: app).exists)
+        XCTAssertTrue(chatArrivalBubble(in: app).waitForExistence(timeout: 10))
+    }
+
+    func testEncryptedArrivalRendersAfterOpeningThreadFromToday() {
+        let app = launchInFreshWindow(environment: chatArrivalEnvironment(onStartup: true))
+        let today = app.staticTexts["Today"].firstMatch
+        XCTAssertTrue(today.waitForExistence(timeout: 5))
+        today.click()
+        XCTAssertFalse(app.textViews["chat-composer"].exists)
+        let chat = app.staticTexts["Chat"].firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 5))
+        chat.click()
+        XCTAssertTrue(app.staticTexts["Live fixture message 3"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textViews["chat-composer"].exists)
+        openChatArrivalThread(in: app)
+        XCTAssertTrue(chatArrivalBubble(in: app).waitForExistence(timeout: 5))
+    }
+
+    func testEncryptedArrivalRendersAfterColdLaunch() {
+        let app = launchInFreshWindow(environment: chatArrivalEnvironment(onStartup: true))
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning)
+        app.launch()
+        openChatArrivalThread(in: app)
+        XCTAssertTrue(chatArrivalBubble(in: app).waitForExistence(timeout: 10))
+    }
+
+    private func chatArrivalEnvironment(onStartup: Bool) -> [String: String] {
+        [
+            "TASKIFY_UI_TEST_CHAT_FIXTURE": "1",
+            "TASKIFY_UI_TEST_CHAT_COUNT": "100",
+            "TASKIFY_UI_TEST_CHAT_ARRIVALS": "1",
+            "TASKIFY_UI_TEST_CHAT_ARRIVALS_ON_STARTUP": onStartup ? "1" : "0",
+            "TASKIFY_UI_TEST_CHAT_ARRIVAL_DELAY": onStartup ? "0" : "4",
+        ]
+    }
+
+    private func openChatArrivalThread(in app: XCUIApplication) {
+        let contact = app.staticTexts["UI Test Contact"].firstMatch
+        if !contact.exists {
+            let chat = app.staticTexts["Chat"].firstMatch
+            XCTAssertTrue(chat.waitForExistence(timeout: 10))
+            chat.click()
+        }
+        XCTAssertTrue(contact.waitForExistence(timeout: 5))
+        contact.click()
+        XCTAssertTrue(app.textViews["chat-composer"].waitForExistence(timeout: 5))
+    }
+
+    private func chatArrivalBubble(in app: XCUIApplication) -> XCUIElement {
+        let timeline = app.scrollViews["mac-chat-timeline"]
+        return timeline.staticTexts["Live fixture message 3"].firstMatch
+    }
+
     /// The composer grows to a cap and then scrolls. A regression here once re-entered AppKit's
     /// layout pass on every keystroke, and typing a draft past the cap aborted the window.
     func testChatComposerLongDraftScrollsWithoutCrashing() {

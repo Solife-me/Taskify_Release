@@ -606,7 +606,7 @@ export function useDmSubscription({
     };
     const isCurrent = () => !controller.signal.aborted && syncGenerationRef.current === generation
       && ensureNostrIdentity()?.pubkey === identity.pubkey;
-    const fallback = defaultNostrRelays.map(url => typeof url === "string" ? url.trim() : "").filter(Boolean);
+    const fallback = inboxReadRelays([], identity.pubkey, defaultNostrRelays);
     if (!fallback.length) return;
     let queue = Promise.resolve();
     const apply = (event: NostrEvent) => {
@@ -616,25 +616,38 @@ export function useDmSubscription({
     };
     try {
       const session = await NostrSession.init(fallback);
-      let preferences: NostrEvent[] = [];
-      try { preferences = await session.fetchEvents([{ kinds: [10050], authors: [identity.pubkey] }], fallback); }
-      catch { /* Historical default relays remain usable when discovery fails. */ }
       if (!isCurrent()) return;
-      const relays = inboxReadRelays(preferences, identity.pubkey, fallback);
       const filters = [
         { kinds: [4, 1059], "#p": [identity.pubkey] },
         // Gift wraps use ephemeral authors; NIP-17 sent history is in self-addressed copies.
         { kinds: [4], authors: [identity.pubkey] },
       ];
-      // The live subscription only needs recent traffic; history below is recovered separately.
-      // Gift wraps backdate created_at by up to two days (NIP-59), hence the lookback.
+      // Gift wraps backdate created_at by up to two days (NIP-59).
       const liveSince = Math.floor(Date.now() / 1000) - DM_HISTORY_LOOKBACK_SECS;
-      const managed = await session.subscribe(filters.map(filter => ({ ...filter, since: liveSince })), {
-        relayUrls: relays, skipSince: true,
-        onEvent: event => { void apply(event).catch(error => console.warn("Failed to apply DM", error)); },
-      });
-      if (!isCurrent()) { managed.release(); return; }
-      releases.push(managed.release);
+      const liveFilters = filters.map(filter => ({ ...filter, since: liveSince }));
+      const subscribeLive = async (relays: string[]) => {
+        if (!relays.length || !isCurrent()) return;
+        const managed = await session.subscribe(liveFilters, {
+          relayUrls: relays, skipSince: true,
+          onEvent: event => { void apply(event).catch(error => console.warn("Failed to apply DM", error)); },
+        });
+        if (isCurrent()) releases.push(managed.release);
+        else managed.release();
+      };
+      const discoverRelays = async () => {
+        try {
+          const preferences = await session.fetchEvents([{ kinds: [10050], authors: [identity.pubkey] }], fallback);
+          return inboxReadRelays(preferences, identity.pubkey, fallback);
+        } catch {
+          return fallback;
+        }
+      };
+
+      // A preference lookup can wait on a slow relay. Open the recent inbox on known
+      // relays immediately and keep that subscription when discovered relays are added.
+      const [relays] = await Promise.all([discoverRelays(), subscribeLive(fallback)]);
+      if (!isCurrent()) return;
+      await subscribeLive(relays.filter(relay => !fallback.includes(relay)));
       let complete = true;
       for (const relay of relays) {
         for (const [index, filter] of filters.entries()) {

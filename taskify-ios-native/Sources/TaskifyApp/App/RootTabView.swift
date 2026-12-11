@@ -284,7 +284,7 @@ struct RootTabView: View {
             try? await Task.sleep(for: .milliseconds(48))
             guard !Task.isCancelled, !model.isLoading, !model.showsFirstRunOnboarding else { return }
             hasPresentedInitialContent = true
-            model.initialContentDidAppear()
+            model.initialContentDidAppear(prioritizeChat: selectedTab == .chat)
         }
         .alert(
             "Taskify",

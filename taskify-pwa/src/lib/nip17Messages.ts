@@ -10,29 +10,29 @@ import {
   type Nip17Rumor,
   type Nip17SignedEvent,
 } from "taskify-core";
-import { inboxReadRelays, localEventSigner, newNip17WrapKey, type EventSigner } from "taskify-runtime-nostr";
+import { inboxReadRelays, localEventSigner, newNip17WrapKey, normalizeRelayUrls, type EventSigner } from "taskify-runtime-nostr";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import type { NostrEvent } from "nostr-tools";
 import { NostrSession } from "../nostr/NostrSession";
 
 const HEX_64 = /^[0-9a-f]{64}$/;
 
-/**
- * Where to deliver to `recipient`: the relays in their newest signed inbox list (kind 10050),
- * plus `fallback`. Only a list the recipient signed counts.
- */
-export async function recipientInboxRelays(recipient: string, fallback: string[]): Promise<string[]> {
-  const relays = Array.from(new Set(fallback.map((relay) => (typeof relay === "string" ? relay.trim() : "")).filter(Boolean)));
-  if (!relays.length) return relays;
-  const pubkey = (recipient || "").toLowerCase();
-  if (!HEX_64.test(pubkey)) return relays;
+/** A verified inbox list. An unavailable lookup or missing list yields no advertised relays. */
+export async function discoverRecipientInboxRelays(recipient: string, discoveryRelays: string[]): Promise<string[]> {
+  const pubkey = recipient.toLowerCase();
+  if (!discoveryRelays.length || !HEX_64.test(pubkey)) return [];
   try {
-    const session = await NostrSession.init(relays);
-    const events = await session.fetchEvents([{ kinds: [10050], authors: [pubkey] }], relays);
-    return inboxReadRelays((events ?? []) as NostrEvent[], pubkey, relays);
+    const session = await NostrSession.init(discoveryRelays);
+    const events = await session.fetchEvents([{ kinds: [10050], authors: [pubkey] }], discoveryRelays);
+    return inboxReadRelays(events, pubkey, []);
   } catch {
-    return relays;
+    return [];
   }
+}
+
+/** Where to deliver to the recipient. Include configured fallback relays for compatibility. */
+export async function recipientInboxRelays(recipient: string, fallback: string[]): Promise<string[]> {
+  const relays = normalizeRelayUrls(fallback);
+  return normalizeRelayUrls([...await discoverRecipientInboxRelays(recipient, relays), ...relays]);
 }
 
 /** Seal and wrap timestamps: now, or randomized up to two days back (NIP-59). */

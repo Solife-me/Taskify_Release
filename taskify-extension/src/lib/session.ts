@@ -30,7 +30,6 @@ export type AccountSigner = {
 };
 
 let session: RuntimeNostrSession<unknown> | null = null;
-let sessionRelays = "";
 
 /** The account's signer, built from the stored secret key. */
 export function signerFromSecret(secretKeyHex: string): AccountSigner {
@@ -47,17 +46,9 @@ export function createAccountSigner(secretKeyHex: string, pubkey: string): Accou
   };
 }
 
-/**
- * Opens (or reuses) the session. The relays are fixed for the life of the panel: a panel that
- * reconnects to a different set of relays mid-use would leave subscriptions behind.
- */
+/** Reuses one panel session so board lookups cannot tear down the live chat inbox. */
 export async function getSession(relays: string[] = DEFAULT_RELAYS): Promise<RuntimeNostrSession<unknown>> {
-  const key = relays.join(",");
-  if (session && sessionRelays === key) {
-    await session.init(relays);
-    return session;
-  }
-  if (session) await session.shutdown().catch(() => {});
+  if (session) return session.init(relays);
 
   const relayInfoCache = new RelayInfoCache();
   const relayHealth = new RelayHealthTracker();
@@ -88,16 +79,13 @@ export async function getSession(relays: string[] = DEFAULT_RELAYS): Promise<Run
     // The panel names its relays explicitly, so it never needs NDK's own outbox model.
     enableOutboxModel: false,
   });
-  sessionRelays = key;
-  await session.init(relays);
-  return session;
+  return session.init(relays);
 }
 
 export async function shutdownSession(): Promise<void> {
   if (!session) return;
   await session.shutdown().catch(() => {});
   session = null;
-  sessionRelays = "";
 }
 
 export type { ManagedSubscription, PublishResult, NostrEvent };

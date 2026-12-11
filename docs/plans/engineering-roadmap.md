@@ -198,6 +198,16 @@ to the new subtask as soon as it is added.
 It also checks that switching the board behind an open list task keeps the editor and its
 unsaved changes available, with all edits saved to the original task.
 
+## Chat Latency Coverage (2026-12-11)
+
+PWA regressions cover live delivery during inbox discovery, retrying an unsuccessful prefetch, and
+group messages with one slow relay. Brave tests cover per-addressee signed relay routing and keep
+group messages out of direct threads. iOS and macOS UI cases assert that encrypted arrivals reach the conversation timeline with the thread
+open, with the app open elsewhere, and after a cold launch. Hermes tests cover replay deduplication and
+concurrent recipient delivery with delayed acknowledgements and sender-copy recovery across
+restarts. See the
+[chat latency audit](../audits/chat-latency-2026-12-11.md) for measurements and remaining device coverage.
+
 ## Definition of Done
 
 A milestone is complete when:

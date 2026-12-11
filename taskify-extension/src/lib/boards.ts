@@ -17,7 +17,7 @@ import {
 } from "taskify-core";
 import { boardTagHash } from "taskify-runtime-nostr";
 import type { NDKKind } from "@nostr-dev-kit/ndk";
-import { getSession } from "./session";
+import { getSession, DEFAULT_RELAYS } from "./session";
 
 export const BOARD_METADATA_KIND = 30300;
 export const TASK_EVENT_KIND = 30301;
@@ -117,16 +117,16 @@ function taskFromPayload(
 export async function syncBoard(board: Board): Promise<BoardSyncResult> {
   if (!board.nostr?.boardId) return { board, tasks: [] };
   const nostrBoardId = board.nostr.boardId;
-  const relays = board.nostr.relays.length ? board.nostr.relays : [];
+  const relays = board.nostr.relays.length ? board.nostr.relays : DEFAULT_RELAYS;
   const tag = boardTag(nostrBoardId);
-  const session = await getSession(relays.length ? relays : undefined);
+  const session = await getSession(relays);
 
   const events = await session.fetchEvents(
     [
       { kinds: [BOARD_METADATA_KIND, TASK_EVENT_KIND] as unknown as NDKKind[], "#b": [tag] },
       { kinds: [BOARD_METADATA_KIND] as unknown as NDKKind[], "#d": [tag], limit: 1 },
     ],
-    relays.length ? relays : undefined,
+    relays,
     9000,
   );
 

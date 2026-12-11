@@ -150,6 +150,7 @@ MAX_BATCH_FILES = 10
 LEGACY_ATTACHMENT_WAIT = 3
 LINKED_MESSAGE_WAIT = 8
 RECENT_MESSAGE_LIMIT = _reply_history.MAX_ENTRIES
+RECENT_INBOUND_WRAP_LIMIT = 4096
 COMMAND_CONNECT_TIMEOUT = 8
 COMMAND_SEND_TIMEOUT = 12
 REPLY_TEXT_LIMIT = 6000
@@ -538,8 +539,9 @@ class NostrDmAdapter(BasePlatformAdapter):
         self._taskify_menus = _taskify.PickerMenus()
         self._taskify_requests = OrderedDict()
         self._command_approvals = OrderedDict()
-        self._prompt_copies = set()
+        self._sender_copies = set()
         self._recent_messages = OrderedDict()
+        self._recent_inbound_wraps = OrderedDict()
         self._reply_history = None
         self._pending_messages = {}
         self._pending_files = {}
@@ -851,8 +853,9 @@ class NostrDmAdapter(BasePlatformAdapter):
         self._pending_messages.clear()
         self._pending_files.clear()
         self._recent_messages.clear()
+        self._recent_inbound_wraps.clear()
         self._reply_history = None
-        tasks = [*self._tasks, *self._prompt_copies]
+        tasks = [*self._tasks, *self._sender_copies]
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -887,6 +890,9 @@ class NostrDmAdapter(BasePlatformAdapter):
                 log.exception("[nostr-dm] a message failed during dispatch")
 
     async def _dispatch_wrap(self, ev) -> None:
+        wrap_id = ev.id().to_hex()
+        if wrap_id in self._recent_inbound_wraps:
+            return
         try:
             if hasattr(ns, "ReqTarget"):
                 ug = await asyncio.to_thread(ns.UnwrappedGift.from_gift_wrap, self._signer, ev)
@@ -938,7 +944,13 @@ class NostrDmAdapter(BasePlatformAdapter):
         rid = rumor_id.to_hex()
         if rid != calculated_id.to_hex():
             return
-        if not await asyncio.to_thread(self._delivery_queue.claim_inbound, rid):
+        claimed = await asyncio.to_thread(self._delivery_queue.claim_inbound, rid)
+        # Remember only validated wraps. The durable rumor receipt still handles
+        # rewrapped copies and process restarts.
+        self._recent_inbound_wraps[wrap_id] = None
+        if len(self._recent_inbound_wraps) > RECENT_INBOUND_WRAP_LIMIT:
+            self._recent_inbound_wraps.popitem(last=False)
+        if not claimed:
             return
         room_id = None
         if _groups_mod is not None and _groups_mod.is_group_rumor(sender, recipients):
@@ -1824,9 +1836,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                     relays = self._fallback_relays or DEFAULT_RELAYS
                 # The gateway's approval timer is live. Do not queue stale prompts for retry.
                 await _publish_recipient_wrap(self._signer, rp_hex, unsigned, relays)
-                copy = asyncio.create_task(self._publish_sender_copy(unsigned))
-                self._prompt_copies.add(copy)
-                copy.add_done_callback(self._prompt_copies.discard)
+                await self._persist_sender_copy(unsigned, rp_hex)
                 await self._remember_message(rp_hex, rumor_id, sh, text, persist=False)
                 return SendResult(success=True, message_id=rumor_id)
             relays = await self._target_relays(rp_hex)
@@ -1835,7 +1845,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                 # the gateway can fall back to a readable listing if a menu cannot be sent.
                 await _publish_recipient_wrap(self._signer, rp_hex, unsigned, relays)
                 self._taskify_menus.remember(rp_hex, picker[0], rumor_id, picker[1])
-                await self._publish_sender_copy(unsigned)
+                await self._persist_sender_copy(unsigned, rp_hex)
             else:
                 failure = await self._publish_multiple_recipients(unsigned, [rp_hex], {rp_hex: relays})
                 if failure:
@@ -1848,43 +1858,73 @@ class NostrDmAdapter(BasePlatformAdapter):
             log.error("[nostr-dm] send failed: %s", e)
             return SendResult(success=False, error=str(e))
 
-    async def _publish_sender_copy(self, rumor):
-        """A failed sender copy does not invalidate confirmed recipient delivery."""
+    def _sender_relays(self):
+        return self._fallback_relays or DEFAULT_RELAYS
+
+    async def _build_sender_copy(self, rumor):
+        wrap = await _build_recipient_wrap(self._signer, self._my_hex, rumor, self._sender_relays())
+        return self._my_hex, wrap.as_json()
+
+    async def _persist_sender_copy(self, rumor, recipient):
+        if recipient == self._my_hex:
+            return
+        rumor_id = rumor.id().to_hex()
+        # Picker and approval recipients are acknowledged inline, so only their sender copy is queued.
+        copy = await self._build_sender_copy(rumor)
+        await asyncio.to_thread(self._delivery_queue.enqueue, rumor_id, [copy])
+        self._schedule_sender_copy(rumor_id)
+
+    def _schedule_sender_copy(self, rumor_id):
+        task = asyncio.create_task(self._publish_sender_copy(rumor_id))
+        self._sender_copies.add(task)
+        task.add_done_callback(self._sender_copies.discard)
+
+    async def _publish_sender_copy(self, rumor_id):
         try:
-            relays = self._fallback_relays or DEFAULT_RELAYS
-            wrap = await _build_recipient_wrap(self._signer, self._my_hex, rumor, relays)
-            result = await self._client.send_event(wrap)
-            if not result.success:
-                log.warning("[nostr-dm] no relay accepted the sender copy")
-        except Exception:
-            log.warning("[nostr-dm] could not publish the sender copy")
+            await _attempt_queued_delivery(
+                self._delivery_queue, self._signer, (rumor_id, self._my_hex), self._sender_relays(),
+            )
+        except (OSError, sqlite3.Error):
+            log.warning("[nostr-dm] sender copy remains queued for retry")
 
     async def _publish_multiple_recipients(self, rumor, recipients, routes=None, *, room=None) -> Optional[str]:
         """Persist all recipient copies before sending, then report immediate acknowledgements."""
         if not recipients:
             return "There are no remote recipients for this message"
-        routes = dict(routes or {})
+        routes = routes or {}
         rumor_id = rumor.id().to_hex()
-        wraps = []
-        for recipient in recipients:
-            if recipient not in routes:
-                routes[recipient] = await self._target_relays(recipient)
+
+        async def prepare(recipient):
+            relays = routes.get(recipient)
+            if relays is None:
+                relays = await self._target_relays(recipient)
             if await asyncio.to_thread(self._delivery_queue.acknowledged, (rumor_id, recipient)):
-                continue
-            wrap = await _build_recipient_wrap(self._signer, recipient, rumor, routes[recipient])
-            wraps.append((recipient, wrap.as_json()))
+                return recipient, relays, None
+            wrap = await _build_recipient_wrap(self._signer, recipient, rumor, relays)
+            return recipient, relays, wrap.as_json()
+
+        preparations = asyncio.gather(*(prepare(recipient) for recipient in recipients))
+        sender_copy = None
+        if self._my_hex in recipients:
+            deliveries = await preparations
+        else:
+            deliveries, sender_copy = await asyncio.gather(preparations, self._build_sender_copy(rumor))
         if room and not self._group_is_approved(room):
             return "Private replies require room approval"
-        await asyncio.to_thread(self._delivery_queue.enqueue, rumor_id, wraps, room)
-        pending = 0
-        for recipient in recipients:
-            if not await _attempt_queued_delivery(
-                self._delivery_queue, self._signer, (rumor_id, recipient), routes[recipient],
+        wraps = [(recipient, event) for recipient, _, event in deliveries if event is not None]
+        await asyncio.to_thread(
+            self._delivery_queue.enqueue, rumor_id, wraps, room, sender_copy=sender_copy,
+        )
+        accepted = await asyncio.gather(*(
+            _attempt_queued_delivery(
+                self._delivery_queue, self._signer, (rumor_id, recipient), relays,
                 room_allowed=self._group_is_approved,
-            ):
-                pending += 1
-        if pending < len(recipients):
-            await self._publish_sender_copy(rumor)
+            )
+            for recipient, relays, _ in deliveries
+        ))
+        pending = accepted.count(False)
+        if sender_copy and pending < len(recipients):
+            self._schedule_sender_copy(rumor_id)
         if pending:
             return f"{pending} of {len(recipients)} recipient copies are queued for retry"
         return None
@@ -1894,9 +1934,11 @@ class NostrDmAdapter(BasePlatformAdapter):
             try:
                 keys = await asyncio.to_thread(self._delivery_queue.ready)
                 for key in keys:
-                    relays = await self._target_relays(key[1])
-                    await _attempt_queued_delivery(self._delivery_queue, self._signer, key, relays,
-                                                   room_allowed=self._group_is_approved)
+                    relays = self._sender_relays() if key[1] == self._my_hex else await self._target_relays(key[1])
+                    await _attempt_queued_delivery(
+                        self._delivery_queue, self._signer, key, relays,
+                        room_allowed=self._group_is_approved,
+                    )
             except Exception:
                 log.exception("[nostr-dm] delivery retry sweep failed")
             await asyncio.sleep(5)

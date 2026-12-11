@@ -61,7 +61,7 @@ function Shell() {
         ) : null}
         {tab === "boards" ? <Boards /> : null}
         {tab === "upcoming" ? <Upcoming /> : null}
-        {tab === "chat" ? <Chat /> : null}
+        <Chat key={identity.pubkey} active={tab === "chat"} />
         {tab === "settings" ? <Settings /> : null}
       </div>
       {toast ? <div className="toast">{toast}</div> : null}

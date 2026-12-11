@@ -1,8 +1,8 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { buildTaskifyBotUiActionTag, createNip17Rumor, type TaskifyBotUiAction } from "taskify-core";
-import { nip17Crypto, type EventSigner } from "taskify-runtime-nostr";
+import { nip17Crypto, normalizeRelayUrls, type EventSigner } from "taskify-runtime-nostr";
 import { LocalKeySigner } from "../../identity/signer";
-import { giftWrapNip17Rumor, nip17TimestampSource, recipientInboxRelays } from "../../lib/nip17Messages";
+import { discoverRecipientInboxRelays, giftWrapNip17Rumor, nip17TimestampSource } from "../../lib/nip17Messages";
 import {
   isImageMime,
   probeImageDimensions,
@@ -56,10 +56,40 @@ export function useDmSend({
 }: UseDmSendOptions) {
   const resolveNip17Timestamp = useMemo(() => nip17TimestampSource(nip17TimestampMode), [nip17TimestampMode]);
 
-  const resolveNip17Relays = useCallback(
-    (recipientHex: string, fallbackRelays: string[]): Promise<string[]> => recipientInboxRelays(recipientHex, fallbackRelays),
-    [],
-  );
+  const inboxRoutes = useRef(new Map<string, { until: number; advertised: Promise<string[]> }>());
+  const resolveNip17Relays = useCallback(async (
+    recipientHex: string,
+    fallbackRelays: string[],
+    { prefetch = false }: { prefetch?: boolean } = {},
+  ): Promise<string[]> => {
+    const fallback = normalizeRelayUrls(fallbackRelays);
+    const key = JSON.stringify([recipientHex.toLowerCase(), fallback]);
+    const cache = inboxRoutes.current;
+    const startLookup = () => {
+      const advertised = discoverRecipientInboxRelays(recipientHex, fallback);
+      const entry = { until: Infinity, advertised };
+      cache.delete(key);
+      cache.set(key, entry);
+      if (cache.size > 64) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      void advertised.then(relays => {
+        if (cache.get(key) !== entry) return;
+        if (relays.length) entry.until = Date.now() + 60_000;
+        else cache.delete(key);
+      });
+      return entry;
+    };
+    const cached = cache.get(key);
+    const entry = cached && cached.until > Date.now() ? cached : startLookup();
+    let advertised = await entry.advertised;
+    // A send may have joined a prefetch that started while the network was unavailable.
+    if (entry === cached && !prefetch && !advertised.length) {
+      advertised = await (cache.get(key) ?? startLookup()).advertised;
+    }
+    return normalizeRelayUrls([...advertised, ...fallback]);
+  }, []);
 
   const publishNip17Giftwraps = useCallback(
     async (options: {
@@ -94,12 +124,17 @@ export function useDmSend({
         nip17Crypto,
       );
       const wraps = await giftWrapNip17Rumor(rumor, account, resolveNip17Timestamp);
-      // The self-addressed wrap lets callers show the message at once.
-      let selfWrapEvent: NostrEvent | null = null;
-      for (const { recipient, wrap, signer } of wraps) {
-        await publish(wrap as NostrEvent, signer);
-        if (recipient === normalizedSender) selfWrapEvent = wrap as NostrEvent;
+      const recipientWraps = wraps.filter(({ recipient }) => recipient !== normalizedSender);
+      // Start independent recipient deliveries together, then publish the sender's copy
+      // after delivery has completed so it cannot appear as sent on another device early.
+      const results = await Promise.allSettled(recipientWraps.map(({ wrap, signer }) => publish(wrap as NostrEvent, signer)));
+      for (const result of results) {
+        if (result.status === "rejected") throw result.reason;
       }
+      const selfWrap = wraps.find(({ recipient }) => recipient === normalizedSender);
+      if (!selfWrap) return { selfWrapEvent: null };
+      const selfWrapEvent = selfWrap.wrap as NostrEvent;
+      await publish(selfWrapEvent, selfWrap.signer);
       return { selfWrapEvent };
     },
     [resolveNip17Timestamp],

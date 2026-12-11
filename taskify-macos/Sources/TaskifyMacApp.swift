@@ -195,6 +195,11 @@ final class MacRuntime: ObservableObject {
             )
         }
 #endif
+#if TASKIFY_MAC_UI_TEST
+        if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CHAT_FIXTURE"] == "1" {
+            startingModel.initialContentDidAppear()
+        }
+#endif
         if configuration.startsDeferredServices,
            startingModel === model,
            startingModel.isAccountActive {

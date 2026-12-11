@@ -5,8 +5,9 @@
  * relays, and uses the same wire format, as the PWA and the native apps, so a message sent from
  * the panel arrives in the PWA, on the phone, and in the agent's inbox.
  */
-import { openNip17GiftWrap, type Nip17SignedEvent } from "taskify-core";
+import { nip17MessageRecipients, openNip17GiftWrap, type Nip17SignedEvent, type OpenedNip17Message } from "taskify-core";
 import type { NostrEvent } from "nostr-tools";
+import { inboxReadRelays } from "taskify-runtime-nostr";
 import { getSession, DEFAULT_RELAYS } from "./session";
 import {
   attachmentTags,
@@ -44,6 +45,7 @@ export type ChatMessage = {
   /** The outer wrap's id, which differs per recipient. */
   wrapId: string;
   senderPubkey: string;
+  peerPubkey: string;
   content: string;
   createdAt: number;
   kind: number;
@@ -102,8 +104,13 @@ export async function sendChatMessage(options: ChatSendOptions): Promise<ChatMes
   const account = nip17Account(options.secretKeyHex, options.pubkey);
   const session = await getSession(DEFAULT_RELAYS);
 
-  const inboxRelays = await recipientInboxRelays(options.recipientPubkey, DEFAULT_RELAYS);
-  const relays = Array.from(new Set([...inboxRelays, ...DEFAULT_RELAYS]));
+  const sender = options.pubkey.toLowerCase();
+  const peer = options.recipientPubkey.toLowerCase();
+  const [peerRelays, senderRelays] = await Promise.all([
+    recipientInboxRelays(peer, DEFAULT_RELAYS),
+    recipientInboxRelays(sender, DEFAULT_RELAYS),
+  ]);
+  const relaysFor = (addressee: string) => addressee === sender ? senderRelays : peerRelays;
 
   let kind = NIP17_CHAT_KIND;
   let content = options.text?.trim() ?? "";
@@ -150,55 +157,62 @@ export async function sendChatMessage(options: ChatSendOptions): Promise<ChatMes
   const timestamp = nip17TimestampSource("random");
   const wraps = await buildMessageWraps({
     account,
-    senderPubkey: options.pubkey,
-    recipientPubkeys: [options.recipientPubkey],
+    senderPubkey: sender,
+    recipientPubkeys: [peer],
     message: { kind, content, extraTags },
     timestamp,
     signWrap: async (template, key) => {
+      const addressee = tagValue(template.tags, "p");
+      if (!addressee) throw new Error("Gift wrap has no addressee.");
       const event = await session.prepareEventWith(
-        template as never,
+        template,
         { pubkey: key.pubkey, sign: (t) => key.sign(t) },
-        relays,
+        relaysFor(addressee),
       );
-      return event as unknown as Nip17SignedEvent;
+      return event as Nip17SignedEvent;
     },
   });
 
-  for (const { wrap } of wraps) {
-    await session.publishRaw(wrap as unknown as NostrEvent);
+  const results = await Promise.allSettled(wraps.map(({ recipient, wrap }) =>
+    session.publishRaw(wrap as NostrEvent, { relayUrls: relaysFor(recipient) }),
+  ));
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
   }
 
-  const selfWrap = wraps.find((entry) => entry.recipient === options.pubkey);
+  const selfWrap = wraps.find(({ recipient }) => recipient === sender);
   const opened = selfWrap ? await openNip17GiftWrap(selfWrap.wrap, account, nip17Crypto) : null;
-  if (!opened) {
-    return {
-      id: "",
-      wrapId: selfWrap?.wrap.id ?? "",
-      senderPubkey: options.pubkey,
-      content,
-      createdAt: Math.floor(Date.now() / 1000),
-      kind,
-      outgoing: true,
-      ...(kind === NIP17_FILE_KIND ? { attachment: { ...(attachmentFromRumor(extraTags ?? []) as ChatAttachment), url: content } } : {}),
-    };
-  }
-
-  return messageFromOpened(opened, options.pubkey);
+  const message = opened && directMessageFromOpened(opened, sender);
+  return message ?? {
+    id: "",
+    wrapId: selfWrap?.wrap.id ?? "",
+    senderPubkey: sender,
+    peerPubkey: peer,
+    content,
+    createdAt: Math.floor(Date.now() / 1000),
+    kind,
+    outgoing: true,
+    ...(kind === NIP17_FILE_KIND ? { attachment: { ...(attachmentFromRumor(extraTags ?? []) as ChatAttachment), url: content } } : {}),
+  };
 }
 
-function messageFromOpened(
-  opened: { wrapId: string; rumor: { id: string; content: string; created_at: number; kind: number; tags: string[][]; pubkey: string }; senderPubkey: string },
-  myPubkey: string,
-): ChatMessage {
+function directMessageFromOpened(opened: OpenedNip17Message, myPubkey: string): ChatMessage | null {
+  const recipients = nip17MessageRecipients(opened, myPubkey) ?? [];
+  const participants = new Set([myPubkey, opened.senderPubkey, ...recipients]);
+  // Replies from this panel are direct DMs. Group messages belong in a group-capable client.
+  if (participants.size > 2) return null;
+  const peerPubkey = [...participants].find(pubkey => pubkey !== myPubkey) ?? myPubkey;
   const attachment = opened.rumor.kind === NIP17_FILE_KIND ? attachmentFromRumor(opened.rumor.tags) : undefined;
+  const outgoing = opened.senderPubkey === myPubkey;
   return {
     id: opened.rumor.id,
     wrapId: opened.wrapId,
     senderPubkey: opened.senderPubkey,
+    peerPubkey,
     content: opened.rumor.content,
     createdAt: opened.rumor.created_at,
     kind: opened.rumor.kind,
-    outgoing: opened.senderPubkey === myPubkey,
+    outgoing,
     ...(attachment ? { attachment: { ...attachment, url: opened.rumor.content } } : {}),
   };
 }
@@ -216,9 +230,46 @@ export async function fetchInbox(secretKeyHex: string, pubkey: string, limit = 1
   const messages: ChatMessage[] = [];
   for (const event of events) {
     const opened = await openNip17GiftWrap(event as unknown as Nip17SignedEvent, account, nip17Crypto);
-    if (opened) messages.push(messageFromOpened(opened, pubkey));
+    const message = opened && directMessageFromOpened(opened, pubkey);
+    if (message) messages.push(message);
   }
   return messages.sort((left, right) => left.createdAt - right.createdAt);
+}
+
+/** Streams recent history and live arrivals through the same inbox subscription. */
+export async function subscribeChatInbox(
+  secretKeyHex: string,
+  pubkey: string,
+  onMessage: (message: ChatMessage) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const account = nip17Account(secretKeyHex, pubkey);
+  const session = await getSession(DEFAULT_RELAYS);
+  const watch = async (relays: string[]) => {
+    if (!relays.length || signal.aborted) return;
+    const subscription = await session.subscribe(
+      [{ kinds: [NIP17_WRAP_KIND], "#p": [pubkey], limit: 100 }],
+      {
+        relayUrls: relays,
+        skipSince: true,
+        onEvent: async event => {
+          if (signal.aborted) return;
+          try {
+            const opened = await openNip17GiftWrap(event as unknown as Nip17SignedEvent, account, nip17Crypto);
+            const message = opened && directMessageFromOpened(opened, pubkey);
+            if (message && !signal.aborted) onMessage(message);
+          } catch (error) {
+            console.warn("[chat] Could not open incoming message", error);
+          }
+        },
+      },
+    );
+    if (signal.aborted) subscription.release();
+    else signal.addEventListener("abort", subscription.release, { once: true });
+  };
+  const fallback = inboxReadRelays([], pubkey, DEFAULT_RELAYS);
+  const [inboxRelays] = await Promise.all([recipientInboxRelays(pubkey, fallback), watch(fallback)]);
+  await watch(inboxRelays.filter(relay => !fallback.includes(relay)));
 }
 
 /** Downloads and decrypts an attachment so it can be read or shown. */

@@ -11,14 +11,15 @@ import { getSession } from "./session";
 
 const INBOX_LIST_KIND = 10050;
 
-/** The relays to deliver to `recipient`: the ones in their signed inbox list, plus the fallback. */
+/** Route a copy to its addressee’s signed inbox list, falling back if none is available. */
 export async function recipientInboxRelays(recipient: string, fallback: string[]): Promise<string[]> {
   const pubkey = (recipient || "").toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(pubkey)) return fallback;
   try {
     const session = await getSession(fallback);
     const events = await session.fetchEvents([{ kinds: [INBOX_LIST_KIND], authors: [pubkey] }], fallback, 6000);
-    return inboxReadRelays((events ?? []) as NostrEvent[], pubkey, fallback);
+    const advertised = inboxReadRelays((events ?? []) as NostrEvent[], pubkey, []);
+    return advertised.length ? advertised : fallback;
   } catch {
     // No inbox list, or the relays were unreachable: the fallback is the best guess.
     return fallback;

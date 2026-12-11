@@ -9,7 +9,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApp } from "./state";
 import { capturePageText, captureScreenshot, captureSelection, dataUrlToBytes } from "../lib/pageCapture";
-import { fetchInbox, readAttachment, sendChatMessage, type ChatMessage } from "../lib/chat";
+import { fetchInbox, readAttachment, sendChatMessage, subscribeChatInbox, type ChatMessage } from "../lib/chat";
 import { formatTime, shortFileName, formatBytes } from "./format";
 
 /** A file waiting to be sent, either captured from the page or picked by the user. */
@@ -23,7 +23,7 @@ type PendingAttachment = {
   origin: string;
 };
 
-export function Chat() {
+export function Chat({ active }: { active: boolean }) {
   const { identity, setToast } = useApp();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [peer, setPeer] = useState("");
@@ -39,35 +39,57 @@ export function Chat() {
 
   const account = identity;
 
-  /** Reads the inbox and groups it into conversations. */
+  const addMessages = useCallback((incoming: ChatMessage[]) => {
+    setMessages(current => {
+      const byID = new Map(current.map(message => [message.id || message.wrapId, message]));
+      let changed = false;
+      for (const message of incoming) {
+        const id = message.id || message.wrapId;
+        if (byID.has(id)) continue;
+        byID.set(id, message);
+        changed = true;
+      }
+      return changed ? [...byID.values()].sort((left, right) => left.createdAt - right.createdAt) : current;
+    });
+  }, []);
+
+  /** Manually requests another inbox replay. */
   const loadMessages = useCallback(async () => {
     if (!account?.secretKeyHex) return;
     setLoading(true);
     try {
       const inbox = await fetchInbox(account.secretKeyHex, account.pubkey);
-      setMessages(inbox);
+      addMessages(inbox);
     } catch (err) {
       setToast(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [account, setToast]);
+  }, [account, addMessages, setToast]);
 
+  const pubkey = account?.pubkey;
+  const secretKeyHex = account?.secretKeyHex;
   useEffect(() => {
-    void loadMessages();
-  }, [loadMessages]);
+    if (!pubkey || !secretKeyHex) return;
+    const controller = new AbortController();
+    void subscribeChatInbox(secretKeyHex, pubkey, message => addMessages([message]), controller.signal)
+      .catch(error => {
+        if (!controller.signal.aborted) setToast(error instanceof Error ? error.message : String(error));
+      });
+    return () => controller.abort();
+  }, [addMessages, pubkey, secretKeyHex, setToast]);
 
   // Keep the newest message in view.
   useEffect(() => {
     const node = messagesRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [messages]);
+  }, [active, messages, peer]);
 
   /** The conversations in the inbox, newest first. */
   const conversations = useMemo(() => {
     const byPeer = new Map<string, ChatMessage[]>();
     for (const message of messages) {
-      const other = message.outgoing ? message.senderPubkey : message.senderPubkey;
+      const other = message.peerPubkey;
       const list = byPeer.get(other) ?? [];
       list.push(message);
       byPeer.set(other, list);
@@ -82,7 +104,7 @@ export function Chat() {
   }, [messages]);
 
   const thread = useMemo(
-    () => (peer ? messages.filter((message) => message.senderPubkey === peer) : []),
+    () => (peer ? messages.filter((message) => message.peerPubkey === peer) : []),
     [messages, peer],
   );
 
@@ -186,7 +208,7 @@ export function Chat() {
     setDraft("");
     try {
       for (const attachment of attachments) {
-        await sendChatMessage({
+        const message = await sendChatMessage({
           secretKeyHex: account.secretKeyHex,
           pubkey: account.pubkey,
           recipientPubkey: peer,
@@ -198,28 +220,30 @@ export function Chat() {
           },
           onUploadProgress: setUploadProgress,
         });
+        addMessages([message]);
       }
       if (!attachments.length) {
-        await sendChatMessage({
+        const message = await sendChatMessage({
           secretKeyHex: account.secretKeyHex,
           pubkey: account.pubkey,
           recipientPubkey: peer,
           text,
         });
+        addMessages([message]);
       }
       setAttachments([]);
       setUploadProgress(null);
-      await loadMessages();
     } catch (err) {
       setDraft((current) => current || text);
       setToast(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
-  }, [account, peer, draft, attachments, loadMessages, setToast]);
+  }, [account, peer, draft, attachments, addMessages, setToast]);
 
   // ── Rendering ─────────────────────────────────────────────────────────────
 
+  if (!active) return null;
   if (!account) return <div className="empty">Sign in to use chat.</div>;
 
   if (!conversations.length) {

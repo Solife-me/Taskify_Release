@@ -661,6 +661,12 @@ persistBlockedPeers,
     persistArchivedDmThreads(next);
     setDmArchivedThreadsVersion((value) => value + 1);
   }, [dmArchivedThreadsRef, dmThreads, persistArchivedDmThreads, setDmArchivedThreadsVersion]);
+  const activeDirectPeer = activeThread?.groupId ? null : activeThread?.peerPubkey;
+  useEffect(() => {
+    if (open && isChatPage && chatView === "conversation" && activeDirectPeer) {
+      void resolveNip17Relays(activeDirectPeer, defaultNostrRelays, { prefetch: true });
+    }
+  }, [activeDirectPeer, chatView, defaultNostrRelays, isChatPage, open, resolveNip17Relays]);
   const activeGroupMuted = !!(activeGroupChat && dmMutedGroupsRef.current.has(activeGroupChat.groupId.toLowerCase()));
   const activeGroupLeft = !!(activeGroupChat && dmLeftGroupsRef.current.has(activeGroupChat.groupId.toLowerCase()));
   useEffect(() => {

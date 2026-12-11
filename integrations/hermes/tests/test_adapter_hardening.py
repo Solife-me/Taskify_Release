@@ -38,6 +38,8 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._loop_guard = None
         self.app._boot_ts = int(time.time())
         self.app._recent_messages = OrderedDict()
+        self.app._recent_inbound_wraps = OrderedDict()
+        self.app._sender_copies = set()
         self.app._reply_history = None
         self.app._pending_messages = {}
         self.app._pending_files = {}
@@ -149,7 +151,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._groups = None
         self.app._taskify_requests = OrderedDict()
         self.app._command_approvals = OrderedDict()
-        self.app._prompt_copies = set()
+        self.app._sender_copies = set()
         self.app.config = SimpleNamespace(extra={})
         self.app._publish_multiple_recipients = AsyncMock(return_value=None)
         session = "agent:main:nostr:dm:" + self.owner
@@ -208,7 +210,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(entries[0].result)
             await deliver_reply(prompts[0], "deny")
             self.assertEqual(entries[0].result, "deny")
-            await asyncio.gather(*self.app._prompt_copies)
+            await asyncio.gather(*self.app._sender_copies)
 
     async def test_nextcloud_tool_request_delivers_owner_card_and_resumes_in_family_chat(self):
         from gateway.session_context import clear_session_vars, set_session_vars
@@ -304,7 +306,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         from tools import approval
 
         self.app.config = SimpleNamespace(extra={})
-        self.app._prompt_copies = set()
+        self.app._sender_copies = set()
         session = "agent:main:nostr:dm:" + self.owner
         entry = SimpleNamespace(data={"request_id": "native-session"}, card_deny_only=True,
                                 authority={"requester_id": self.owner, "approvers": []},
@@ -327,7 +329,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             ]))
             self.assertEqual(entry.result, "session")
             self.assertTrue(entry.event.is_set())
-            await asyncio.gather(*self.app._prompt_copies)
+            await asyncio.gather(*self.app._sender_copies)
 
     async def test_family_native_approval_goes_to_owner_for_one_execution(self):
         from tools import approval
@@ -337,7 +339,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._roles = Mock()
         self.app._roles.get.return_value = "family"
         self.app.config = SimpleNamespace(extra={})
-        self.app._prompt_copies = set()
+        self.app._sender_copies = set()
         self.app._publish_multiple_recipients = AsyncMock(return_value=None)
         session = "agent:main:nostr:dm:" + actor
         entry = SimpleNamespace(data={"request_id": "family-native"}, card_deny_only=True,
@@ -367,7 +369,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             await self._receive(self._rumor(14, "/approve", link))
             self.assertEqual(entry.result, "once")
             self.assertTrue(entry.event.is_set())
-            await asyncio.gather(*self.app._prompt_copies)
+            await asyncio.gather(*self.app._sender_copies)
 
     async def test_all_tools_family_can_answer_a_clarification_without_gateway_controls(self):
         from approval import clarify_gateway
@@ -407,7 +409,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._roles = Mock()
         self.app._roles.get.return_value = "family"
         self.app.config = SimpleNamespace(extra={})
-        self.app._prompt_copies = set()
+        self.app._sender_copies = set()
         self.app._publish_multiple_recipients = AsyncMock(return_value=None)
         session = f"agent:main:nostr:group:{room}:{self.peer}"
         entry = SimpleNamespace(data={"request_id": "family-group-native"}, card_deny_only=True,
@@ -433,7 +435,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(fallback.success)
             self.app._publish_multiple_recipients.assert_not_awaited()
             publish.assert_awaited_once()
-            await asyncio.gather(*self.app._prompt_copies)
+            await asyncio.gather(*self.app._sender_copies)
 
     async def test_owner_binding_recovers_only_for_authenticated_gateway_identity_in_its_profile(self):
         from gateway.session_context import clear_session_vars, set_session_vars
@@ -865,10 +867,73 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(adapter, "_send_wrap", publish), patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
             rumor = adapter._unsigned(adapter._private_msg_rumor(self.bot.public_key(), "test"), self.bot.public_key())
             status = await self.app._publish_multiple_recipients(rumor, [self.owner, self.peer])
+            await asyncio.gather(*self.app._sender_copies)
         self.assertIn("1 of 2", status)
-        self.assertEqual([call.args[-1] for call in publish.await_args_list],
-                         [["wss://owner.example"], ["wss://peer.example"]])
+        self.assertCountEqual([call.args[-1] for call in publish.await_args_list],
+                              [["wss://owner.example"], ["wss://peer.example"]])
         self.app._publish_sender_copy.assert_awaited_once()
+
+    async def test_group_delivery_does_not_wait_for_the_first_relay_or_sender_copy(self):
+        slow_ack = asyncio.Event()
+        fast_delivery = asyncio.Event()
+        copy_started = asyncio.Event()
+        copy_continue = asyncio.Event()
+
+        async def publish(_signer, _wrap, relays):
+            if relays == ["wss://slow.example"]:
+                await slow_ack.wait()
+            else:
+                fast_delivery.set()
+            return "acknowledged"
+
+        async def sender_copy(_rumor):
+            copy_started.set()
+            await copy_continue.wait()
+
+        self.app._publish_sender_copy = AsyncMock(side_effect=sender_copy)
+        routes = {self.owner: ["wss://slow.example"], self.peer: ["wss://fast.example"]}
+        rumor = adapter._unsigned(adapter._private_msg_rumor(self.bot.public_key(), "test"), self.bot.public_key())
+        with patch.object(adapter, "_send_wrap", publish), patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
+            delivery = asyncio.create_task(self.app._publish_multiple_recipients(rumor, [self.owner, self.peer], routes))
+            try:
+                await asyncio.wait_for(fast_delivery.wait(), timeout=2)
+                self.assertFalse(delivery.done())
+                slow_ack.set()
+                self.assertIsNone(await asyncio.wait_for(asyncio.shield(delivery), timeout=2))
+                await asyncio.wait_for(copy_started.wait(), timeout=2)
+            finally:
+                slow_ack.set()
+                copy_continue.set()
+                await delivery
+                await asyncio.gather(*self.app._sender_copies)
+
+    async def test_confirmed_send_retains_its_sender_copy_across_restart(self):
+        held_copy = asyncio.Event()
+
+        async def sender_copy(_rumor_id):
+            await held_copy.wait()
+
+        self.app._publish_sender_copy = AsyncMock(side_effect=sender_copy)
+        rumor = adapter._unsigned(adapter._private_msg_rumor(self.bot.public_key(), "durable sender copy"),
+                                  self.bot.public_key())
+        rumor_id = rumor.id().to_hex()
+        publish = AsyncMock(return_value="accepted")
+        with patch.object(adapter, "_send_wrap", publish), \
+             patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
+            try:
+                self.assertIsNone(await self.app._publish_multiple_recipients(rumor, [self.peer]))
+                reopened = adapter._delivery_queue.DeliveryQueue(self.app._delivery_queue.path)
+                self.assertEqual(reopened.ready(), [(rumor_id, self.app._my_hex)])
+            finally:
+                tasks = list(self.app._sender_copies)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+            self.app._delivery_queue = reopened
+            await adapter.NostrDmAdapter._publish_sender_copy(self.app, rumor_id)
+            self.assertTrue(reopened.acknowledged((rumor_id, self.app._my_hex)))
+            self.assertEqual(publish.await_args.args[2], self.app._fallback_relays)
 
     async def test_group_send_reports_partial_delivery(self):
         backlog = adapter._groups_mod.Backlog()
@@ -929,6 +994,18 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((await self.app.send_voice(self.peer, str(voice))).success)
         self.app._upload_blossom.assert_awaited_once()
         self.app._record_expiring_blob.assert_called_once()
+
+    async def test_redundant_relay_copies_skip_the_inbound_database(self):
+        rumor = self._rumor(14, "Hello again, Hermes.")
+        with patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
+            wrap = await adapter._build_recipient_wrap(
+                adapter._sdk_signer(self.owner_keys), self.app._my_hex, rumor, self.app._fallback_relays,
+            )
+        with patch.object(self.app._delivery_queue, "claim_inbound", wraps=self.app._delivery_queue.claim_inbound) as claim:
+            await self.app._dispatch_wrap(wrap)
+            await self.app._dispatch_wrap(wrap)
+            claim.assert_called_once()
+        self.app.handle_message.assert_awaited_once()
 
     async def test_restart_does_not_dispatch_an_already_admitted_rumor(self):
         incoming = self._rumor(14, "Hello, Hermes.")

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, test, vi } from 'vitest';
 import { generateGroupId, type WalletDmMessage } from './useDmState';
@@ -104,15 +104,14 @@ test('startup discovers iOS inbox relays and recovers old sent DMs despite a rec
   await act(async () => root.render(<Harness />));
   try {
     await hook!.startDmSubscription();
-    expect(calls[0].options.relayUrls).toEqual(['wss://ios.test', 'wss://pwa.test']);
     // First sync: history recovery (the paged REQs, which carry `until`) reads from the start;
     // the live subscription only needs recent traffic.
     const recoveryCalls = calls.filter(call => call.filters[0].until !== undefined);
     const liveCalls = calls.filter(call => call.filters[0].until === undefined);
     expect(recoveryCalls.length).toBeGreaterThan(0);
     expect(recoveryCalls.every(call => call.filters[0].since === 0)).toBe(true);
-    expect(liveCalls).toHaveLength(1);
-    expect(liveCalls[0].filters[0].since).toBeGreaterThan(Math.floor(Date.now() / 1000) - 4 * 86400);
+    expect(liveCalls.map(call => call.options.relayUrls)).toEqual([['wss://pwa.test'], ['wss://ios.test']]);
+    expect(liveCalls.every(call => call.filters[0].since > Math.floor(Date.now() / 1000) - 4 * 86400)).toBe(true);
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({ isIncoming: false, content: 'Sent on iOS months ago' });
     expect(persist).toHaveBeenCalledOnce();
@@ -230,4 +229,75 @@ test('after a reload, a message already opened on this device is not decrypted a
   await second.hook().handleDmEvent(wrap('wrap-x'));
   await second.unmount();
   expect(decrypt).toHaveBeenCalledTimes(1);
+});
+
+
+test.each(['thread open', 'app open', 'cold open'])('renders an incoming DM with the %s while inbox discovery is pending', async (state) => {
+  const { NostrSession } = await import('../../nostr/NostrSession');
+  const sender = 'b'.repeat(64);
+  const recipient = 'a'.repeat(64);
+  const content = 'Incoming while discovery is pending';
+  const createdAt = Math.floor(Date.now() / 1000);
+  const event = { ...wrap('startup-dm'), created_at: createdAt, tags: [['p', recipient]] };
+  let finishDiscovery!: (events: []) => void;
+  const discovery = new Promise<[]>(resolve => { finishDiscovery = resolve; });
+  let deliver: ((incoming: typeof event) => void) | undefined;
+  let startup: Promise<void> | undefined;
+  const session = {
+    fetchEvents: vi.fn(() => discovery),
+    subscribe: vi.fn(async (filters, options) => {
+      if (filters[0].until !== undefined) {
+        queueMicrotask(() => options.onEose?.());
+      } else {
+        deliver = options.onEvent;
+        if (state === 'cold open') deliver?.(event);
+      }
+      return { release: vi.fn() };
+    }),
+  };
+  vi.mocked(NostrSession.init).mockResolvedValue(session as any);
+  const closeRef = { current: null as null | (() => void) };
+  const props = baseProps({
+    defaultNostrRelays: ['wss://fallback.test'],
+    dmLastSyncRef: { current: 0 },
+    dmSubscriptionCloseRef: closeRef,
+    persistDmSyncMeta: vi.fn(),
+    stopDmSubscription: () => closeRef.current?.(),
+    dmPeerProfilesRef: { current: new Map([[sender, {}]]) },
+    compressedToRawHex: () => sender,
+    resolvePeerPubkey: () => sender,
+    decryptNostrPaymentMessage: async () => ({
+      content, createdAt, rumorId: 'startup-rumor', senderPubkey: sender, recipientPubkeys: [recipient],
+    }),
+  });
+  let hook!: ReturnType<typeof useDmSubscription>;
+  function ThreadHarness({ open }: { open: boolean }) {
+    const [messages, setDmMessages] = useState<WalletDmMessage[]>([]);
+    hook = useDmSubscription({ ...props, setDmMessages });
+    return open ? (
+      <ol aria-label="Conversation">
+        {messages.filter(message => message.peerPubkey === sender).map(message => (
+          <li key={message.id}>{message.content}</li>
+        ))}
+      </ol>
+    ) : null;
+  }
+
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<ThreadHarness open={state !== 'app open'} />));
+    await act(async () => { startup = hook.startDmSubscription(); });
+    expect(deliver).toBeTypeOf('function');
+    if (state !== 'cold open') await act(async () => deliver?.(event));
+    if (state === 'app open') {
+      expect(container.textContent).toBe('');
+      await act(async () => root.render(<ThreadHarness open />));
+    }
+    expect(container.querySelector('ol li')?.textContent).toBe(content);
+  } finally {
+    closeRef.current?.();
+    finishDiscovery([]);
+    await act(async () => { await startup; root.unmount(); });
+  }
 });

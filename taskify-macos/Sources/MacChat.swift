@@ -453,6 +453,7 @@ private struct MacConversation: View {
                             }
                         }
                     }
+                    .accessibilityIdentifier("mac-chat-timeline")
                     .coordinateSpace(name: "mac-chat-scroll")
                     .onPreferenceChange(MacChatScrollMetricsKey.self) { metrics in
                         guard metrics.topOffset.isFinite, metrics.contentHeight > 0 else { return }

@@ -989,12 +989,8 @@ export function ChatConversationView() {
                               const groupRecipients = groupMeta ? groupMeta.members.filter((m) => m !== senderHex) : [];
                               const recipientHex = isGroup ? groupRecipients[0] || "" : activeThread.peerPubkey.toLowerCase();
                               const relayTargets = isGroup ? groupRecipients : [recipientHex];
-                              const allRelays = new Set<string>();
-                              for (const target of relayTargets) {
-                                const relays = await resolveNip17Relays(target, defaultNostrRelays);
-                                relays.forEach((r) => allRelays.add(r));
-                              }
-                              const publishRelays = Array.from(allRelays);
+                              const routes = await Promise.all(relayTargets.map(target => resolveNip17Relays(target, defaultNostrRelays)));
+                              const publishRelays = Array.from(new Set(routes.flat()));
                               if (!publishRelays.length) return;
                               const pool = ensureNostrPool();
                               const publish = (event: NostrEvent, signer: EventSigner) => safePublish(pool, publishRelays, event, signer);
@@ -1058,12 +1054,8 @@ export function ChatConversationView() {
                             const groupRecipients = groupMeta ? groupMeta.members.filter((m) => m !== senderHex) : [];
                             const recipientHex = isGroup ? groupRecipients[0] || "" : activeThread.peerPubkey.toLowerCase();
                             const relayTargets = isGroup ? groupRecipients : [recipientHex];
-                            const allRelays = new Set<string>();
-                            for (const target of relayTargets) {
-                              const relays = await resolveNip17Relays(target, defaultNostrRelays);
-                              relays.forEach((r) => allRelays.add(r));
-                            }
-                            const publishRelays = Array.from(allRelays);
+                            const routes = await Promise.all(relayTargets.map(target => resolveNip17Relays(target, defaultNostrRelays)));
+                            const publishRelays = Array.from(new Set(routes.flat()));
                             if (!publishRelays.length) return;
                             const pool = ensureNostrPool();
                             const publish = (event: NostrEvent, signer: EventSigner) => safePublish(pool, publishRelays, event, signer);

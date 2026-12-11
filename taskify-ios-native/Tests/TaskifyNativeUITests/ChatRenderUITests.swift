@@ -194,3 +194,69 @@ extension ChatRenderUITests {
         XCTAssertFalse(app.staticTexts["/resume 20261109_013330_790ece03"].exists)
     }
 }
+
+
+extension ChatRenderUITests {
+    func testReceiveRendersWhileThreadIsOpen() {
+        let app = chatReceiveApplication(initialTab: "chat", onStartup: false, delay: "3")
+        app.launch()
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        openReceiveTestThread(in: app)
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 2))
+        XCTAssertFalse(app.staticTexts["Live fixture message 3"].exists)
+        assertReceiveTestMessageRenders(in: app, state: "thread open", startedAt: startedAt)
+    }
+
+    func testReceiveRendersAfterOpeningThreadFromAnotherTab() {
+        let app = chatReceiveApplication(initialTab: "upcoming", onStartup: true, delay: "0")
+        app.launch()
+        XCTAssertTrue(app.buttons["Chat"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textViews.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Live fixture message 3"].exists)
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        app.buttons["Chat"].firstMatch.tap()
+        // The list preview confirms the encrypted message arrived before the thread opened.
+        XCTAssertTrue(app.staticTexts["Live fixture message 3"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textViews.firstMatch.exists)
+        openReceiveTestThread(in: app)
+        assertReceiveTestMessageRenders(in: app, state: "app open", startedAt: startedAt)
+    }
+
+    func testReceiveRendersAfterColdLaunchToChat() {
+        let app = chatReceiveApplication(initialTab: "chat", onStartup: true, delay: "0")
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning)
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        app.launch()
+        openReceiveTestThread(in: app)
+        assertReceiveTestMessageRenders(in: app, state: "cold launch", startedAt: startedAt)
+    }
+
+    private func chatReceiveApplication(initialTab: String, onStartup: Bool, delay: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_UI_TEST_ACCOUNT_SYNC"] = "1"
+        app.launchEnvironment["TASKIFY_INITIAL_TAB"] = initialTab
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_COUNT"] = "100"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_ARRIVALS"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_ARRIVAL_DELAY"] = delay
+        if onStartup { app.launchEnvironment["TASKIFY_UI_TEST_CHAT_ARRIVALS_ON_STARTUP"] = "1" }
+        return app
+    }
+
+    private func openReceiveTestThread(in app: XCUIApplication) {
+        let contact = app.staticTexts["UI Test Contact"].firstMatch
+        XCTAssertTrue(contact.waitForExistence(timeout: 10))
+        contact.tap()
+    }
+
+    private func assertReceiveTestMessageRenders(in app: XCUIApplication, state: String, startedAt: Double) {
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5))
+        let message = app.staticTexts["Live fixture message 3"].firstMatch
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: message)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 10), .completed)
+        let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+        print("[chat render] \(state) \(Int(elapsed * 1000)) ms")
+    }
+}

@@ -5318,20 +5318,31 @@ final class AppModel {
 
     /// Called by the root view only after the populated interface has committed its first frame.
     /// A short grace period gives the user's first gesture priority; all work remains automatic.
-    func initialContentDidAppear() {
+    func initialContentDidAppear(prioritizeChat: Bool = false) {
         guard !isLoading, !didStartDeferredServices else { return }
         didStartDeferredServices = true
 #if DEBUG
         // Keep deterministic chat fixtures from being replaced by real account discovery.
-        guard ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CHAT_FIXTURE"] != "1" else { return }
+        let environment = ProcessInfo.processInfo.environment
+        if environment["TASKIFY_UI_TEST_CHAT_FIXTURE"] == "1" {
+            if environment["TASKIFY_UI_TEST_CHAT_ARRIVALS_ON_STARTUP"] == "1" {
+                Task { [weak self] in
+                    guard let self, let peer = self.snapshot.contacts?.first?.publicKey else { return }
+                    await self.receiveChatUITestMessagesIfRequested(peer: peer)
+                }
+            }
+            return
+        }
 #endif
+        // On a Chat launch, the first frame is already committed and the inbox is visible.
+        if prioritizeChat { startSync() }
         deferredStartupTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled, let self else { return }
             if self.showFullWeekRecurring {
                 self.ensureFullWeekTaskRecurrences()
             }
-            self.startSync()
+            if !prioritizeChat { self.startSync() }
             self.republishPendingTasks()
             if let identity = self.cachedIdentity {
                 self.refreshAccountSync(identity: identity)
@@ -7545,7 +7556,9 @@ final class AppModel {
     func prepareDirectMessageRecipient(_ recipientValue: String) async {
 #if DEBUG
         if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CHAT_FIXTURE"] == "1" {
-            await receiveChatUITestMessagesIfRequested(peer: recipientValue)
+            if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CHAT_ARRIVALS_ON_STARTUP"] != "1" {
+                await receiveChatUITestMessagesIfRequested(peer: recipientValue)
+            }
             return
         }
 #endif

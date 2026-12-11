@@ -30,6 +30,25 @@ class DeliveryQueueTests(unittest.TestCase):
             self.assertTrue(reopened.acknowledged(("rumor", "alice")))
             self.assertEqual(reopened.claim(("rumor", "bob"))[:2], ("signed-bob", 2))
 
+    def test_sender_copy_waits_for_recipient_acknowledgement_and_survives_restart(self):
+        recipient = ("rumor", "alice")
+        sender = ("rumor", "bot")
+        with patch.object(queue.time, "time", return_value=10):
+            self.queue.enqueue("rumor", [("alice", "signed-alice")],
+                               sender_copy=("bot", "signed-bot"))
+            self.assertEqual(self.queue.ready(), [recipient])
+            self.assertIsNone(self.queue.claim(sender))
+            _, attempts, lease, _ = self.queue.claim(recipient)
+            self.queue.finish(recipient, lease, attempts, False)
+
+        reopened = queue.DeliveryQueue(self.path)
+        with patch.object(queue.time, "time", return_value=16):
+            self.assertEqual(reopened.ready(), [recipient])
+            _, attempts, lease, _ = reopened.claim(recipient)
+            reopened.finish(recipient, lease, attempts, True)
+            self.assertEqual(reopened.ready(), [sender])
+            self.assertEqual(reopened.claim(sender)[0], "signed-bot")
+
     def test_expired_lease_recovers_same_event_and_old_worker_cannot_replace_state(self):
         self.queue.enqueue("rumor", [("bob", "signed")])
         key = ("rumor", "bob")
