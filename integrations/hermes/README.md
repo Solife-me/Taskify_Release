@@ -82,6 +82,20 @@ They use the Nextcloud permissions of the account connected to that server. The
 server's own authorization and the Hermes profile's MCP trust settings still apply.
 Use `/role deny <their-npub> mcp:nextcloud` to revoke the allowance.
 
+To give a family member the owner's tool access, send this once from the owner's DM:
+
+```text
+/role allow <their-npub> all-tools
+```
+
+This applies to all enabled tools, including terminal, file changes, automation,
+and connected services, in their DMs and in group turns Hermes can attribute to
+them. Their chat still uses the family command menu and role permissions. The
+plugin skips family tool approvals for that account. Native Hermes and connector
+approval policies still apply, and native command approval prompts for their work
+go to the configured owner. Revoke the grant with
+`/role deny <their-npub> all-tools`.
+
 The friend role provides a fresh, web-only agent turn with the referenced message
 when available. Friend chats can use `/commands` and `/whoami`.
 Restricted senders are refused if role enforcement is unavailable.
@@ -216,7 +230,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.1.7
+version=0.1.8
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

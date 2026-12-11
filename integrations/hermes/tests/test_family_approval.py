@@ -229,6 +229,30 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertIsNone(self._gate(FAMILY, "terminal", {"command": "ls"}))
         self.assertEqual(policy._approval_store().pending(), [])
 
+    def test_all_tools_grant_covers_enabled_tools_without_granting_the_owner_role(self):
+        allow = f"/role allow {FAMILY} all-tools"
+        self.assertIn("owner-only", policy.parse_role_command(allow, FAMILY, OWNER))
+        self.assertIn("Assign the family role", policy.parse_role_command(f"/role allow {OTHER} all-tools", OWNER, OWNER))
+        self.assertIn("all enabled tools", policy.parse_role_command(allow, OWNER, OWNER))
+        policy._ALLOWANCES = None  # Load the persisted permission as a restarted gateway would.
+
+        for tool in ("terminal", "cronjob", "skill_manage", "send_attachment", "clarify", "image_generate",
+                     "mcp__nextcloud__create_task", "another_enabled_tool"):
+            with self.subTest(tool=tool):
+                self.assertIsNone(self._gate(FAMILY, tool))
+                self.assertIsNone(self._gate(FAMILY, tool, conversation="room"))
+
+        self.assertEqual(policy._approval_store().pending(), [])
+        self.assertEqual(policy.resolve_role(FAMILY, OWNER), "family")
+        self.assertIn("owner-only", policy.parse_approval_command("/pending", FAMILY, OWNER))
+        policy._store().set(OTHER, "family")
+        self.assertEqual(self._gate(OTHER, "terminal")["action"], "block")
+        policy._store().set(FAMILY, "friend")
+        self.assertEqual(self._gate(FAMILY, "terminal")["action"], "block")
+        policy._store().set(FAMILY, "family")
+        self.assertIn("removed", policy.parse_role_command(f"/role deny {FAMILY} all-tools", OWNER, OWNER))
+        self.assertEqual(self._gate(FAMILY, "terminal")["action"], "block")
+
     def test_connector_allowance_is_scoped_to_the_user_dm_and_registered_server(self):
         try:
             from tools.mcp.schema import mcp_prefixed_tool_name
@@ -276,6 +300,7 @@ class ApprovalFlowTest(unittest.TestCase):
         request = policy._approval_store().pending()[0]["id"]
         self._owner_says(f"/approve {request}")
         policy._allowances().set(FAMILY, "terminal", granted=True)
+        policy._allowances().set(FAMILY, "all-tools", granted=True)
         policy._allowances().set(other, "terminal", granted=True)
         command = f"/role family {FAMILY} --approval-only"
         self.assertIn("owner-only", policy.parse_role_command(command, FAMILY, OWNER))
@@ -283,6 +308,7 @@ class ApprovalFlowTest(unittest.TestCase):
 
         self.assertIn("no standing tool allowances", policy.parse_role_command(command, OWNER, OWNER))
         self.assertFalse(policy._allowances().has(FAMILY, "terminal"))
+        self.assertFalse(policy._allowances().has(FAMILY, "all-tools"))
         self.assertTrue(policy._allowances().has(other, "terminal"))
         self.assertEqual(policy._approval_store().grants(), [])
         self.assertEqual(self._gate(FAMILY, "write_file", args)["action"], "block")

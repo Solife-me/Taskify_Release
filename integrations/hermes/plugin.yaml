@@ -1,7 +1,7 @@
 name: nostr-dm-platform
 label: Nostr DM
 kind: platform
-version: 0.1.7
+version: 0.1.8
 description: >
   NIP-17 Nostr DM adapter for Hermes Agent. Subscribes to kind-1059
   gift wraps addressed to the bot key over Nostr relays, decrypts

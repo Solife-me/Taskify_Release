@@ -459,6 +459,10 @@ def _private_msg_rumor(recipient, content):
 
 class NostrDmAdapter(BasePlatformAdapter):
     MAX_MESSAGE_LENGTH = MAX_MESSAGE_LENGTH
+    # The owner card holds the complete command. Tell the gateway about our cap
+    # so its preview helper doesn't send a clipped command to the requester's chat.
+    _EA_CMD_BUDGET = MAX_MESSAGE_LENGTH
+    reports_partial_delivery = False
 
     def __init__(self, config: PlatformConfig):
         extra = getattr(config, "extra", {}) or {}
@@ -1253,6 +1257,14 @@ class NostrDmAdapter(BasePlatformAdapter):
             event.media_filenames = media_names
         if hasattr(event, "media_text_inlined"):
             event.media_text_inlined = [False] * len(media_urls)
+        if role == "family" and not room and control_text and not command:
+            # Let trusted family members answer their own clarification prompts
+            # without enabling the gateway's general DM control intercepts.
+            runner = getattr(self, "gateway_runner", None)
+            clarify = getattr(runner, "_hm_clarify_reply", None)
+            if clarify is not None and _role_policy.has_all_tools_allowance(sender):
+                if await clarify(event, source, self._source_session_key(source)) is not None:
+                    return ()
         await self._dispatch_as_sender(event, sender)
         return tuple(file.rumor_id for file in files)
 
@@ -1633,24 +1645,33 @@ class NostrDmAdapter(BasePlatformAdapter):
 
     async def _send_exec_approval_prompt(self, prompt) -> SendResult:
         """Bridge a gateway-owned request to the NIP-17 rumor that displays it."""
-        sender = _normalize_pubkey_hex(prompt.chat_id)
+        chat_id = _normalize_pubkey_hex(prompt.chat_id)
         owner = self._owner_hex()
         if not owner or not prompt.session_key or not prompt.request_id:
             return SendResult(success=False, error="No bound owner DM approval")
 
         choices = frozenset(prompt.choices)
         family_notice = ""
-        if sender != owner:
+        if chat_id != owner:
             from approval.gate import list_gateway_approval_authority
 
-            if self._sender_role(sender) != "family" or not any(
-                entry.get("request_id") == prompt.request_id and entry.get("requester_id") == sender
-                and entry.get("chat_type") == "dm"
-                for entry in list_gateway_approval_authority(prompt.session_key)
-            ):
-                return SendResult(success=False, error="No bound family DM approval")
+            room = self._groups.rooms.get(chat_id) if self._groups else None
+            chat_type = "group" if room else "dm"
+            requester = next((
+                entry.get("requester_id") for entry in list_gateway_approval_authority(prompt.session_key)
+                if entry.get("request_id") == prompt.request_id and entry.get("chat_type") == chat_type
+            ), "")
+            if not requester or self._sender_role(requester) != "family":
+                return SendResult(success=False, error="No verified family requester for this approval")
+            if room:
+                bound = requester in room["members"] and _role_policy.has_all_tools_allowance(requester)
+            else:
+                bound = requester == chat_id
+            if not bound:
+                return SendResult(success=False, error="No bound family chat for this approval")
             choices &= {"once", "deny"}
-            family_notice = f"Requested in the family DM for {_role_policy._actor_label(sender)}.\n\n"
+            origin = "a family group chat" if room else "the family DM"
+            family_notice = f"Requested in {origin} for {_role_policy._actor_label(requester)}.\n\n"
 
         instructions = "Reply `/approve` to run it once, or `/deny` to cancel."
         fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", prompt.command)), default=0))
@@ -1676,7 +1697,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             except ImportError:
                 return SendResult(success=False, error="Gateway approval display cannot be verified")
             restrict_gateway_approval_card_to_deny(prompt.session_key, prompt.request_id)
-            if sender != owner:
+            if chat_id != owner:
                 return SendResult(success=False, error="The complete family command could not be shown for approval")
             text = "Reply `/deny` to cancel.\n\n" + prompt.text
             return await self.send(owner, text, metadata={"is_approval_prompt": True})
@@ -1690,6 +1711,8 @@ class NostrDmAdapter(BasePlatformAdapter):
                    metadata: Optional[Dict[str, Any]] = None, *, picker=None,
                    link_reply: bool = False, command_approval=None, family_approval_id=None,
                    additional_tags=()) -> SendResult:
+        if (metadata or {}).get("is_approval_prompt") and _normalize_pubkey_hex(chat_id) != self._owner_hex():
+            return SendResult(success=False, error="Native approval prompts require the configured owner's DM")
         # group room chat_id (64-hex sha256, not a pubkey) -> group fanout
         if _groups_mod is not None and self._groups is not None:
             cid = (chat_id or "").strip().lower()

@@ -342,7 +342,8 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         publish = AsyncMock(return_value="accepted")
         with patch.dict(approval._gateway_queues, {session: [entry]}), \
              patch.object(adapter, "_publish_recipient_wrap", publish), \
-             patch.object(policy, "hook_registered", return_value=True):
+             patch.object(policy, "hook_registered", return_value=True), \
+             patch.object(policy, "has_all_tools_allowance", return_value=True):
             result = await self.app.send_exec_approval(
                 chat_id=actor, session_key=session, request_id="family-native",
                 command="review this harmless Nextcloud test command",
@@ -362,6 +363,71 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             await self._receive(self._rumor(14, "/approve", link))
             self.assertEqual(entry.result, "once")
             self.assertTrue(entry.event.is_set())
+            await asyncio.gather(*self.app._prompt_copies)
+
+    async def test_all_tools_family_can_answer_a_clarification_without_gateway_controls(self):
+        from approval import clarify_gateway
+        from gateway.run_inbound import GatewayInboundMixin
+
+        keys = ns.Keys.generate()
+        actor = keys.public_key().to_hex()
+        self.app._roles = Mock()
+        self.app._roles.get.return_value = "family"
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        self.app._source_session_key = lambda source: f"agent:main:nostr:dm:{source.user_id}"
+        runner = GatewayInboundMixin()
+        runner._prompt_admin_ids = lambda _: ()
+        runner._delivery_adapter_for = lambda _: None
+        self.app.gateway_runner = runner
+        entry = clarify_gateway.register("test-nostr-family-clarify", f"agent:main:nostr:dm:{actor}",
+                                         "Which list?", None, authority={"requester_id": actor})
+        try:
+            with patch.object(policy, "hook_registered", return_value=True), \
+                 patch.object(policy, "has_all_tools_allowance", return_value=True):
+                await self._receive(self._rumor(14, "/restart", sender=keys), sender=keys)
+                self.assertIsNone(entry.response)
+                await self._receive(self._rumor(14, "Groceries", sender=keys), sender=keys)
+                self.assertEqual(entry.response, "Groceries")
+                self.app.handle_message.assert_not_awaited()
+                await self._receive(self._rumor(14, "restart gateway", sender=keys), sender=keys)
+                self.assertFalse(self.app.handle_message.await_args.args[0].allow_gateway_control)
+        finally:
+            clarify_gateway.wait_for_response(entry.clarify_id, 0.1)
+
+    async def test_all_tools_family_group_approval_is_sent_only_to_the_owner(self):
+        from tools import approval
+
+        self.app._groups = adapter._groups_mod.GroupState(self.app._my_hex)
+        room = self.app._groups.classify(self.peer, [self.owner, self.app._my_hex])
+        self.app._roles = Mock()
+        self.app._roles.get.return_value = "family"
+        self.app.config = SimpleNamespace(extra={})
+        self.app._prompt_copies = set()
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        session = f"agent:main:nostr:group:{room}:{self.peer}"
+        entry = SimpleNamespace(data={"request_id": "family-group-native"}, card_deny_only=True,
+                                authority={"requester_id": self.peer, "chat_type": "group", "approvers": ["*"]},
+                                event=threading.Event(), result=None)
+        publish = AsyncMock(return_value="accepted")
+        with patch.dict(approval._gateway_queues, {session: [entry]}), \
+             patch.object(adapter, "_publish_recipient_wrap", publish), \
+             patch.object(policy, "hook_registered", return_value=True), \
+             patch.object(policy, "has_all_tools_allowance", return_value=True):
+            result = await self.app.send_exec_approval(
+                chat_id=room, session_key=session, request_id="family-group-native",
+                command="a" * 4000,
+            )
+            self.assertTrue(result.success, result.error)
+            self.assertEqual(publish.await_args.args[1], self.owner)
+            self.assertIn("a" * 4000, publish.await_args.args[2].content())
+            self.assertEqual(self.app._resolve_native_card(self.owner, result.message_id, "approve"),
+                             "Command approved once.")
+            self.assertEqual(entry.result, "once")
+            for destination in (self.peer, room):
+                fallback = await self.app.send(destination, "Approval fallback", metadata={"is_approval_prompt": True})
+                self.assertFalse(fallback.success)
+            self.app._publish_multiple_recipients.assert_not_awaited()
+            publish.assert_awaited_once()
             await asyncio.gather(*self.app._prompt_copies)
 
     async def test_owner_binding_recovers_only_for_authenticated_gateway_identity_in_its_profile(self):

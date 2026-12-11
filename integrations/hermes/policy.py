@@ -49,6 +49,7 @@ ROLES = ("owner", "family", "friend")
 # WITHOUT the owner-approval handshake (owner pre-approval by explicit grant).
 # A named MCP server can also receive a standing allowance for direct chats.
 ALLOWANCE_FILE = os.path.join(ROLES_DIR, "nostr_allowances.json")
+ALL_TOOLS_ALLOWANCE = "all-tools"
 
 # Hermes can reload the hook's module while existing adapter instances and turns live on.
 # Keep only the live bindings outside Hermes' reloadable plugin namespace.
@@ -313,6 +314,11 @@ def _allowances() -> Allowances:
     if _ALLOWANCES is None:
         _ALLOWANCES = Allowances()
     return _ALLOWANCES
+
+
+def has_all_tools_allowance(actor: str) -> bool:
+    """Whether this account has a standing grant for all tools. Callers verify the family role."""
+    return _allowances().has(actor, ALL_TOOLS_ALLOWANCE)
 
 
 # ---------------------------------------------------------------------------
@@ -940,6 +946,8 @@ def _module_level_pre_tool_call(tool_name: str, args=None, task_id="", session_i
     if role == "friend" and tool_name in FRIEND_ALLOWED:
         return None
     if role == "family":
+        if get_conversation() and has_all_tools_allowance(actor):
+            return None
         if tool_name in FAMILY_UNATTENDED_TOOLS:
             return None
         if tool_name == "clarify":
@@ -1028,7 +1036,8 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         if not entries:
             return ("No restricted users configured. Usage:\n"
                     "/role family <npub> [--approval-only]\n/role friend <npub>\n"
-                    "/role allow <npub> <tool or mcp:server-name>\n/role deny <npub> <tool or mcp:server-name>\n"
+                    "/role allow <npub> <tool, all-tools, or mcp:server-name>\n"
+                    "/role deny <npub> <allowance>\n"
                     "/role remove <npub>")
         lines = [f"{r}: {pk[:12]}…{pk[-8:]}" for pk, r in sorted(entries.items(), key=lambda kv: kv[1])]
         reply = "Current roles:\n" + "\n".join(lines)
@@ -1063,11 +1072,12 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         if not re.fullmatch(r"[0-9a-f]{64}", target):
             return "Enter a valid npub or hex public key."
         connector = bool(re.fullmatch(r"mcp:[A-Za-z0-9_.-]+", tool))
-        if not connector and tool not in FAMILY_STANDING_ALLOWANCE_TOOLS:
-            return (f"Standing allowances are available for {', '.join(sorted(FAMILY_STANDING_ALLOWANCE_TOOLS))} "
-                    "and named MCP servers. Use /role allow <npub> mcp:<server-name> for a server.")
+        all_tools = tool == ALL_TOOLS_ALLOWANCE
+        if not (connector or all_tools or tool in FAMILY_STANDING_ALLOWANCE_TOOLS):
+            return (f"Standing allowances are available for {', '.join(sorted(FAMILY_STANDING_ALLOWANCE_TOOLS))}, "
+                    "mcp:<server-name>, and all-tools.")
         try:
-            if connector and store.get(target) != "family":
+            if (connector or all_tools) and store.get(target) != "family":
                 return "Assign the family role to that account first."
             _allowances().set(target, tool, granted=True)
         except (OSError, ValueError, TypeError, RoleStoreUnavailable):
@@ -1075,6 +1085,9 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         if connector:
             return (f"Saved access to the '{tool[4:]}' MCP server for {target[:12]}… in their direct chat. "
                     f"Revoke with /role deny <npub> {tool}")
+        if all_tools:
+            return (f"Saved access to all enabled tools for {target[:12]}…. "
+                    f"Revoke with /role deny <npub> {ALL_TOOLS_ALLOWANCE}")
         return (f"Done — {target[:12]}… may now use '{tool}' freely. "
                 f"Revoke with /role deny <npub> {tool}")
     if sub == "deny" and len(parts) >= 4:
@@ -1100,7 +1113,8 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         "/role allow <npub> <tool> — let a family user use a gated tool without approval requests\n"
         f"  (allowable tools: {', '.join(sorted(FAMILY_STANDING_ALLOWANCE_TOOLS))})\n"
         "/role allow <npub> mcp:<server-name> — allow an MCP server's tools in the user's direct chat\n"
-        "/role deny <npub> <tool or mcp:server-name> — revoke a standing allowance\n"
+        f"/role allow <npub> {ALL_TOOLS_ALLOWANCE} — allow every enabled tool without Nostr role approval\n"
+        "/role deny <npub> <allowance> — revoke a standing allowance\n"
         "/role remove <npub>"
     )
 
