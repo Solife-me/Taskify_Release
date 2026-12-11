@@ -87,8 +87,10 @@ class GeneratedAttachmentTests(unittest.TestCase):
         )
         with patch.object(policy, "get_conversation", return_value="64" * 32), \
              patch.object(policy, "approval_proxy", return_value=proxy):
-            result = tools.send_attachment(str(self.file), caption="  Here it is  ")
-        self.assertTrue(result["ok"])
+            raw = tools.send_attachment(str(self.file), caption="  Here it is  ")
+        self.assertIsInstance(raw, str)
+        result = json.loads(raw)
+        self.assertIs(result["ok"], True)
         self.assertEqual(result["retention"], "standard")
         self.assertEqual(result["message_id"], f"{'64' * 32}:False:Here it is")
 
@@ -114,6 +116,24 @@ class GeneratedAttachmentTests(unittest.TestCase):
         with patch.object(policy, "get_conversation", return_value=""):
             with self.assertRaisesRegex(RuntimeError, "authenticated Taskify conversation"):
                 tools.send_attachment(str(self.file))
+
+    def test_registered_handler_returns_json_string_not_dict(self):
+        registered = []
+        ctx = types.SimpleNamespace(register_tool=lambda **kwargs: registered.append(kwargs))
+        tools.register_attachment_tool(ctx)
+        proxy = types.SimpleNamespace(
+            send_attachment=lambda *args: _Result(message_id="tool-result-message"),
+        )
+        with patch.object(policy, "get_conversation", return_value="ab" * 32), \
+             patch.object(policy, "approval_proxy", return_value=proxy):
+            raw = registered[0]["handler"]({"file_path": str(self.file)})
+        self.assertIsInstance(raw, str)
+        self.assertEqual(json.loads(raw), {
+            "ok": True,
+            "message_id": "tool-result-message",
+            "file_name": "generated.png",
+            "retention": "standard",
+        })
 
     def test_register_tool_exposes_only_safe_inputs(self):
         registered = []

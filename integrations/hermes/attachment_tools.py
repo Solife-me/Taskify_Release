@@ -9,6 +9,7 @@ construct a kind-15 event itself.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -81,8 +82,8 @@ def _validated_path(raw: Any) -> Path:
 
 
 def send_attachment(file_path: str, caption: str = "", protected: bool = False,
-                    **kwargs) -> dict:
-    """Send one local file in the authenticated Nostr conversation of this turn."""
+                    **kwargs) -> str:
+    """Send one local file and return Hermes' required JSON-string tool result."""
     if not isinstance(protected, bool):
         raise ValueError("protected must be true or false")
     path = _validated_path(file_path)
@@ -98,12 +99,12 @@ def send_attachment(file_path: str, caption: str = "", protected: bool = False,
     )
     if not getattr(result, "success", False):
         raise RuntimeError(getattr(result, "error", None) or "The attachment was not delivered")
-    return {
+    return json.dumps({
         "ok": True,
         "message_id": getattr(result, "message_id", None),
         "file_name": path.name,
         "retention": "protected" if protected else "standard",
-    }
+    }, ensure_ascii=False, separators=(",", ":"))
 
 
 def register_attachment_tool(ctx) -> None:
