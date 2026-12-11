@@ -15,6 +15,7 @@ which asyncio.to_thread propagates into the tool-call thread where hooks run.
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import hashlib
 import json

@@ -29,7 +29,7 @@ for module_name, attributes in {
     "gateway.platforms.base": {
         "BasePlatformAdapter": type("BasePlatformAdapter", (), {}),
         "MessageEvent": type("MessageEvent", (), {}),
-        "MessageType": type("MessageType", (), {"VOICE": "voice", "PHOTO": "photo", "DOCUMENT": "document"}),
+        "MessageType": type("MessageType", (), {"TEXT": "text", "VOICE": "voice", "PHOTO": "photo", "DOCUMENT": "document"}),
         "SendResult": type("SendResult", (), {"__init__": lambda self, **kw: self.__dict__.update(kw)}),
     },
     "agent": {},
@@ -124,6 +124,67 @@ class GeneratedAttachmentTests(unittest.TestCase):
         self.assertEqual(set(properties), {"file_path", "caption", "protected"})
         self.assertNotIn("chat_id", properties)
         self.assertNotIn("nsec", properties)
+
+
+class ApprovalProxyRuntimeTests(unittest.TestCase):
+    def test_attachment_and_owner_notification_run_on_gateway_loop(self):
+        import asyncio
+        import threading
+
+        loop = asyncio.new_event_loop()
+        loop_ready = threading.Event()
+        delivered = threading.Event()
+        calls = []
+
+        def run_loop():
+            asyncio.set_event_loop(loop)
+            loop.call_soon(loop_ready.set)
+            loop.run_forever()
+
+        thread = threading.Thread(target=run_loop, daemon=True)
+        thread.start()
+        self.assertTrue(loop_ready.wait(2))
+
+        async def attachment_fn(conversation, path, caption, protected):
+            calls.append(("attachment", conversation, path, caption, protected))
+            return _Result(message_id="file-message")
+
+        async def request_fn(owner, record):
+            calls.append(("request", owner, record["id"]))
+            delivered.set()
+
+        async def text_fn(owner, text):
+            calls.append(("text", owner, text))
+
+        proxy = policy.ApprovalProxy()
+        proxy.bind(
+            loop,
+            text_fn,
+            lambda: "cd" * 32,
+            request_fn=request_fn,
+            attachment_fn=attachment_fn,
+        )
+        try:
+            result = proxy.send_attachment(
+                "ab" * 32, "/tmp/generated.png", "Generated image", True,
+            )
+            self.assertEqual(result.message_id, "file-message")
+            proxy.notify_request({
+                "id": "1234",
+                "actor": "ab" * 32,
+                "tool": "send_attachment",
+            })
+            self.assertTrue(delivered.wait(2))
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(2)
+            loop.close()
+
+        self.assertIn(
+            ("attachment", "ab" * 32, "/tmp/generated.png", "Generated image", True),
+            calls,
+        )
+        self.assertIn(("request", "cd" * 32, "1234"), calls)
 
 
 class AttachmentApprovalIntegrationTests(unittest.TestCase):
