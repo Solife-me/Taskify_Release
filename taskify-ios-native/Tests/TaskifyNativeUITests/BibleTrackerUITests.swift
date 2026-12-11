@@ -100,17 +100,21 @@ final class BibleTrackerUITests: XCTestCase {
         attach(app, name: "bible-03-verse-editor-opened")
 
         let verse1 = app.buttons["1"]
-        if verse1.waitForExistence(timeout: 3) {
-            verse1.tap()
+        XCTAssertTrue(verse1.waitForExistence(timeout: 3))
+        verse1.tap()
+        app.buttons["6"].tap()
+        for verse in 1...6 {
+            XCTAssertTrue(app.buttons["\(verse)"].isSelected)
         }
-        let verse2 = app.buttons["2"]
-        if verse2.waitForExistence(timeout: 3) {
-            verse2.tap()
-        }
+        XCTAssertFalse(app.buttons["7"].isSelected)
+
+        app.buttons["3"].tap()
+        XCTAssertFalse(app.buttons["3"].isSelected)
         attach(app, name: "bible-04-verses-selected")
 
         app.buttons["Done"].tap()
         XCTAssertTrue(chapter2.waitForExistence(timeout: 5))
+        XCTAssertEqual(chapter2.value as? String, "5 of 25 verses read")
         attach(app, name: "bible-05-back-to-tracker-partial-chapter")
 
         // Collapse Genesis, then fully complete Ruth (4 short chapters).

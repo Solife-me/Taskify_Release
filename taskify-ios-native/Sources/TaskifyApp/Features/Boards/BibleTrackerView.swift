@@ -455,11 +455,14 @@ private struct BibleBookRow: View {
 
                     LazyVGrid(columns: columns, spacing: 6) {
                         ForEach(1...book.chapterCount, id: \.self) { chapter in
+                            let verseCount = book.verseCount(forChapter: chapter) ?? BibleCatalog.maxVersesInAnyChapter
+                            let versesRead = store.verses(bookID: book.id, chapter: chapter)
+                                .lazy.filter { (1...verseCount).contains($0) }.count
                             ChapterButton(
                                 chapter: chapter,
                                 isRead: chaptersRead.contains(chapter),
-                                hasPartialVerses: !store.verses(bookID: book.id, chapter: chapter).isEmpty
-                                    && !chaptersRead.contains(chapter)
+                                versesRead: versesRead,
+                                verseCount: verseCount
                             ) {
                                 withAnimation(.snappy) { store.toggleChapter(bookID: book.id, chapter: chapter) }
                             } onLongPress: {
@@ -479,9 +482,20 @@ private struct BibleBookRow: View {
 private struct ChapterButton: View {
     let chapter: Int
     let isRead: Bool
-    let hasPartialVerses: Bool
+    let versesRead: Int
+    let verseCount: Int
     let onTap: () -> Void
     let onLongPress: () -> Void
+
+    private let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    private let height: CGFloat = 36
+    private var hasVerseProgress: Bool { !isRead && versesRead > 0 }
+
+    private var readingStatus: Text {
+        if isRead { return Text("Read") }
+        if hasVerseProgress { return Text("\(versesRead) of \(verseCount) verses read") }
+        return Text("Unread")
+    }
 
     // A plain SwiftUI `Button` combined with `.onLongPressGesture` is unreliable: the Button's
     // own gesture recognizer wins and a long press just fires the regular tap action. A raw
@@ -496,18 +510,23 @@ private struct ChapterButton: View {
         Text("\(chapter)")
             .scaledFont(size: 13, weight: .semibold)
             .foregroundStyle(isRead ? .white : TaskifyTheme.primaryText)
-            .frame(width: 42, height: 36)
-            .background(
-                isRead ? TaskifyTheme.accent : TaskifyTheme.raisedFill,
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
+            .frame(width: 42, height: height)
+            .background {
+                ZStack(alignment: .bottom) {
+                    isRead ? TaskifyTheme.accent : TaskifyTheme.raisedFill
+                    if hasVerseProgress {
+                        TaskifyTheme.accent.opacity(0.72)
+                            .frame(height: height * CGFloat(versesRead) / CGFloat(verseCount))
+                    }
+                }
+                .clipShape(shape)
+            }
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(hasPartialVerses ? TaskifyTheme.accent : .clear, lineWidth: 2)
+                shape.stroke(hasVerseProgress ? TaskifyTheme.accent : .clear, lineWidth: 2)
             )
             .scaleEffect(isPressing ? 0.9 : 1)
             .animation(.easeOut(duration: 0.12), value: isPressing)
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(shape)
             .onTapGesture(perform: onTap)
             .onLongPressGesture(
                 minimumDuration: 0.45,
@@ -520,7 +539,7 @@ private struct ChapterButton: View {
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("Chapter \(chapter)")
-            .accessibilityValue(isRead ? "Read" : (hasPartialVerses ? "Partially read" : "Unread"))
+            .accessibilityValue(readingStatus)
             .accessibilityHint("Touch and hold to select specific verses")
             .accessibilityAction { onTap() }
     }
@@ -533,6 +552,7 @@ private struct VerseEditorSheet: View {
     let chapter: Int
 
     @State private var selection: Set<Int>
+    @State private var rangeStart: Int?
 
     init(store: BibleTrackerStore, bookID: String, chapter: Int) {
         self.store = store
@@ -551,44 +571,58 @@ private struct VerseEditorSheet: View {
 
     private let columns = [GridItem(.adaptive(minimum: 44), spacing: 6)]
 
+    private func selectVerse(_ verse: Int) {
+        if selection.remove(verse) != nil {
+            rangeStart = nil
+        } else if let start = rangeStart {
+            selection.formUnion(min(start, verse)...max(start, verse))
+            rangeStart = nil
+        } else {
+            selection.insert(verse)
+            rangeStart = verse
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Select the verses you've read. This tracks progress within the chapter without marking it fully read.")
+                    Text("Tap the first and last unread verses to select a range. Tap a selected verse to unmark it.")
                         .font(.caption)
                         .foregroundStyle(TaskifyTheme.secondaryText)
 
                     HStack(spacing: 10) {
-                        Button("Select All") { selection = Set(1...verseCount) }
-                            .buttonStyle(.bordered)
-                        Button("Clear") { selection = [] }
-                            .buttonStyle(.bordered)
+                        Button("Select All") {
+                            selection = Set(1...verseCount)
+                            rangeStart = nil
+                        }
+                        .buttonStyle(.bordered)
+                        Button("Clear") {
+                            selection = []
+                            rangeStart = nil
+                        }
+                        .buttonStyle(.bordered)
                         Spacer()
                     }
                     .font(.caption.weight(.semibold))
 
                     LazyVGrid(columns: columns, spacing: 6) {
                         ForEach(1...verseCount, id: \.self) { verse in
+                            let isSelected = selection.contains(verse)
+                            let isRangeStart = verse == rangeStart
+                            let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
                             Button {
-                                withAnimation(.snappy) {
-                                    if selection.contains(verse) {
-                                        selection.remove(verse)
-                                    } else {
-                                        selection.insert(verse)
-                                    }
-                                }
+                                withAnimation(.snappy) { selectVerse(verse) }
                             } label: {
                                 Text("\(verse)")
                                     .scaledFont(size: 12, weight: .semibold)
-                                    .foregroundStyle(selection.contains(verse) ? .white : TaskifyTheme.primaryText)
+                                    .foregroundStyle(isSelected ? .white : TaskifyTheme.primaryText)
                                     .frame(width: 44, height: 36)
-                                    .background(
-                                        selection.contains(verse) ? TaskifyTheme.accent : TaskifyTheme.raisedFill,
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
+                                    .background(isSelected ? TaskifyTheme.accent : TaskifyTheme.raisedFill, in: shape)
+                                    .overlay(shape.strokeBorder(isRangeStart ? .white.opacity(0.8) : .clear, lineWidth: 2))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
                 }
