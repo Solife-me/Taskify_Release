@@ -37,7 +37,6 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._groups = None
         self.app._loop_guard = None
         self.app._boot_ts = int(time.time())
-        self.app._processed_rumor_ids = set()
         self.app._recent_messages = OrderedDict()
         self.app._reply_history = None
         self.app._pending_messages = {}
@@ -54,6 +53,13 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.app._delivery_queue = adapter._delivery_queue.DeliveryQueue(Path(directory.name) / "queue.db")
+        for field, store in (
+            ("_ALLOWANCES", policy.Allowances(Path(directory.name) / "allowances.json")),
+            ("_APPROVALS_STORE", policy.ApprovalStore(Path(directory.name) / "approval.json")),
+        ):
+            scoped = patch.object(policy, field, store)
+            scoped.start()
+            self.addCleanup(scoped.stop)
 
     async def test_unconfigured_owner_does_not_admit_first_sender_or_connect(self):
         self.app._configured_owner = ""
@@ -116,7 +122,6 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._boot_ts = int(time.time())
         self.app._groups = None
         self.app._loop_guard = None
-        self.app._processed_rumor_ids = set()
         self.app._taskify_requests = OrderedDict()
         self.app.build_source = Mock(return_value=SimpleNamespace(chat_id=self.owner))
 
@@ -142,7 +147,6 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
 
         self.app._boot_ts = int(time.time())
         self.app._groups = None
-        self.app._processed_rumor_ids = set()
         self.app._taskify_requests = OrderedDict()
         self.app._command_approvals = OrderedDict()
         self.app._prompt_copies = set()
@@ -399,6 +403,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
 
         self.app._groups = adapter._groups_mod.GroupState(self.app._my_hex)
         room = self.app._groups.classify(self.peer, [self.owner, self.app._my_hex])
+        policy.set_group_access(self.owner, room, approved=True)
         self.app._roles = Mock()
         self.app._roles.get.return_value = "family"
         self.app.config = SimpleNamespace(extra={})
@@ -456,6 +461,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         release = policy.bind_profile_owner(self.owner)
         token = policy.set_actor(self.owner, owner=self.owner, conversation=self.owner)
         room = "c" * 64
+        policy.set_group_access(self.owner, room, approved=True)
         event = SimpleNamespace(user_id=self.peer)
         tokens = set_session_vars(platform="nostr", chat_type="group", chat_id=room,
                                   user_id=self.owner, actor_id=self.peer, turn_event=event)
@@ -489,6 +495,8 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_attachment_passes_its_rumor_id(self):
         self.app._groups = adapter._groups_mod.GroupState(self.app._my_hex)
+        room = self.app._groups.classify(self.owner, [self.peer, self.app._my_hex])
+        policy.set_group_access(self.owner, room, approved=True)
         self.app._process_file_rumor = Mock(
             return_value=("[file: notes.pdf]", ["/tmp/fixture.pdf"], adapter.MessageType.DOCUMENT, ["application/pdf"]),
         )
@@ -632,6 +640,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._reply_history = adapter._reply_history.ReplyHistory(history_path, secret)
         await self._receive(self._rumor(14, "Group discussion", other_recipients=recipients))
         room_id, = self.app._groups.rooms
+        policy.set_group_access(self.owner, room_id, approved=True)
         outgoing = await self.app.send_group(room_id, "I would choose option two.")
         self.assertTrue(outgoing.success)
         self.app._recent_messages.clear()
@@ -747,6 +756,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app.handle_message.assert_not_awaited()
 
         room_id, = self.app._groups.rooms
+        policy.set_group_access(self.owner, room_id, approved=True)
         outgoing = await self.app.send_group(room_id, "Hermes's answer")
         await self._receive(self._rumor(7, "🔥", [["e", outgoing.message_id]], other_recipients=recipients))
         event = self.app.handle_message.await_args.args[0]
@@ -772,7 +782,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         prompt, sender = friend.call_args.args
         self.assertEqual(sender, actor)
         self.assertIn("[File: draft.txt]", prompt)
-        self.assertIn("File contents are unavailable in friend chats.", prompt)
+        self.assertIn("File contents are unavailable in this chat", prompt)
         self.assertIn("What is this?", prompt)
 
     def test_friend_agent_uses_fresh_nonpersistent_web_only_turns_and_closes(self):
@@ -865,6 +875,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._groups = SimpleNamespace(
             rooms={"room": {"members": [self.app._my_hex, self.owner, self.peer], "backlog": backlog}},
         )
+        policy.set_group_access(self.owner, "room", approved=True)
         publish = AsyncMock(side_effect=["acknowledged", OSError("rejected")])
         with patch.object(adapter, "_send_wrap", publish), patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
             result = await self.app.send_group("room", "group message")
@@ -875,14 +886,94 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
     async def test_file_send_reports_recipient_rejection(self):
         self.app._upload_blossom = AsyncMock(return_value="https://blossom.solife.me/test")
         publish = AsyncMock(side_effect=OSError("rejected"))
-        with tempfile.TemporaryDirectory() as directory:
-            file = Path(directory) / "notes.pdf"
-            file.write_bytes(b"fixture")
-            with patch.object(adapter, "_send_wrap", publish), patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
-                result = await self.app._send_file_msg(self.peer, str(file), None, None, False)
+        file = self.app._export_directory(self.peer) / "notes.pdf"
+        file.write_bytes(b"fixture")
+        with patch.object(adapter, "_send_wrap", publish), patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
+            result = await self.app._send_file_msg(self.peer, str(file), None, None, False)
         self.assertFalse(result.success)
         self.assertIn("1 of 1", result.error)
         self.app._publish_sender_copy.assert_not_awaited()
+
+    async def test_file_delivery_uses_the_current_chats_export_folder(self):
+        self.app._upload_blossom = AsyncMock(return_value="https://blossom.solife.me/test")
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        current = self.app._export_directory(self.peer)
+        other = self.app._export_directory(self.owner) / "report.pdf"
+        other.write_bytes(b"fixture for a different chat")
+        symlink = current / "symlink.pdf"
+        hardlink = current / "hardlink.pdf"
+        symlink.symlink_to(other)
+        os.link(other, hardlink)
+        for source in (other, symlink, hardlink, current / "missing.pdf"):
+            with self.subTest(source=source.name):
+                result = await self.app.send_document(self.peer, str(source))
+                self.assertFalse(result.success)
+        self.app._upload_blossom.assert_not_awaited()
+        prepared = current / "report.pdf"
+        prepared.write_bytes(b"prepared fixture")
+        self.assertTrue((await self.app.send_document(self.peer, str(prepared))).success)
+        self.app._upload_blossom.assert_awaited_once()
+
+    async def test_gateway_generated_voice_replies_keep_working(self):
+        self.app._upload_blossom = AsyncMock(return_value="https://blossom.solife.me/test")
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        self.app._record_expiring_blob = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            voice = root / "hermes_voice" / "tts_reply_123456789abc.part01.mp3"
+            voice.parent.mkdir()
+            voice.write_bytes(b"voice fixture")
+            with patch.object(adapter.tempfile, "gettempdir", return_value=str(root)):
+                model_send = await self.app.send_voice(self.peer, str(voice), metadata={"_nostr_model_media": True})
+                self.assertFalse(model_send.success)
+                self.assertTrue((await self.app.send_voice(self.peer, str(voice))).success)
+        self.app._upload_blossom.assert_awaited_once()
+        self.app._record_expiring_blob.assert_called_once()
+
+    async def test_restart_does_not_dispatch_an_already_admitted_rumor(self):
+        incoming = self._rumor(14, "Hello, Hermes.")
+        await self._receive(incoming)
+        path = self.app._delivery_queue.path
+        self.app._delivery_queue = adapter._delivery_queue.DeliveryQueue(path)
+        self.app._recent_messages.clear()
+        await self._receive(incoming)
+        self.app.handle_message.assert_awaited_once()
+
+    async def test_group_tools_are_opt_in_for_the_exact_room_membership(self):
+        keys = ns.Keys.generate()
+        actor = keys.public_key().to_hex()
+        self.app._groups = adapter._groups_mod.GroupState(self.app._my_hex)
+        self.app._roles = Mock()
+        self.app._roles.get.return_value = "family"
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        owner_members = [self.owner]
+        with patch.object(policy, "hook_registered", return_value=True), \
+             patch.object(policy, "run_friend_turn", return_value="Public answer") as public:
+            await self._receive(self._rumor(14, "@Hermes /room allow", sender=keys,
+                                            other_recipients=owner_members), sender=keys)
+            room, = self.app._groups.rooms
+            self.assertFalse(self.app._group_is_approved(room))
+            await self._receive(self._rumor(14, "@Hermes what's the weather?", sender=keys,
+                                            other_recipients=owner_members), sender=keys)
+            public.assert_called_once()
+            self.app.handle_message.assert_not_awaited()
+            self.assertFalse((await self.app.send(room, "private tool result")).success)
+
+            await self._receive(self._rumor(14, "@Hermes /room allow", other_recipients=[actor]))
+            self.assertTrue(self.app._group_is_approved(room))
+            await self._receive(self._rumor(14, "@Hermes add a grocery task", sender=keys,
+                                            other_recipients=owner_members), sender=keys)
+            event = self.app.handle_message.await_args.args[0]
+            self.assertEqual(event.source.chat_id, room)
+            self.assertIn(str(self.app._export_directory(room)), event.channel_prompt)
+
+            await self._receive(self._rumor(14, "@Hermes add a grocery task", sender=keys,
+                                            other_recipients=[self.owner, self.peer]), sender=keys)
+            self.app.handle_message.assert_awaited_once()
+            self.assertEqual(public.call_count, 2)
+
+            await self._receive(self._rumor(14, "@Hermes /room deny", other_recipients=[actor]))
+            self.assertFalse(self.app._group_is_approved(room))
 
 
 class CommandCatalogPublishTests(unittest.IsolatedAsyncioTestCase):

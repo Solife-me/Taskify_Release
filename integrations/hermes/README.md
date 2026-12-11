@@ -18,7 +18,8 @@ fallback) over operator-approved routes, with configurable fallback relays.
 | `groups.py` | Group-chat (Taskify room) handling |
 | `loop_guard.py` | Prevents agent-to-agent reply loops |
 | `network_policy.py` | Approved relay routes and pinned HTTPS downloads |
-| `delivery_queue.py` | Durable per-recipient relay acknowledgements and retries |
+| `delivery_queue.py` | Durable delivery retries and inbound replay receipts |
+| `attachment_exports.py` | File delivery from a chat's private attachment folder |
 | `reply_history.py` | Encrypted cache of recent reply and reaction targets |
 | `relay_pow.py` | NIP-13 proof-of-work for relays that require it |
 | `audiobook_requests.py` | Audiobook-request DM flow |
@@ -48,8 +49,8 @@ fallback) over operator-approved routes, with configurable fallback relays.
      including any non-default port. The endpoint needs a trusted TLS certificate for its hostname.
      Public download origins still reject private IPs. Redirects remain disabled.
    - `NOSTR_DM_HOME_CHANNEL` / `NOSTR_DM_HOME_CHANNEL_NAME` — cron delivery target.
-   - `NOSTR_DM_ROLES` — `npub=family,npub=friend` seed roles (persisted to
-     `~/.hermes/nostr_roles.json`; `/role` DM commands update that file).
+   - `NOSTR_DM_ROLES` — `npub=family,npub=friend` initial roles for new accounts.
+     Saved assignments and removals take precedence over these defaults.
 4. Restart the gateway after installing or upgrading so it uses the new adapter
    and republishes its command catalog.
 
@@ -89,8 +90,8 @@ To give a family member the owner's tool access, send this once from the owner's
 ```
 
 This applies to all enabled tools, including terminal, file changes, automation,
-and connected services, in their DMs and in group turns Hermes can attribute to
-them. Their chat still uses the family command menu and role permissions. The
+and connected services, in their DMs and in approved group turns Hermes can
+attribute to them. Their chat still uses the family command menu and role permissions. The
 plugin skips family tool approvals for that account. Native Hermes and connector
 approval policies still apply, and native command approval prompts for their work
 go to the configured owner. Revoke the grant with
@@ -99,6 +100,16 @@ go to the configured owner. Revoke the grant with
 The friend role provides a fresh, web-only agent turn with the referenced message
 when available. Friend chats can use `/commands` and `/whoami`.
 Restricted senders are refused if role enforcement is unavailable.
+
+## Group access
+
+Groups can ask Hermes questions and use public web research. For personal files,
+Nextcloud, or other private work, open a direct chat with Hermes. The owner can
+give a group access to private tools with `@Hermes /room allow` in that group.
+Use `@Hermes /room deny` to close that access or `@Hermes /room` to check its status.
+Approval covers the exact member set. Changing members creates a new room that
+starts with public web access. Everyone in an approved room can see its replies
+and attachments, so review the member list before approving it.
 
 ## Approval, delivery, and attachments
 
@@ -160,16 +171,23 @@ stay out of this cache. It starts filling as the updated plugin sees messages.
 
 ## Sending generated files
 
-Hermes exposes a `send_attachment` tool to the agent. Give it the absolute local path of a completed
-image, document, audio file, or video. The plugin encrypts the file, uploads it to
-`https://blossom.solife.me`, and sends the Taskify kind-15 file message in the current authenticated
-conversation. The agent does not need a chat ID or any Nostr event construction.
+Ask Hermes to create and attach the file in your chat. Hermes receives a private
+attachment folder for that chat and prepares the finished file there before calling
+`send_attachment`. The tool accepts an absolute path to a regular file in that folder.
+Files downloaded or generated elsewhere can be copied into the folder as part of
+the request. The plugin encrypts the file, uploads it to `https://blossom.solife.me`,
+and sends the Taskify kind-15 file message back to the same chat.
 
-The upload uses Blossom's standard retention policy by default. Set `protected=true` on the tool only
-when you explicitly want protected retention. For family users, each upload needs owner approval once
-because the tool publishes to an external storage service. Friend users cannot use it. If the file
-message fails after the blob upload, the tool returns the error so the agent can report it instead of
-claiming a file was attached.
+The upload uses Blossom's standard retention policy by default. Set `protected=true`
+to request protected retention. Family members with `all-tools` can attach prepared
+files without owner approval. Other family members use the one-time approval flow.
+Hermes reports an attachment delivery failure if the upload or relay delivery fails.
+
+The gateway records authenticated message IDs before dispatch so relay redelivery
+after a restart cannot repeat a previously accepted command. If the gateway stops
+mid-request and no result arrives, check the operation before sending a new request.
+When upgrading from older versions, the gateway discards queued group copies whose
+room approval cannot be verified. Direct-message delivery retries carry over.
 
 ## Taskify command menu
 
@@ -230,7 +248,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.1.8
+version=0.1.9
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

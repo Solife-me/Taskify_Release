@@ -314,6 +314,20 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertEqual(self._gate(FAMILY, "write_file", args)["action"], "block")
         self.assertEqual(self._gate(FAMILY, "terminal", {"command": "ls"})["action"], "block")
 
+    def test_removed_family_role_stays_removed_when_environment_seeds_reload(self):
+        self._gate(FAMILY, "terminal", {"command": "ls"})
+        policy._allowances().set(FAMILY, "all-tools", granted=True)
+
+        self.assertIn("Removed", policy.parse_role_command(f"/role remove {FAMILY}", OWNER, OWNER))
+        policy._STORE = policy.RoleStore(policy.ROLES_FILE)
+        self.assertFalse(policy._store().set(FAMILY, "family", seed=True))
+        self.assertIsNone(policy._store().get(FAMILY))
+        self.assertEqual(policy._approval_store().pending(), [])
+
+        self.assertIn("family access", policy.parse_role_command(f"/role family {FAMILY}", OWNER, OWNER))
+        self.assertFalse(policy._allowances().has(FAMILY, "all-tools"))
+        self.assertEqual(self._gate(FAMILY, "terminal")["action"], "block")
+
     def test_media_tool_needs_a_one_time_approval_even_with_a_standing_allowance(self):
         tool = "image_generate"
         args = {"prompt": "A landscape"}

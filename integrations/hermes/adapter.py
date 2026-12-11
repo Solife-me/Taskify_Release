@@ -32,6 +32,7 @@ from collections import OrderedDict
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from datetime import timedelta
 from typing import Any, Dict, List, NamedTuple, Optional
+from urllib.parse import unquote, urlsplit
 
 try:
     import nostr_sdk as ns
@@ -114,6 +115,7 @@ else:
     _loop_guard_mod = None
 
 try:
+    from . import attachment_exports as _attachment_exports
     from . import delivery_queue as _delivery_queue
     from . import network_policy as _network
     from . import reply_history as _reply_history
@@ -129,6 +131,7 @@ except ImportError:  # adapter also loads as a loose module in older Hermes rele
         spec.loader.exec_module(module)
         return module
 
+    _attachment_exports = _load_sibling("attachment_exports")
     _delivery_queue = _load_sibling("delivery_queue")
     _network = _load_sibling("network_policy")
     _reply_history = _load_sibling("reply_history")
@@ -151,6 +154,7 @@ COMMAND_CONNECT_TIMEOUT = 8
 COMMAND_SEND_TIMEOUT = 12
 REPLY_TEXT_LIMIT = 6000
 MAX_PENDING_MESSAGES = 128
+_AUTO_VOICE_NAME = re.compile(r"tts_reply_[0-9a-f]{12}(?:\.(?:part|chunk)[0-9]+)?\.(?:mp3|ogg|opus|wav|m4a)")
 
 
 class _InboundMessage(NamedTuple):
@@ -239,7 +243,7 @@ def _to_mp3(path: str, bitrate: str = "64k") -> Optional[str]:
         tmpdir = tempfile.mkdtemp(prefix="nostr_mp3_")
         out = os.path.join(tmpdir, f"{stem}.mp3")
         proc = subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", path,
+            ["ffmpeg", "-v", "error", "-y", "-f", "wav", "-i", path,
              "-codec:a", "libmp3lame", "-b:a", bitrate,
              "-ar", "24000", "-ac", "1", out],
             capture_output=True, text=True, timeout=180,
@@ -257,6 +261,22 @@ def _to_mp3(path: str, bitrate: str = "64k") -> Optional[str]:
             pass
         return None
     return out
+
+
+def _compact_voice(payload: bytes, name: str) -> tuple[bytes, str]:
+    if payload[:4] != b"RIFF" or payload[8:12] != b"WAVE":
+        return payload, name
+    with tempfile.TemporaryDirectory(prefix="nostr_voice_") as directory:
+        wave = Path(directory) / "voice.wav"
+        wave.write_bytes(payload)
+        compressed = _to_mp3(str(wave))
+    if compressed is None:
+        return payload, name
+    try:
+        return Path(compressed).read_bytes(), f"{Path(name).stem}.mp3"
+    finally:
+        Path(compressed).unlink(missing_ok=True)
+        Path(compressed).parent.rmdir()
 
 
 def _get_scoped_secret(name, default=None):
@@ -436,13 +456,16 @@ def _outbox_for(bot_pubkey):
     return _delivery_queue.DeliveryQueue(directory / "deliveries.sqlite3")
 
 
-async def _attempt_queued_delivery(queue, signer, key, relays):
+async def _attempt_queued_delivery(queue, signer, key, relays, *, room_allowed=None):
     claim = await asyncio.to_thread(queue.claim, key)
     if claim is None:
         return await asyncio.to_thread(queue.acknowledged, key)
-    event, attempts, lease = claim
+    event, attempts, lease, room = claim
     accepted = False
     try:
+        if room and (not room_allowed or not room_allowed(room)):
+            await asyncio.to_thread(queue.discard_room, room)
+            return False
         wrap = ns.Event.from_json(event)
         await asyncio.wait_for(_send_wrap(signer, wrap, relays), timeout=45)
         accepted = True
@@ -521,8 +544,6 @@ class NostrDmAdapter(BasePlatformAdapter):
         self._pending_messages = {}
         self._pending_files = {}
         self._release_profile_owner = None
-        self._processed_rumor_ids: set = set()
-        self._seen_wrap_ids: set = set()
         self._inbox_relay_cache: Dict[str, List[str]] = {}
         self._inbox_cache_ts: Dict[str, float] = {}
         self._boot_ts = int(time.time())
@@ -540,7 +561,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                     pair = pair.strip()
                     if "=" in pair:
                         pk, role = pair.split("=", 1)
-                        self._roles.set(_normalize_pubkey_hex(pk), role.strip().lower())
+                        self._roles.set(_normalize_pubkey_hex(pk), role.strip().lower(), seed=True)
                 log.info("[nostr-dm] role policy active (%d restricted users)", len(self._roles.all_non_owner()))
             except Exception as e:
                 log.warning("[nostr-dm] role policy disabled: %s", e)
@@ -686,7 +707,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                 def _post_group(room_id: str, text: str):
                     return self.send_group(room_id, text[:MAX_MESSAGE_LENGTH])
                 def _is_known_room(cid: str):
-                    return self._groups.rooms.get(cid) if self._groups else None
+                    return self._group_is_approved(cid)
                 approval_proxy = _role_policy.ApprovalProxy()
                 async def _send_attachment(conversation, path, caption, protected):
                     room_id = (conversation or "").strip().lower()
@@ -898,7 +919,8 @@ class NostrDmAdapter(BasePlatformAdapter):
         # freshness gate: relays replay old wraps on reconnect; we only
         # dispatch DMs newer than our boot minus a small clock skew
         rumor_ts = rumor.created_at().as_secs()
-        if rumor_ts < self._boot_ts - 120:
+        now = time.time()
+        if not max(self._boot_ts - 120, now - _delivery_queue.RETENTION_SECONDS) <= rumor_ts <= now + 120:
             log.info("[nostr-dm] skipping stale wrap (age %ds) from %s…", int(time.time()) - rumor_ts, sender[:12])
             return
         role = self._sender_role(sender)
@@ -916,9 +938,8 @@ class NostrDmAdapter(BasePlatformAdapter):
         rid = rumor_id.to_hex()
         if rid != calculated_id.to_hex():
             return
-        if rid in self._processed_rumor_ids:
+        if not await asyncio.to_thread(self._delivery_queue.claim_inbound, rid):
             return
-        self._processed_rumor_ids.add(rid)
         room_id = None
         if _groups_mod is not None and _groups_mod.is_group_rumor(sender, recipients):
             if self._groups is None or len(set(recipients) | {sender}) > _groups_mod.MAX_GROUP_MEMBERS:
@@ -1165,6 +1186,9 @@ class NostrDmAdapter(BasePlatformAdapter):
         control_text = text if message.kind == 14 and not explicit else ""
         command_event = MessageEvent(text=control_text)
         command = command_event.is_command()
+        if room and command and command_event.get_command() == "room":
+            await self._handle_group_access(room_id, sender, command_event.get_command_args(), rid)
+            return ()
         if role in ("family", "friend") and command:
             name, args = command_event.get_command(), command_event.get_command_args().strip()
             canonical = _role_policy.FAMILY_DM_CANONICAL.get(name)
@@ -1180,7 +1204,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             if not allowed:
                 if room:
                     await self.send_group(room_id, "Open a direct chat with Hermes and send /commands.",
-                                          reply_to=rid)
+                                          reply_to=rid, public=True)
                 else:
                     await self.send(sender, "This command is unavailable for your role. Send /commands.",
                                     reply_to=rid, link_reply=True)
@@ -1201,12 +1225,15 @@ class NostrDmAdapter(BasePlatformAdapter):
                      "The current sender is " + sender_name + ".]")
         if message.kind == 15:
             files = [message]
-        if role == "friend":
+        public_room = bool(room) and not self._group_is_approved(room_id)
+        if role == "friend" or public_room:
             if files:
-                text += "\n[File contents are unavailable in friend chats.]"
+                text += "\n[File contents are unavailable in this chat.]"
             if target:
                 author = target["reply_to_author_name"] or "unknown sender"
                 text = f"[Referenced message from {author}]\n{target['reply_to_text']}\n\n{text}"
+            if public_room and role != "friend":
+                text += "\n[This group can use public web research. For files or personal work, suggest a direct chat with Hermes.]"
             await self._reply_as_friend(sender, text, room_id=room_id, reply_to=rid)
             return tuple(file.rumor_id for file in files)
 
@@ -1253,6 +1280,8 @@ class NostrDmAdapter(BasePlatformAdapter):
         # contain gateway-looking syntax. Group turns retain their mention semantics.
         event.allow_gateway_control = (message.kind == 14 and not explicit and not room
                                        and (role == "owner" or command))
+        if not command:
+            event.channel_prompt = self._attachment_prompt(chat_id)
         if hasattr(event, "media_filenames"):
             event.media_filenames = media_names
         if hasattr(event, "media_text_inlined"):
@@ -1328,10 +1357,17 @@ class NostrDmAdapter(BasePlatformAdapter):
         binding = self._command_approvals.get((sender, parent))
         if binding is None:
             return "This command approval is no longer pending."
-        session_key, request_id, choices = binding
+        session_key, request_id, choices, requester, room, full_access = binding
         choice = COMMAND_APPROVAL_DECISIONS[decision]
         if choice not in choices:
             return "This approval prompt does not offer that decision."
+        if choice != "deny" and (
+            requester and self._sender_role(requester) != "family"
+            or full_access and not _role_policy.has_all_tools_allowance(requester)
+            or room and not self._group_is_approved(room)
+        ):
+            self._command_approvals.pop((sender, parent), None)
+            return "Access changed after this approval was requested. Ask Hermes to start a new request."
         try:
             from tools.approval import resolve_gateway_approval_card
         except ImportError:
@@ -1360,7 +1396,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             _role_policy.reset_actor(token)
         reply = reply or "(no reply)"
         if room_id:
-            await self.send_group(room_id, reply, reply_to=reply_to)
+            await self.send_group(room_id, reply, reply_to=reply_to, public=True)
         else:
             for offset in range(0, len(reply), MAX_MESSAGE_LENGTH):
                 await self.send(sender, reply[offset:offset + MAX_MESSAGE_LENGTH],
@@ -1507,6 +1543,29 @@ class NostrDmAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
     # group chat handling (NIP-17 multi-p-tag rooms, Taskify-compatible)
     # ------------------------------------------------------------------
+    def _group_is_approved(self, room_id):
+        return bool(_role_policy is not None and _role_policy.group_is_approved(self._owner_hex(), room_id))
+
+    async def _handle_group_access(self, room_id, sender, args, reply_to):
+        choice = args.strip().lower()
+        if choice in {"allow", "deny"} and sender == self._owner_hex() and _role_policy is not None:
+            try:
+                _role_policy.set_group_access(sender, room_id, approved=choice == "allow")
+                if choice == "deny":
+                    await asyncio.to_thread(self._delivery_queue.discard_room, room_id)
+                    await asyncio.to_thread(_role_policy._approval_store().revoke,
+                                            conversation=room_id, cancel_pending=True)
+            except (OSError, ValueError, TypeError, sqlite3.Error):
+                await self.send_group(room_id, "Hermes couldn't save this room's access setting.",
+                                      reply_to=reply_to, public=True)
+                return
+        if self._group_is_approved(room_id):
+            reply = "Private tools are enabled for these members. Their results are visible to everyone in this room."
+        else:
+            reply = ("This group can chat and use public web research. Use a direct chat for private work. "
+                     "The owner can enable private tools for these members with `@Hermes /room allow`.")
+        await self.send_group(room_id, reply, reply_to=reply_to, public=True)
+
     def _remember_family_prompt(self, actor, conversation, message_id, prompt):
         self._family_prompts[(actor, conversation, message_id)] = prompt[:2000]
         if len(self._family_prompts) > 512:
@@ -1528,7 +1587,7 @@ class NostrDmAdapter(BasePlatformAdapter):
         if rec.get("conversation") != conversation:
             return
         in_room = bool(room_id) and self._groups is not None and room_id in self._groups.rooms
-        if room_id and not in_room:
+        if room_id and (not in_room or not self._group_is_approved(room_id)):
             return
         # the grant is the authority, not the request: read its live budget
         grant = next((g for g in _role_policy._approval_store().grants()
@@ -1566,6 +1625,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             media_types=[],
         )
         event.allow_gateway_control = False
+        event.channel_prompt = self._attachment_prompt(conversation)
         log.info("[nostr-dm] resuming approved request %s (%s) for …%s in %s",
                  rec.get("id"), tool, actor[-8:], "room" if in_room else "DM")
         try:
@@ -1652,6 +1712,8 @@ class NostrDmAdapter(BasePlatformAdapter):
 
         choices = frozenset(prompt.choices)
         family_notice = ""
+        requester = room_id = ""
+        full_access = False
         if chat_id != owner:
             from approval.gate import list_gateway_approval_authority
 
@@ -1663,8 +1725,10 @@ class NostrDmAdapter(BasePlatformAdapter):
             ), "")
             if not requester or self._sender_role(requester) != "family":
                 return SendResult(success=False, error="No verified family requester for this approval")
+            full_access = _role_policy.has_all_tools_allowance(requester)
             if room:
-                bound = requester in room["members"] and _role_policy.has_all_tools_allowance(requester)
+                bound = requester in room["members"] and self._group_is_approved(chat_id) and full_access
+                room_id = chat_id
             else:
                 bound = requester == chat_id
             if not bound:
@@ -1704,7 +1768,7 @@ class NostrDmAdapter(BasePlatformAdapter):
 
         return await self.send(
             owner, full, metadata={"is_approval_prompt": True},
-            command_approval=(prompt.session_key, prompt.request_id, choices),
+            command_approval=(prompt.session_key, prompt.request_id, choices, requester, room_id, full_access),
         )
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
@@ -1795,7 +1859,7 @@ class NostrDmAdapter(BasePlatformAdapter):
         except Exception:
             log.warning("[nostr-dm] could not publish the sender copy")
 
-    async def _publish_multiple_recipients(self, rumor, recipients, routes=None) -> Optional[str]:
+    async def _publish_multiple_recipients(self, rumor, recipients, routes=None, *, room=None) -> Optional[str]:
         """Persist all recipient copies before sending, then report immediate acknowledgements."""
         if not recipients:
             return "There are no remote recipients for this message"
@@ -1809,11 +1873,14 @@ class NostrDmAdapter(BasePlatformAdapter):
                 continue
             wrap = await _build_recipient_wrap(self._signer, recipient, rumor, routes[recipient])
             wraps.append((recipient, wrap.as_json()))
-        await asyncio.to_thread(self._delivery_queue.enqueue, rumor_id, wraps)
+        if room and not self._group_is_approved(room):
+            return "Private replies require room approval"
+        await asyncio.to_thread(self._delivery_queue.enqueue, rumor_id, wraps, room)
         pending = 0
         for recipient in recipients:
             if not await _attempt_queued_delivery(
                 self._delivery_queue, self._signer, (rumor_id, recipient), routes[recipient],
+                room_allowed=self._group_is_approved,
             ):
                 pending += 1
         if pending < len(recipients):
@@ -1828,21 +1895,46 @@ class NostrDmAdapter(BasePlatformAdapter):
                 keys = await asyncio.to_thread(self._delivery_queue.ready)
                 for key in keys:
                     relays = await self._target_relays(key[1])
-                    await _attempt_queued_delivery(self._delivery_queue, self._signer, key, relays)
+                    await _attempt_queued_delivery(self._delivery_queue, self._signer, key, relays,
+                                                   room_allowed=self._group_is_approved)
             except Exception:
                 log.exception("[nostr-dm] delivery retry sweep failed")
             await asyncio.sleep(5)
 
     async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata=None) -> SendResult:
-        # send_image takes a URL: pass it through as a kind-14 text rumor
-        # (Taskify renders links); local files go through send_image_file.
+        if image_url.startswith("file:"):
+            uri = urlsplit(image_url)
+            if uri.netloc not in ("", "localhost"):
+                return SendResult(success=False, error="Local images must use this chat's attachment folder")
+            return await self.send_image_file(chat_id, unquote(uri.path), caption, reply_to, metadata)
         text = (caption + "\n" if caption else "") + image_url
         return await self.send(chat_id, text, reply_to=reply_to, metadata=metadata)
 
     # ------------------------------------------------------------------
     # outbound media (kind-15 file messages, Taskify/0xchat-compatible)
     # ------------------------------------------------------------------
+    def _export_directory(self, chat_id):
+        chat = _normalize_pubkey_hex(chat_id)
+        if not _taskify.RUMOR_ID.fullmatch(chat):
+            raise ValueError("An authenticated chat is required to prepare attachments")
+        root = _private_state_dir(Path(self._delivery_queue.path).parent.resolve() / "exports")
+        return _private_state_dir(root / chat)
+
+    def _attachment_prompt(self, chat_id):
+        try:
+            directory = self._export_directory(chat_id)
+        except (OSError, ValueError):
+            return ""
+        return (f"To send a file to this chat, save the finished file directly in {directory} and call "
+                "send_attachment with that path. When a tool returns a newly generated file elsewhere, "
+                "copy its output into this folder before sending. Never stage private configuration or secrets.")
+
+    async def _deliver_media_attachments(self, event, media_files, local_files, **kwargs):
+        # Distinguish paths coming from the model's reply from the gateway's auto-TTS output.
+        kwargs["metadata"] = {**kwargs["metadata"], "_nostr_model_media": True}
+        return await super()._deliver_media_attachments(event, media_files, local_files, **kwargs)
+
     async def _upload_blossom(self, ct: bytes, ct_sha256: str, timeout: int = 120,
                               retention: str = "standard") -> str:
         """PUT raw AES-GCM ciphertext to Blossom; returns the blob URL.
@@ -1934,30 +2026,37 @@ class NostrDmAdapter(BasePlatformAdapter):
                              reply_to: Optional[str], group: bool,
                              file_name: Optional[str] = None,
                              expire_after_ttl: bool = False,
-                             retention: str = "standard") -> SendResult:
+                             retention: str = "standard", generated_voice: bool = False) -> SendResult:
         """Shared kind-15 file-message sender (DM or group fanout)."""
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _GCM
         try:
+            cid = _normalize_pubkey_hex(chat_id)
+            group = group or bool(self._groups and cid in self._groups.rooms)
             if group:
-                cid = (chat_id or "").strip().lower()
                 if self._groups is None or cid not in self._groups.rooms:
                     return SendResult(success=False, error=f"unknown group room {cid[:12]}")
+                if not self._group_is_approved(cid):
+                    return SendResult(success=False, error="Send files in a direct chat or an approved room")
                 room = self._groups.rooms[cid]
                 members = sorted(set(room["members"]) | {self._my_hex})
             else:
-                rp_hex = _normalize_pubkey_hex(chat_id)
-                members = [rp_hex]
+                members = [cid]
 
-            with open(path, "rb") as fh:
-                pt = fh.read()
-            if not pt:
-                return SendResult(success=False, error=f"empty file: {os.path.basename(path)}")
+            directory = self._export_directory(cid)
+            voice_dir = Path(tempfile.gettempdir()).resolve() / "hermes_voice"
+            candidate = Path(path)
+            if generated_voice and candidate.parent.resolve() == voice_dir and _AUTO_VOICE_NAME.fullmatch(candidate.name):
+                directory, path = voice_dir, str(voice_dir / candidate.name)
+            limit = getattr(self, "_owner_attachment_bytes", _network.DEFAULT_OWNER_ATTACHMENT_MIB * 1024 * 1024)
+            pt = await asyncio.to_thread(_attachment_exports.read_prepared_file, directory, path, limit)
+            fname = file_name or os.path.basename(path)
+            if expire_after_ttl:
+                pt, fname = await asyncio.to_thread(_compact_voice, pt, fname)
             key, iv = os.urandom(32), os.urandom(16)
             ct = _GCM(key).encrypt(iv, pt, None)
             ct_sha = hashlib.sha256(ct).hexdigest()
             url = await self._upload_blossom(ct, ct_sha, retention=retention)
-            mime = _mimetype_for(file_name or path)
-            fname = file_name or os.path.basename(path)
+            mime = _mimetype_for(fname)
             # The retention tag chooses the server policy. Voice replies additionally use the
             # local expiry ledger because their generated audio is transient by design.
             if expire_after_ttl and _is_audio_mime(mime):
@@ -1981,10 +2080,10 @@ class NostrDmAdapter(BasePlatformAdapter):
             rumor_id = unsigned.id().to_hex()
 
             recipients = [member for member in members if member != self._my_hex]
-            failure = await self._publish_multiple_recipients(unsigned, recipients)
+            failure = await self._publish_multiple_recipients(unsigned, recipients, room=cid if group else None)
             if failure:
                 return SendResult(success=False, message_id=rumor_id, error=failure)
-            await self._remember_message(cid if group else rp_hex, rumor_id, self._my_hex,
+            await self._remember_message(cid, rumor_id, self._my_hex,
                                    f"[File: {fname}] {caption or ''}".strip())
             if group:
                 room["backlog"].add(self._my_hex, "Hermes", f"[file] {fname}",
@@ -2024,26 +2123,11 @@ class NostrDmAdapter(BasePlatformAdapter):
         converge here: ``play_tts()`` defaults to ``send_voice()`` (voice input), and the
         runner's ``_deliver_voice_reply()`` calls it directly (``/voice all``).
         """
-        is_group = False
-        if _groups_mod is not None and self._groups is not None:
-            cid = (chat_id or "").strip().lower()
-            if (len(cid) == 64 and all(c in "0123456789abcdef" for c in cid)
-                    and cid in self._groups.rooms):
-                is_group = True
         # expire_after_ttl: TTS voice replies are the ONLY uploads that get swept. Everything
         # else (photos, documents, audio sent as a file) keeps the server's own retention.
-        # Ship mp3, not the raw 24 kHz WAV: ~6x smaller on Blossom for no audible loss on speech.
-        mp3_path = _to_mp3(audio_path)
-        try:
-            return await self._send_file_msg(chat_id, mp3_path or audio_path, caption, reply_to,
-                                             group=is_group, expire_after_ttl=True)
-        finally:
-            if mp3_path:
-                try:
-                    os.unlink(mp3_path)
-                    os.rmdir(os.path.dirname(mp3_path))
-                except OSError:
-                    pass
+        return await self._send_file_msg(chat_id, audio_path, caption, reply_to,
+                                         group=False, expire_after_ttl=True,
+                                         generated_voice=not (metadata or {}).get("_nostr_model_media"))
 
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None,
                             file_name: Optional[str] = None, reply_to: Optional[str] = None,
@@ -2053,13 +2137,15 @@ class NostrDmAdapter(BasePlatformAdapter):
                                          retention=kwargs.get("retention", "standard"))
 
     async def send_group(self, room_id: str, content: str, reply_to: Optional[str] = None,
-                         metadata: Optional[Dict[str, Any]] = None) -> SendResult:
+                         metadata: Optional[Dict[str, Any]] = None, *, public: bool = False) -> SendResult:
         """Send a group message: 0xchat-style rumor with ALL members as p-tags
         (Taskify useDmSend convention), gift-wrapped to every member minus self,
         plus a self-wrap. reply_to adds an e-tag to the parent rumor id."""
         try:
             if self._groups is None or room_id not in self._groups.rooms:
                 return SendResult(success=False, error=f"unknown group room {room_id[:12]}")
+            if not public and not self._group_is_approved(room_id):
+                return SendResult(success=False, error="Private replies require room approval")
             room = self._groups.rooms[room_id]
             members = sorted(set(room["members"]) | {self._my_hex})
             sh = self._my_hex
@@ -2077,7 +2163,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             unsigned = _unsigned(builder, ns.PublicKey.parse(sh))
             rumor_id = unsigned.id().to_hex()
             recipients = [member for member in members if member != sh]
-            failure = await self._publish_multiple_recipients(unsigned, recipients)
+            failure = await self._publish_multiple_recipients(unsigned, recipients, room=None if public else room_id)
             if failure:
                 return SendResult(success=False, message_id=rumor_id, error=failure)
             # record our own reply in the room backlog for context + reply-gating

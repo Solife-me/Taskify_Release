@@ -43,6 +43,7 @@ else:
 ROLES_FILE = os.path.join(ROLES_DIR, "nostr_roles.json")
 
 ROLES = ("owner", "family", "friend")
+_REVOKED_ROLE = "revoked"
 
 # Per-user tool allowances: granted with `/role allow <npub> <tool>` by the
 # owner. A family user with an allowance for a gated tool gets to use it
@@ -154,7 +155,7 @@ class RoleStore:
             with open(self.path) as file:
                 data = json.load(file)
             if not isinstance(data, dict) or any(
-                not re.fullmatch(r"[0-9a-fA-F]{64}", key) or role not in ("family", "friend")
+                not re.fullmatch(r"[0-9a-fA-F]{64}", key) or role not in ("family", "friend", _REVOKED_ROLE)
                 for key, role in data.items()
             ):
                 raise ValueError("Invalid role assignments")
@@ -166,24 +167,31 @@ class RoleStore:
     def get(self, hex_pk: str) -> Optional[str]:
         with self._lock:
             self._load()
-            return self._cache.get(hex_pk.strip().lower())
+            role = self._cache.get(hex_pk.strip().lower())
+            return role if role != _REVOKED_ROLE else None
+
+    def is_revoked(self, hex_pk: str) -> bool:
+        with self._lock:
+            self._load()
+            return self._cache.get(hex_pk.strip().lower()) == _REVOKED_ROLE
 
     def all_non_owner(self) -> Dict[str, str]:
         with self._lock:
             self._load()
-            return dict(self._cache)
+            return {pk: role for pk, role in self._cache.items() if role != _REVOKED_ROLE}
 
-    def set(self, hex_pk: str, role: str) -> bool:
+    def set(self, hex_pk: str, role: str, *, seed: bool = False) -> bool:
         hex_pk = hex_pk.strip().lower()
-        if role not in ROLES or not re.fullmatch(r"[0-9a-f]{64}", hex_pk):
+        if role not in ("family", "friend", _REVOKED_ROLE) or not re.fullmatch(r"[0-9a-f]{64}", hex_pk):
             return False
-        with self._lock:
+        lock_path = os.fspath(self.path) + ".lock"
+        with self._lock, os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
             self._load()
             data = dict(self._cache)
-            if role == "owner":
-                data.pop(hex_pk, None)
-            else:
-                data[hex_pk] = role
+            if seed and hex_pk in data:
+                return False
+            data[hex_pk] = role
             parent = os.path.dirname(self.path) or "."
             with tempfile.NamedTemporaryFile(mode="w", dir=parent, prefix=".nostr-roles-", delete=False) as tmp:
                 try:
@@ -197,7 +205,7 @@ class RoleStore:
         return True
 
     def remove(self, hex_pk: str) -> bool:
-        return self.set(hex_pk, "owner")  # remove the restricted assignment
+        return self.set(hex_pk, _REVOKED_ROLE)
 
 
 class Allowances:
@@ -319,6 +327,14 @@ def _allowances() -> Allowances:
 def has_all_tools_allowance(actor: str) -> bool:
     """Whether this account has a standing grant for all tools. Callers verify the family role."""
     return _allowances().has(actor, ALL_TOOLS_ALLOWANCE)
+
+
+def group_is_approved(owner: str, room: str) -> bool:
+    return bool(owner and _allowances().has(owner, f"room:{room}"))
+
+
+def set_group_access(owner: str, room: str, approved: bool) -> None:
+    _allowances().set(owner, f"room:{room}", granted=approved)
 
 
 # ---------------------------------------------------------------------------
@@ -564,15 +580,23 @@ class ApprovalStore:
                 and float(g.get("expires_at") or 0) > now
             ]
 
-    def revoke(self, actor: str = "", tool: str = "") -> int:
+    def revoke(self, actor: str = "", tool: str = "", *, conversation: str = "", cancel_pending: bool = False) -> int:
         now = time.time()
+
+        def matches(record):
+            return ((not actor or record.get("actor") == actor.strip().lower())
+                    and (not tool or record.get("tool") == tool.strip().lower())
+                    and (not conversation or record.get("conversation") == conversation))
+
         with self._transaction():
             data = self._read()
+            if cancel_pending:
+                data["requests"] = [r for r in data["requests"] if not (
+                    matches(r) and r.get("status") == "pending"
+                )]
             keep, dropped = [], 0
             for g in data["grants"]:
-                hit = ((not actor or g.get("actor") == actor.strip().lower())
-                       and (not tool or g.get("tool") == tool.strip().lower()))
-                if hit and float(g.get("expires_at") or 0) > now:
+                if matches(g) and float(g.get("expires_at") or 0) > now:
                     dropped += 1
                 else:
                     keep.append(g)
@@ -937,10 +961,18 @@ FAMILY_UNATTENDED_TOOLS = {
 
 def _module_level_pre_tool_call(tool_name: str, args=None, task_id="", session_id="", **kw):
     platform = kw.get("platform") or kw.get("session_platform")
+    if (getattr(platform, "value", platform) == "nostr-friend"
+            or _bound_session_env("HERMES_SESSION_PLATFORM") == "nostr-friend"
+            or any(str(value).startswith("friend-lane-") for value in (session_id, task_id))):
+        if tool_name in FRIEND_ALLOWED:
+            return None
+        return {"action": "block", "message": "This chat has access to public web tools."}
     actor, owner, is_nostr = _nostr_tool_actor(task_id, session_id, getattr(platform, "value", platform))
     if not is_nostr:
         return None
     role = resolve_role(actor, owner)
+    if _bound_session_env("HERMES_SESSION_CHAT_TYPE") == "group" and not group_is_approved(owner, get_conversation()):
+        return {"action": "block", "message": "Use a direct chat for private tools."}
     if role == "owner":
         return None
     if role == "friend" and tool_name in FRIEND_ALLOWED:
@@ -1057,9 +1089,13 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         if len(parts) > 3 and not approval_only:
             return "Use /role family <npub> [--approval-only] or /role friend <npub>."
         try:
-            if approval_only:
+            if approval_only or (sub == "family" and store.is_revoked(target)):
                 _allowances().clear(target)
-                _approval_store().revoke(actor=target)
+                _approval_store().revoke(actor=target, cancel_pending=True)
+            if sub == "friend" and store.get(target) == "family":
+                store.remove(target)
+                _allowances().clear(target)
+                _approval_store().revoke(actor=target, cancel_pending=True)
             store.set(target, sub)
         except (OSError, ValueError, AttributeError, TypeError, RoleStoreUnavailable):
             return "Role change could not be completed. Check role and approval storage."
@@ -1102,7 +1138,17 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         return f"Done — '{tool}' allowance removed for {target[:12]}…"
     if sub == "remove" and len(parts) >= 3:
         target = _norm_hex(parts[2])
-        store.remove(target)
+        if not re.fullmatch(r"[0-9a-f]{64}", target) or target == owner_hex:
+            return "Enter the public key of a family or friend account."
+        try:
+            store.remove(target)
+        except (OSError, RoleStoreUnavailable):
+            return "The role could not be removed. Check role storage."
+        try:
+            _allowances().clear(target)
+            _approval_store().revoke(actor=target, cancel_pending=True)
+        except (OSError, ValueError, TypeError):
+            return "Role removed. Its old allowances could not be cleared and will stay inactive."
         return f"Removed role for {parts[2][:16]}…."
     return (
         "Usage:\n"

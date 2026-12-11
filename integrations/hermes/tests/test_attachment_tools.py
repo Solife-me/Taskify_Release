@@ -104,11 +104,8 @@ class GeneratedAttachmentTests(unittest.TestCase):
             tools.send_attachment(str(self.file), protected=True)
         self.assertEqual(calls[0][-1], True)
 
-    def test_tool_rejects_relative_missing_empty_and_directory_paths(self):
-        empty = Path(self.directory.name) / "empty"
-        empty.write_bytes(b"")
-        for value in ("relative.png", str(Path(self.directory.name) / "missing.png"),
-                      str(empty), self.directory.name, "  "):
+    def test_tool_rejects_relative_and_empty_path_arguments(self):
+        for value in ("relative.png", "  "):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 tools.send_attachment(value)
 

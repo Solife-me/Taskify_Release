@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +31,8 @@ ATTACHMENT_SCHEMA = {
     "name": "send_attachment",
     "description": (
         "Send a local image, document, audio file, or video to the current Taskify "
-        "chat as an encrypted attachment. Use this after generating or creating a "
-        "file when the user should receive the file itself. Pass its absolute local "
-        "path. The plugin uploads the encrypted bytes to blossom.solife.me, then sends "
+        "chat as an encrypted attachment. Save the completed file in this chat's "
+        "attachment folder and pass its absolute path. The plugin uploads the encrypted bytes to blossom.solife.me, then sends "
         "a Taskify kind-15 message in the current conversation automatically. Do not "
         "try to build a Nostr event or supply a recipient. Set protected=true only "
         "when the user asks for protected Blossom retention; the default is standard."
@@ -44,7 +42,7 @@ ATTACHMENT_SCHEMA = {
         "properties": {
             "file_path": {
                 "type": "string",
-                "description": "Absolute local path of the completed file to send.",
+                "description": "Absolute path of the completed file inside this chat's attachment folder.",
             },
             "caption": {
                 "type": "string",
@@ -70,15 +68,7 @@ def _validated_path(raw: Any) -> Path:
     path = Path(raw).expanduser()
     if not path.is_absolute():
         raise ValueError("file_path must be an absolute local path")
-    try:
-        info = path.stat()
-    except FileNotFoundError as exc:
-        raise ValueError("file_path does not exist") from exc
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError("file_path must name a regular file")
-    if info.st_size <= 0:
-        raise ValueError("file_path is empty")
-    return path.resolve(strict=True)
+    return path
 
 
 def send_attachment(file_path: str, caption: str = "", protected: bool = False,

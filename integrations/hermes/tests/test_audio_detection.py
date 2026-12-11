@@ -189,7 +189,7 @@ class ProcessFileRumorAudioTests(unittest.TestCase):
         captured = []
 
         async def fake_send(chat_id, path, caption, reply_to, group,
-                            file_name=None, expire_after_ttl=False, retention="standard"):
+                            file_name=None, expire_after_ttl=False, retention="standard", generated_voice=False):
             captured.append({"path": path, "expire": expire_after_ttl})
             return self.mod.SendResult(success=True)
 

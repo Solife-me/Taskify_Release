@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from collections import OrderedDict
+from pathlib import Path
 from types import SimpleNamespace
 
 PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -39,12 +40,14 @@ class ResumeTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         policy._APPROVALS_STORE = policy.ApprovalStore(os.path.join(directory.name, "approvals.json"))
         policy._STORE = policy.RoleStore(os.path.join(directory.name, "roles.json"))
+        policy._ALLOWANCES = policy.Allowances(os.path.join(directory.name, "allowances.json"))
         policy._STORE.set(FAMILY, "family")
         policy.set_hook_registered(True)
         self.adapter = object.__new__(adapter_mod.NostrDmAdapter)
         self.adapter._configured_owner = OWNER
         self.adapter._roles = policy._STORE
         self.adapter._family_prompts = OrderedDict()
+        self.adapter._delivery_queue = adapter_mod._delivery_queue.DeliveryQueue(Path(directory.name) / "queue.db")
         self.adapter.build_source = lambda **fields: SimpleNamespace(**fields)
         self.adapter._loop_guard = None
         self.adapter._groups = groups.GroupState(BOT)
@@ -76,11 +79,20 @@ class ResumeTest(unittest.TestCase):
 
     def test_resume_goes_back_to_the_room_it_came_from(self):
         room_id = self.adapter._groups.classify(FAMILY, [FAMILY, OWNER, BOT])
+        policy.set_group_access(OWNER, room_id, approved=True)
         asyncio.run(self.adapter._resume_family_request(self._rec(room_id=room_id)))
         event, _actor = self.events[0]
         self.assertEqual(event.source.chat_id, room_id)
         self.assertEqual(event.source.chat_type, "group",
                          "an approval from a room must answer in that room")
+
+    def test_group_revocation_stops_an_existing_approval_from_resuming(self):
+        room_id = self.adapter._groups.classify(FAMILY, [FAMILY, OWNER, BOT])
+        policy.set_group_access(OWNER, room_id, approved=True)
+        request = self._rec(room_id=room_id)
+        policy.set_group_access(OWNER, room_id, approved=False)
+        asyncio.run(self.adapter._resume_family_request(request))
+        self.assertEqual(self.events, [])
 
     def test_unknown_room_cannot_resume_into_a_dm(self):
         asyncio.run(self.adapter._resume_family_request(self._rec(room_id="c" * 64)))
