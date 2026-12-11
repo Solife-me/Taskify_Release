@@ -47,7 +47,7 @@ ROLES = ("owner", "family", "friend")
 # Per-user tool allowances: granted with `/role allow <npub> <tool>` by the
 # owner. A family user with an allowance for a gated tool gets to use it
 # WITHOUT the owner-approval handshake (owner pre-approval by explicit grant).
-# Only tools in FAMILY_STANDING_ALLOWANCE_TOOLS can receive these allowances.
+# A named MCP server can also receive a standing allowance for direct chats.
 ALLOWANCE_FILE = os.path.join(ROLES_DIR, "nostr_allowances.json")
 
 # Hermes can reload the hook's module while existing adapter instances and turns live on.
@@ -200,23 +200,22 @@ class RoleStore:
 
 
 class Allowances:
-    """JSON-backed per-user tool allowances: {pubkey_hex: [tool, ...]}.
-    Granted by the owner with `/role allow <npub> <tool>`; revoked with
-    `/role deny <npub> <tool>`. Same mtime-checked re-read as RoleStore."""
+    """JSON-backed per-user allowances for built-in tools and named MCP servers."""
 
     def __init__(self, path: str = ALLOWANCE_FILE):
         self.path = path
         self._cache: Dict[str, set] = {}
-        self._mtime: float = -1.0
+        self._version = None
         self._lock = threading.Lock()
 
     def _load(self) -> None:
         try:
-            mtime = os.path.getmtime(self.path)
+            stat = os.stat(self.path)
         except OSError:
-            self._cache, self._mtime = {}, -1.0
+            self._cache, self._version = {}, None
             return
-        if mtime == self._mtime:
+        version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        if version == self._version:
             return
         try:
             with open(self.path) as f:
@@ -225,17 +224,17 @@ class Allowances:
             for pk, tools in (raw or {}).items():
                 pk = str(pk).strip().lower()
                 if pk and isinstance(tools, list):
-                    names = {str(t).strip().lower() for t in tools if str(t).strip()}
+                    names = {_allowance_key(t) for t in tools if isinstance(t, str) and t.strip()}
                     if names:
                         allow[pk] = names
-            self._cache, self._mtime = allow, mtime
-        except Exception:
-            pass  # keep last-good cache on parse error
+            self._cache, self._version = allow, version
+        except (OSError, ValueError, AttributeError):
+            self._cache, self._version = {}, None
 
     def has(self, hex_pk: str, tool_name: str) -> bool:
         with self._lock:
             self._load()
-            return tool_name.lower() in self._cache.get(hex_pk.strip().lower(), ())
+            return _allowance_key(tool_name) in self._cache.get(hex_pk.strip().lower(), ())
 
     def all(self) -> Dict[str, set]:
         with self._lock:
@@ -248,7 +247,7 @@ class Allowances:
                 with open(self.path) as f:
                     data = json.load(f)
             except FileNotFoundError:
-                self._cache, self._mtime = {}, -1.0
+                self._cache, self._version = {}, None
                 return
             if hex_pk not in data:
                 return
@@ -265,25 +264,27 @@ class Allowances:
             finally:
                 if os.path.exists(tmp.name):
                     os.unlink(tmp.name)
-        self._mtime = -1.0
+        self._version = None
         self._load()
 
     def set(self, hex_pk: str, tool_name: str, granted: bool) -> bool:
         hex_pk = hex_pk.strip().lower()
-        tool_name = tool_name.strip().lower()
+        tool_name = _allowance_key(tool_name)
         if not hex_pk or not tool_name:
             return False
         with self._lock:
             self._load()
-            data = {}
             try:
                 with open(self.path) as f:
                     data = json.load(f) or {}
-            except Exception:
+            except FileNotFoundError:
                 data = {}
-            hex_pk = hex_pk.strip().lower()
-            tool_name = tool_name.strip().lower()
-            tools = set(data.get(hex_pk) or [])
+            if not isinstance(data, dict):
+                raise ValueError("Invalid standing allowances")
+            existing = data.get(hex_pk, [])
+            if not isinstance(existing, list) or not all(isinstance(name, str) for name in existing):
+                raise ValueError("Invalid standing allowances for this account")
+            tools = {_allowance_key(name) for name in existing}
             if granted:
                 tools.add(tool_name)
             else:
@@ -297,6 +298,14 @@ class Allowances:
 
 
 _ALLOWANCES: Optional[Allowances] = None
+
+
+def _allowance_key(name: str) -> str:
+    name = name.strip()
+    kind, _, server = name.partition(":")
+    if kind.casefold() == "mcp" and server:
+        return f"mcp:{server}"
+    return name.lower()
 
 
 def _allowances() -> Allowances:
@@ -617,7 +626,7 @@ def _family_verdict(actor: str, tool_name: str, args=None) -> Optional[dict]:
         if not conversation:
             raise ValueError("Approval conversation is unknown")
         room_id = conversation if conversation != actor else ""
-        if tool_name in FAMILY_STANDING_ALLOWANCE_TOOLS and _allowances().has(actor, tool_name):
+        if _has_family_allowance(actor, tool_name, conversation):
             return None
         if _approval_store().consume(actor, tool_name, args, conversation):
             return None
@@ -641,8 +650,7 @@ FRIEND_ALLOWED = {
     "web_extract",
 }
 
-# Preserve the existing choices for explicit owner-granted standing allowances.
-# Connector tools and other tools outside this set can only be approved per call.
+# Built-in tools that can receive an explicit standing allowance.
 FAMILY_STANDING_ALLOWANCE_TOOLS = {
     "terminal",        # installs, deletes, anything on the VM
     "execute_code",
@@ -653,6 +661,23 @@ FAMILY_STANDING_ALLOWANCE_TOOLS = {
     "skill_manage",
     "delegate_task",   # spawns subagents (resources)
 }
+
+
+def _has_family_allowance(actor: str, tool_name: str, conversation: str) -> bool:
+    if tool_name in FAMILY_STANDING_ALLOWANCE_TOOLS:
+        return _allowances().has(actor, tool_name)
+    if conversation != actor:
+        return False
+    try:
+        from tools.registry import registry
+    except ImportError:
+        return False
+    # Hermes registers a connector's tools under its exact MCP server name in the
+    # active profile. A tool's display name alone cannot identify its server.
+    toolset = registry.get_toolset_for_tool(tool_name)
+    return bool(toolset and toolset.startswith("mcp-")
+                and _allowances().has(actor, f"mcp:{toolset.removeprefix('mcp-')}"))
+
 
 _DISPLAY = {
     "terminal": "run terminal commands",
@@ -1003,7 +1028,7 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         if not entries:
             return ("No restricted users configured. Usage:\n"
                     "/role family <npub> [--approval-only]\n/role friend <npub>\n"
-                    "/role allow <npub> <tool>\n/role deny <npub> <tool>\n"
+                    "/role allow <npub> <tool or mcp:server-name>\n/role deny <npub> <tool or mcp:server-name>\n"
                     "/role remove <npub>")
         lines = [f"{r}: {pk[:12]}…{pk[-8:]}" for pk, r in sorted(entries.items(), key=lambda kv: kv[1])]
         reply = "Current roles:\n" + "\n".join(lines)
@@ -1034,20 +1059,33 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         return f"{target[:12]}… now has {label} access."
     if sub == "allow" and len(parts) >= 4:
         target = _norm_hex(parts[2])
-        tool = parts[3].lower().strip()
-        if not target:
-            return f"Could not parse npub/hex: {parts[2]}"
-        if tool not in FAMILY_STANDING_ALLOWANCE_TOOLS:
-            return f"Standing allowances are available for: {', '.join(sorted(FAMILY_STANDING_ALLOWANCE_TOOLS))}."
-        _allowances().set(target, tool, granted=True)
+        tool = _allowance_key(parts[3])
+        if not re.fullmatch(r"[0-9a-f]{64}", target):
+            return "Enter a valid npub or hex public key."
+        connector = bool(re.fullmatch(r"mcp:[A-Za-z0-9_.-]+", tool))
+        if not connector and tool not in FAMILY_STANDING_ALLOWANCE_TOOLS:
+            return (f"Standing allowances are available for {', '.join(sorted(FAMILY_STANDING_ALLOWANCE_TOOLS))} "
+                    "and named MCP servers. Use /role allow <npub> mcp:<server-name> for a server.")
+        try:
+            if connector and store.get(target) != "family":
+                return "Assign the family role to that account first."
+            _allowances().set(target, tool, granted=True)
+        except (OSError, ValueError, TypeError, RoleStoreUnavailable):
+            return "The standing allowance could not be saved. Check role and allowance storage."
+        if connector:
+            return (f"Saved access to the '{tool[4:]}' MCP server for {target[:12]}… in their direct chat. "
+                    f"Revoke with /role deny <npub> {tool}")
         return (f"Done — {target[:12]}… may now use '{tool}' freely. "
                 f"Revoke with /role deny <npub> {tool}")
     if sub == "deny" and len(parts) >= 4:
         target = _norm_hex(parts[2])
-        tool = parts[3].lower().strip()
-        if not target:
-            return f"Could not parse npub/hex: {parts[2]}"
-        _allowances().set(target, tool, granted=False)
+        tool = _allowance_key(parts[3])
+        if not re.fullmatch(r"[0-9a-f]{64}", target):
+            return "Enter a valid npub or hex public key."
+        try:
+            _allowances().set(target, tool, granted=False)
+        except (OSError, ValueError, TypeError):
+            return "The standing allowance could not be revoked. Check allowance storage."
         return f"Done — '{tool}' allowance removed for {target[:12]}…"
     if sub == "remove" and len(parts) >= 3:
         target = _norm_hex(parts[2])
@@ -1061,7 +1099,8 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         "/role friend <npub> — isolated chat: web + conversation only\n"
         "/role allow <npub> <tool> — let a family user use a gated tool without approval requests\n"
         f"  (allowable tools: {', '.join(sorted(FAMILY_STANDING_ALLOWANCE_TOOLS))})\n"
-        "/role deny <npub> <tool> — revoke a tool allowance\n"
+        "/role allow <npub> mcp:<server-name> — allow an MCP server's tools in the user's direct chat\n"
+        "/role deny <npub> <tool or mcp:server-name> — revoke a standing allowance\n"
         "/role remove <npub>"
     )
 

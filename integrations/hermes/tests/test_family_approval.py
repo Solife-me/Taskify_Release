@@ -229,6 +229,46 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertIsNone(self._gate(FAMILY, "terminal", {"command": "ls"}))
         self.assertEqual(policy._approval_store().pending(), [])
 
+    def test_connector_allowance_is_scoped_to_the_user_dm_and_registered_server(self):
+        try:
+            from tools.mcp.schema import mcp_prefixed_tool_name
+            from tools.registry import registry
+        except ImportError:
+            self.skipTest("Hermes MCP registry is unavailable")
+
+        server = "NextCloud"
+        create = mcp_prefixed_tool_name(server, "create_task")
+        delete = mcp_prefixed_tool_name(server, "delete_task")
+        toolsets = {create: f"mcp-{server}", delete: f"mcp-{server}",
+                    "mcp_nextcloud_lookalike": "mcp-another-server"}
+        policy._store().set(OTHER, "family")
+        allow = f"/role allow {FAMILY} mcp:{server}"
+        self.assertIn("owner-only", policy.parse_role_command(allow, FAMILY, OWNER))
+        self.assertIn("direct chat", policy.parse_role_command(allow, OWNER, OWNER))
+        # Reload the persisted setting, including the registered server's capitalization.
+        policy._ALLOWANCES = None
+        with patch.object(registry, "get_toolset_for_tool", side_effect=toolsets.get):
+            self.assertIsNone(self._gate(FAMILY, create, {"title": "Buy milk"}))
+            self.assertIsNone(self._gate(FAMILY, delete, {"id": "task-fixture"}))
+            self.assertEqual(policy._approval_store().pending(), [])
+
+            restricted_calls = [(OTHER, create, OTHER), (FAMILY, create, "test-group"),
+                                (FAMILY, "mcp_nextcloud_lookalike", FAMILY), (FAMILY, "terminal", FAMILY)]
+            for actor, tool, conversation in restricted_calls:
+                with self.subTest(tool=tool, actor=actor, conversation=conversation):
+                    self.assertIn("needs owner approval", self._gate(actor, tool, conversation=conversation)["message"])
+
+            self.assertIn("removed", policy.parse_role_command(f"/role deny {FAMILY} mcp:{server}", OWNER, OWNER))
+            self.assertEqual(self._gate(FAMILY, create)["action"], "block")
+
+    def test_unavailable_allowance_storage_cannot_reuse_a_cached_connector_grant(self):
+        allowances = policy._allowances()
+        allowances.set(FAMILY, "mcp:nextcloud", granted=True)
+        self.assertTrue(allowances.has(FAMILY, "mcp:nextcloud"))
+        with open(allowances.path, "w") as handle:
+            handle.write("broken allowance file")
+        self.assertFalse(allowances.has(FAMILY, "mcp:nextcloud"))
+
     def test_approval_only_assignment_resets_just_that_family_members_grants(self):
         other = "b" * 64
         args = {"path": "/tmp/example", "content": "test"}

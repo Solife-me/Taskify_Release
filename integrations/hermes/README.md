@@ -66,8 +66,21 @@ connector calls, file edits, terminal commands, automation, and media generation
 through the owner approval flow. Connector calls require a configured service and an
 enabled tool in the Hermes profile. The `--approval-only` flag clears any standing
 tool allowances and unused approvals for that person. Review the exact operation in
-your DM before approving. Configuration,
-model switches, restarts, and destructive session commands stay under owner control.
+your DM before approving. Configuration, model switches, restarts, and destructive
+session commands stay under owner control.
+
+To give a family member direct access to a Nextcloud MCP server named `nextcloud`,
+send this once from the owner's DM:
+
+```text
+/role allow <their-npub> mcp:nextcloud
+```
+
+Use the server's configured name after `mcp:` if it differs from `nextcloud`.
+The allowance covers all tools from that server in the family member's direct chat.
+They use the Nextcloud permissions of the account connected to that server. The
+server's own authorization and the Hermes profile's MCP trust settings still apply.
+Use `/role deny <their-npub> mcp:nextcloud` to revoke the allowance.
 
 The friend role provides a fresh, web-only agent turn with the referenced message
 when available. Friend chats can use `/commands` and `/whoami`.
@@ -203,7 +216,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.1.6
+version=0.1.7
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \
