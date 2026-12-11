@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { finalizeEvent, generateSecretKey } from "nostr-tools";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from "nostr-tools";
 import type { SessionPool } from "../nostr/SessionPool";
 import { LS_BOT_COMMANDS_CACHE } from "../localStorageKeys";
 import {
   fetchBotCommands, parseBotCommands, loadCachedBotCommands,
-  saveCachedBotCommands, shouldRefreshCachedBotCommands,
+  saveCachedBotCommands, shouldRefreshCachedBotCommands, loadVisibleBotCommands,
   commandsForReceipt, loadCommandPermissionReceipt, saveCommandPermissionReceipt,
   type BotCommand,
 } from "./botCommands";
@@ -27,12 +28,12 @@ describe("bot commands", () => {
 
   it("accepts only a verified list belonging to the requested peer", async () => {
     const event = signedCommands();
-    const get = vi.fn().mockResolvedValue(event);
-    const pool = { get } as unknown as SessionPool;
+    const list = vi.fn().mockResolvedValue([event]);
+    const pool = { list } as unknown as SessionPool;
     expect((await fetchBotCommands(pool, ["wss://example.com"], event.pubkey)).commands).toHaveLength(1);
     expect((await fetchBotCommands(pool, [], "0".repeat(64))).event).toBeNull();
     // Serialize to remove nostr-tools' cached verification symbol.
-    get.mockResolvedValue({ ...JSON.parse(JSON.stringify(event)), content: "tampered" });
+    list.mockResolvedValue([{ ...JSON.parse(JSON.stringify(event)), content: "tampered" }]);
     expect((await fetchBotCommands(pool, [], event.pubkey)).event).toBeNull();
   });
 
@@ -53,6 +54,41 @@ describe("bot commands", () => {
     saveCommandPermissionReceipt(bot, identity, { role: "family", commands: ["status"] });
     expect(loadCommandPermissionReceipt(bot, identity)?.commands).toEqual(["status"]);
     expect(loadCommandPermissionReceipt(bot, "c".repeat(64))).toBeNull();
+  });
+
+  it("reads published grants without a receipt and keeps a newer revocation", async () => {
+    const botKey = generateSecretKey();
+    const familyKey = generateSecretKey();
+    const family = { secret: bytesToHex(familyKey), pubkey: getPublicKey(familyKey) };
+    const strangerKey = generateSecretKey();
+    const stranger = { secret: bytesToHex(strangerKey), pubkey: getPublicKey(strangerKey) };
+    const key = nip44.v2.utils.getConversationKey(botKey, family.pubkey);
+    const payload = nip44.v2.encrypt(JSON.stringify({ role: "family", mask: "01" }), key);
+    const now = Math.floor(Date.now() / 1000);
+    const catalog = (at: number, grants: string[]) => finalizeEvent({
+      kind: 30078, created_at: at, content: "",
+      tags: [
+        ["d", "taskify-bot-commands"], ["command", "role", "Manage", "role:owner"],
+        ["command", "status", "Status", "role:owner", "role:family"],
+        ["taskify-bot-command-grants", "v1", ...grants],
+      ],
+    }, botKey);
+    const granted = catalog(now, [payload]);
+    const expired = catalog(now - 3601, [payload]);
+    const revoked = catalog(now + 1, []);
+    const bot = granted.pubkey;
+    saveCachedBotCommands(bot, parseBotCommands(expired)!, expired);
+    expect(loadVisibleBotCommands(bot, family)).toEqual([]);
+    const list = vi.fn().mockResolvedValue([granted, expired]);
+    const pool = { list } as unknown as SessionPool;
+    const result = await fetchBotCommands(pool, ["wss://example.com"], bot);
+    expect(result.event?.id).toBe(granted.id);
+    saveCachedBotCommands(bot, result.commands, granted);
+    expect(loadVisibleBotCommands(bot, family)?.map(({ name }) => name)).toEqual(["status"]);
+    expect(loadVisibleBotCommands(bot, stranger)).toEqual([]);
+    saveCachedBotCommands(bot, parseBotCommands(revoked)!, revoked);
+    saveCachedBotCommands(bot, result.commands, granted);
+    expect(loadVisibleBotCommands(bot, family)).toEqual([]);
   });
 
   it("reuses cached commands and rejects corrupt command entries", () => {

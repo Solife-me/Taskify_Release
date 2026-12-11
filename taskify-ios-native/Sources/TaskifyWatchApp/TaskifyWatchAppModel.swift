@@ -483,17 +483,39 @@ final class TaskifyWatchAppModel: NSObject {
 
     private let botCommandsCache = BotCommandsCache()
 
-    func discoverBotCommands(peer: String) async -> [BotCommand]? {
-        guard chatContext != nil, peer != chatIdentityPublicKey,
+    func cachedBotCommands(peer: String) -> [BotCommand]? {
+        guard let identity = chatIdentityPublicKey, peer != identity,
               !chatSnapshot.blockedPublicKeys.contains(peer) else { return nil }
-        guard let identity = chatIdentityPublicKey else { return nil }
-        let cached = botCommandsCache.authorizedCommands(for: peer, identityPublicKey: identity)
-        guard botCommandsCache.shouldRefresh(publicKey: peer),
-              WCSession.isSupported() else { return cached }
-        let session = WCSession.default
-        guard session.activationState == .activated, session.isReachable else { return cached }
+        return botCommandsCache.authorizedCommands(for: peer, identityPublicKey: identity)
+    }
 
-        let commands: [BotCommand]? = await withCheckedContinuation { continuation in
+    func discoverBotCommands(peer: String) async -> [BotCommand]? {
+        guard let chatContext, peer != chatIdentityPublicKey,
+              !chatSnapshot.blockedPublicKeys.contains(peer) else { return nil }
+        guard let key = try? identityStore.load(), let identity = try? NostrIdentity(privateKey: key),
+              identity.publicKeyHex == chatIdentityPublicKey else { return cachedBotCommands(peer: peer) }
+        let revision = chatAccountRevision
+        let relays = await NIP17InboxRelayResolver.resolve(
+            recipientPublicKey: peer, discoveryRelayURLs: chatContext.discoveryRelayURLs
+        )
+        let catalog = await BotCommandFinder.catalog(
+            publicKey: peer, relayURLs: relays + chatContext.discoveryRelayURLs, identity: identity
+        )
+        guard revision == chatAccountRevision else { return nil }
+        if let catalog {
+            botCommandsCache.save(catalog, for: peer)
+            return cachedBotCommands(peer: peer)
+        }
+        if let cached = cachedBotCommands(peer: peer) { return cached }
+        let commands = await pairedPhoneBotCommands(peer: peer)
+        return revision == chatAccountRevision ? commands : nil
+    }
+
+    private func pairedPhoneBotCommands(peer: String) async -> [BotCommand]? {
+        guard WCSession.isSupported() else { return nil }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isReachable else { return nil }
+        return await withCheckedContinuation { continuation in
             session.sendMessage([TaskifyWatchTransfer.botCommandsPeerKey: peer]) { response in
                 guard response[TaskifyWatchTransfer.botCommandsPeerKey] as? String == peer,
                       let data = response[TaskifyWatchTransfer.botCommandsDataKey] as? Data else {
@@ -505,8 +527,6 @@ final class TaskifyWatchAppModel: NSObject {
                 continuation.resume(returning: nil)
             }
         }
-        if let commands { botCommandsCache.save(commands, for: peer) }
-        return commands ?? cached
     }
 
     @discardableResult

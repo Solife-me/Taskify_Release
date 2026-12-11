@@ -153,6 +153,7 @@ RECENT_MESSAGE_LIMIT = _reply_history.MAX_ENTRIES
 RECENT_INBOUND_WRAP_LIMIT = 4096
 COMMAND_CONNECT_TIMEOUT = 8
 COMMAND_SEND_TIMEOUT = 12
+COMMAND_REPUBLISH_INTERVAL = 30 * 60
 REPLY_TEXT_LIMIT = 6000
 MAX_PENDING_MESSAGES = 128
 _AUTO_VOICE_NAME = re.compile(r"tts_reply_[0-9a-f]{12}(?:\.(?:part|chunk)[0-9]+)?\.(?:mp3|ogg|opus|wav|m4a)")
@@ -537,6 +538,8 @@ class NostrDmAdapter(BasePlatformAdapter):
         self._queue: asyncio.Queue = asyncio.Queue()
         self._tasks: List[asyncio.Task] = []
         self._taskify_menus = _taskify.PickerMenus()
+        self._command_catalog_changed = asyncio.Event()
+        self._command_catalog_created_at = 0
         self._taskify_requests = OrderedDict()
         self._command_approvals = OrderedDict()
         self._sender_copies = set()
@@ -684,7 +687,7 @@ class NostrDmAdapter(BasePlatformAdapter):
         notif_task = await _subscribe_inbox(self._client, f, self._queue)
         pump = asyncio.create_task(self._pump())
         self._tasks = [
-            notif_task, pump, asyncio.create_task(self._publish_taskify_commands()),
+            notif_task, pump, asyncio.create_task(self._maintain_taskify_commands()),
             asyncio.create_task(self._publish_inbox_relays()),
             asyncio.create_task(self._attachment_janitor()),
             asyncio.create_task(self._retry_pending_deliveries()),
@@ -786,16 +789,31 @@ class NostrDmAdapter(BasePlatformAdapter):
             return list(result.success), dict(result.failed)
         return [], dict(result.failed)
 
-    async def _publish_taskify_commands(self) -> None:
-        """Publish the public catalog using the same key that answers Taskify DMs."""
+    async def _maintain_taskify_commands(self):
+        while True:
+            self._command_catalog_changed.clear()
+            published = await self._publish_taskify_commands()
+            try:
+                await asyncio.wait_for(self._command_catalog_changed.wait(),
+                                       timeout=COMMAND_REPUBLISH_INTERVAL if published else 60)
+            except asyncio.TimeoutError:
+                pass
+
+    def _encrypt_command_grant(self, peer, grant):
+        try:
+            return ns.nip44_encrypt(self._keys.secret_key(), peer, grant, ns.Nip44Version.V2)
+        except Exception:
+            log.warning("[nostr-dm] could not encrypt a Taskify command grant")
+            return None
+
+    async def _publish_taskify_commands(self) -> bool:
+        """Publish the public catalog and encrypted grants with the bot's Nostr key."""
         client = None
         try:
             from hermes_cli.commands import COMMAND_REGISTRY, _is_gateway_available
 
-            tags = _taskify.command_tags(
-                COMMAND_REGISTRY, _is_gateway_available,
-                _role_policy.FAMILY_DM_COMMANDS if _role_policy is not None else (),
-            )
+            family_commands = _role_policy.FAMILY_DM_COMMANDS if _role_policy is not None else ()
+            tags = _taskify.command_tags(COMMAND_REGISTRY, _is_gateway_available, family_commands)
             relays = list(dict.fromkeys([*(await self._target_relays(self._my_hex)),
                                          *_taskify.DISCOVERY_RELAYS]))
             client = _relay_client(self._signer)
@@ -808,11 +826,29 @@ class NostrDmAdapter(BasePlatformAdapter):
                     log.debug("[nostr-dm] could not add command-list relay: %s", exc)
             if not added:
                 log.warning("[nostr-dm] Taskify command list was not published: no usable relays")
-                return
+                return False
             await client.connect()
             await self._wait_for_command_relays(client, added)
             difficulty = await asyncio.to_thread(_relay_pow_mod.nip11_min_pow, added)
-            builder = ns.EventBuilder(ns.Kind(30078), "").tags([ns.Tag.parse(t) for t in tags])
+            peers = []
+            for peer in sorted(self.resolved_allowlist_user_ids()):
+                role = self._sender_role(peer)
+                if role:
+                    try:
+                        key = ns.PublicKey.parse(peer)
+                    except Exception:
+                        continue
+                    peers.append((key, role))
+            tags.append(_taskify.command_grants_tag(
+                tags, peers, lambda peer, name: self._gateway_command_allowed(peer.to_hex(), name),
+                self._encrypt_command_grant,
+                family_commands, COMMAND_REGISTRY,
+            ))
+            # Two quick role changes can publish within one Nostr timestamp second.
+            created_at = max(int(time.time()), self._command_catalog_created_at + 1)
+            self._command_catalog_created_at = created_at
+            builder = (ns.EventBuilder(ns.Kind(30078), "").tags([ns.Tag.parse(t) for t in tags])
+                       .custom_created_at(ns.Timestamp.from_secs(created_at)))
             if hasattr(ns, "ReqTarget"):
                 unsigned = builder.finalize_unsigned(self._keys.public_key())
                 if difficulty:
@@ -828,6 +864,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             if acknowledged:
                 log.info("[nostr-dm] Taskify command list published to %d of %d relays",
                          len(acknowledged), len(added))
+                return True
             else:
                 details = ", ".join(
                     f"{relay} {error or 'no acknowledgement'}"
@@ -843,6 +880,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                     await client.shutdown()
                 except Exception as exc:
                     log.debug("[nostr-dm] command-list relay shutdown failed: %s", exc)
+        return False
 
     async def _publish_inbox_relays(self) -> None:
         """Publish this bot's NIP-17 kind-10050 inbox list at gateway startup.
@@ -1142,6 +1180,10 @@ class NostrDmAdapter(BasePlatformAdapter):
         if _role_policy is not None and self._roles is not None:
             role_reply = _role_policy.parse_role_command(content, sender, self._owner_hex())
             if role_reply is not None:
+                if role == "owner" and len(parts) > 1 and parts[1].split()[0].lower() in (
+                    "family", "friend", "remove",
+                ):
+                    self._command_catalog_changed.set()
                 await self.send(sender, role_reply[:MAX_MESSAGE_LENGTH])
                 return True
             if not self._is_native_approval_command(sender, content):

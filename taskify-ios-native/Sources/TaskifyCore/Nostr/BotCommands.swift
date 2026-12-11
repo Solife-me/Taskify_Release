@@ -238,17 +238,65 @@ public enum BotCommandPermissionContract {
     }
 }
 
+/// A verified catalog and the commands it grants to the account reading it.
+public struct BotCommandCatalog: Sendable {
+    static let grantTag = "taskify-bot-command-grants"
+    static let grantLifetime: TimeInterval = 60 * 60
+
+    public let commands: [BotCommand]
+    let eventID: String
+    let createdAt: Int
+    let identityPublicKey: String?
+    let grantedNames: Set<String>?
+
+    init(event: NostrEvent, commands: [BotCommand], identity: NostrIdentity?) {
+        self.commands = commands
+        eventID = event.id
+        createdAt = event.createdAt
+        identityPublicKey = identity?.publicKeyHex
+        let grantTags = event.tags.filter { $0.first == Self.grantTag }
+        grantedNames = grantTags.isEmpty ? nil : Self.grantedNames(
+            tags: grantTags, commands: commands, bot: event.publicKey, identity: identity
+        )
+    }
+
+    private struct Grant: Decodable {
+        let role: BotCommandRole
+        let mask: String
+    }
+
+    private static func grantedNames(
+        tags: [[String]], commands: [BotCommand], bot: String, identity: NostrIdentity?
+    ) -> Set<String> {
+        guard tags.count == 1, tags[0].dropFirst().first == "v1", let identity,
+              let peer = NostrPublicKey.parse(bot),
+              let key = try? NIP44V2.conversationKey(privateKey: identity.privateKey, publicKey: peer)
+        else { return [] }
+        for payload in tags[0].dropFirst(2) where payload.utf8.count <= 512 {
+            guard let data = try? NIP44V2.decrypt(payload, conversationKey: key),
+                  let grant = try? JSONDecoder().decode(Grant.self, from: data),
+                  grant.mask.utf8.count == commands.count,
+                  grant.mask.utf8.allSatisfy({ $0 == 48 || $0 == 49 })
+            else { continue }
+            return Set(zip(commands, grant.mask).compactMap { command, bit in
+                bit == "1" && command.roles?.contains(grant.role) == true ? command.name : nil
+            })
+        }
+        return []
+    }
+}
+
 /// Fetches a peer's bot commands from its relays. Modeled on
 /// `NostrContactFinder.profiles`: one connection per relay in a task group,
 /// collecting until EOSE/timeout; the newest event by `createdAt` wins.
 public enum BotCommandFinder {
-    public static func commands(
+    public static func catalog(
         publicKey: String,
         relayURLs: [String],
         identity: NostrIdentity? = nil,
         timeout: Duration = .seconds(3),
         fetcher: any NostrOneShotFetching = NostrFreshConnectionFetcher()
-    ) async -> [BotCommand]? {
+    ) async -> BotCommandCatalog? {
         let relays = TaskifyRelayURL.normalizedList(relayURLs)
         guard let parsedKey = NostrPublicKey.parse(publicKey)?.hexString, !relays.isEmpty else {
             return nil
@@ -266,13 +314,15 @@ public enum BotCommandFinder {
             timeout: timeout,
             fetcher: fetcher
         )
-        let latest = events
-            .filter { event in
-                BotCommandsContract.decode(event: event, publicKey: parsedKey) != nil
+        let newestFirst = events.sorted {
+            $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt
+        }
+        for event in newestFirst {
+            if let commands = BotCommandsContract.decode(event: event, publicKey: parsedKey) {
+                return BotCommandCatalog(event: event, commands: commands, identity: identity)
             }
-            .max { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
-        guard let latest else { return nil }
-        return BotCommandsContract.decode(event: latest, publicKey: parsedKey)
+        }
+        return nil
     }
 
     /// The shared one-shot fetcher deliberately stays anonymous: it serves public metadata and
@@ -375,15 +425,17 @@ public enum BotCommandFinder {
 
 /// Persisted cache of parsed commands per peer so the "/" menu is available
 /// instantly at startup, with refreshes reconciling in the background.
-/// Stored in UserDefaults like AppModel's other small caches; contains only
-/// public bot-command strings (no user data). Used from the main actor only.
+/// Stored in UserDefaults. Published grants are scoped to the account that
+/// decrypted them and the event that advertised them. Used from the main actor only.
 public struct BotCommandsCache {
     private struct Entry: Codable {
         let commands: [BotCommand]
         let fetchedAt: Date
+        var eventID: String? = nil
+        var publishedAt: Int? = nil
+        var publishedGrants: [String: Set<String>]? = nil
     }
 
-    public static let permissionRefreshInterval: TimeInterval = 15 * 60
     public static let refreshInterval: TimeInterval = 24 * 60 * 60
     private let storageKey: String
     private let permissionStorageKey: String
@@ -409,15 +461,45 @@ public struct BotCommandsCache {
     public func save(_ commands: [BotCommand], for publicKey: String) {
         var all = entries()
         all[publicKey.lowercased()] = Entry(commands: commands, fetchedAt: Date())
+        persist(all)
+    }
+
+    public func save(_ catalog: BotCommandCatalog, for publicKey: String) {
+        let key = publicKey.lowercased()
+        var all = entries()
+        let previous = all[key]
+        if let publishedAt = previous?.publishedAt, let eventID = previous?.eventID,
+           (catalog.createdAt < publishedAt ||
+            (catalog.createdAt == publishedAt && catalog.eventID > eventID)) {
+            return
+        }
+        var grants: [String: Set<String>]?
+        if let grantedNames = catalog.grantedNames {
+            grants = previous?.eventID == catalog.eventID ? previous?.publishedGrants ?? [:] : [:]
+            if let identityPublicKey = catalog.identityPublicKey {
+                grants?[identityPublicKey] = grantedNames
+            }
+        }
+        all[key] = Entry(commands: catalog.commands, fetchedAt: Date(), eventID: catalog.eventID,
+                         publishedAt: catalog.createdAt, publishedGrants: grants)
+        persist(all)
+    }
+
+    private func persist(_ all: [String: Entry]) {
         guard let data = try? JSONEncoder().encode(all) else { return }
         defaults.set(data, forKey: storageKey)
     }
 
-    /// Cached commands after applying an authenticated role manifest. A nil
-    /// manifest means the account has no permission receipt and sees legacy
-    /// unrestricted catalogs only.
+    /// Use the current published grant, with a legacy receipt for older catalogs.
     public func authorizedCommands(for publicKey: String, identityPublicKey: String) -> [BotCommand]? {
-        guard let commands = commands(for: publicKey) else { return nil }
+        guard let entry = entries()[publicKey.lowercased()] else { return nil }
+        let commands = entry.commands
+        if let grants = entry.publishedGrants {
+            guard let publishedAt = entry.publishedAt,
+                  Date().timeIntervalSince1970 - Double(publishedAt) < BotCommandCatalog.grantLifetime,
+                  let allowed = grants[identityPublicKey.lowercased()] else { return [] }
+            return commands.filter { allowed.contains($0.name) }
+        }
         let receipt = permissionReceipt(for: publicKey, identityPublicKey: identityPublicKey)
         if commands.contains(where: { !($0.roles ?? []).isEmpty }) {
             guard let receipt else { return [] }
@@ -437,13 +519,6 @@ public struct BotCommandsCache {
         all[permissionKey(publicKey, identityPublicKey)] = receipt
         guard let data = try? JSONEncoder().encode(all) else { return }
         defaults.set(data, forKey: permissionStorageKey)
-    }
-
-    public func shouldRefreshPermissions(for publicKey: String, identityPublicKey: String) -> Bool {
-        guard let receipt = permissionReceipt(for: publicKey, identityPublicKey: identityPublicKey) else {
-            return true
-        }
-        return Date().timeIntervalSince(receipt.receivedAt) > Self.permissionRefreshInterval
     }
 
     private func permissionKey(_ publicKey: String, _ identity: String) -> String {

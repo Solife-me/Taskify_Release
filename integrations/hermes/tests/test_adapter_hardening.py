@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -33,6 +34,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._roles = None
         self.app.extra = {}
         self.app._taskify_menus = adapter._taskify.PickerMenus()
+        self.app._command_catalog_changed = asyncio.Event()
         self.app._command_approvals = OrderedDict()
         self.app._groups = None
         self.app._loop_guard = None
@@ -1090,12 +1092,22 @@ class CommandCatalogPublishTests(unittest.IsolatedAsyncioTestCase):
         successful = SimpleNamespace(id="event", success=["wss://relay.damus.io"], failed={})
         rejected = SimpleNamespace(id="event", success=[], failed={"wss://nos.lol": "rate-limited"})
         client = self._Client([successful, rejected])
+        owner = ns.Keys.generate()
+        family = ns.Keys.generate()
         app = object.__new__(adapter.NostrDmAdapter)
-        app._my_hex = "b" * 64
         app._keys = ns.Keys.generate()
+        app._my_hex = app._keys.public_key().to_hex()
         app._signer = adapter._sdk_signer(app._keys)
+        app._command_catalog_created_at = 0
+        app._configured_owner = owner.public_key().to_hex()
+        app._roles = Mock()
+        app._roles.all_non_owner.return_value = {family.public_key().to_hex(): "family"}
+        app._roles.get.return_value = "family"
+        app._gateway_command_allowed = Mock(side_effect=lambda peer, name: name != "resume")
+        client.send_event_to = AsyncMock(wraps=client.send_event_to)
         app._target_relays = AsyncMock(return_value=["wss://relay.damus.io", "wss://nos.lol"])
         with patch.object(adapter._taskify, "DISCOVERY_RELAYS", ()), \
+             patch.object(policy, "hook_registered", return_value=True), \
              patch.object(adapter, "_relay_client", return_value=client), \
              patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0), \
              patch.object(adapter.NostrDmAdapter, "_wait_for_command_relays") as wait, \
@@ -1106,6 +1118,27 @@ class CommandCatalogPublishTests(unittest.IsolatedAsyncioTestCase):
         wait.assert_awaited_once_with(client, ["wss://relay.damus.io", "wss://nos.lol"])
         self.assertEqual(client.sent, ["wss://relay.damus.io", "wss://nos.lol"])
         self.assertTrue(any("published to 1 of 2 relays" in line for line in logs.output), logs.output)
+        event = client.send_event_to.await_args.args[1]
+        tags = adapter._tag_vectors(event)
+        ciphertexts = next(tag[2:] for tag in tags if tag[:2] == ["taskify-bot-command-grants", "v1"])
+        self.assertEqual(len(ciphertexts), 2)
+        self.assertNotIn(family.public_key().to_hex(), event.as_json())
+        names = [tag[1] for tag in tags if tag[0] == "command"]
+        for recipient, role in ((owner, "owner"), (family, "family")):
+            grants = []
+            for ciphertext in ciphertexts:
+                try:
+                    grants.append(json.loads(ns.nip44_decrypt(
+                        recipient.secret_key(), app._keys.public_key(), ciphertext,
+                    )))
+                except Exception:
+                    continue  # The other role's ciphertext cannot be opened.
+            self.assertEqual(len(grants), 1)
+            self.assertEqual(grants[0]["role"], role)
+            allowed = {name for name, bit in zip(names, grants[0]["mask"]) if bit == "1"}
+            self.assertIn("whoami", allowed)
+            self.assertEqual("role" in allowed, role == "owner")
+            self.assertNotIn("sessions", allowed)
 
     async def test_catalog_no_acknowledgement_is_a_warning_and_connection_failure_is_recoverable(self):
         client = self._Client([
@@ -1116,6 +1149,9 @@ class CommandCatalogPublishTests(unittest.IsolatedAsyncioTestCase):
         app._my_hex = "b" * 64
         app._keys = ns.Keys.generate()
         app._signer = adapter._sdk_signer(app._keys)
+        app._command_catalog_created_at = 0
+        app._configured_owner = ""
+        app._roles = None
         app._target_relays = AsyncMock(return_value=["wss://relay.damus.io", "wss://nos.lol"])
         with patch.object(adapter._taskify, "DISCOVERY_RELAYS", ()), \
              patch.object(adapter, "_relay_client", return_value=client), \

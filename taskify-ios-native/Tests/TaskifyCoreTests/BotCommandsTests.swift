@@ -157,13 +157,13 @@ struct BotCommandsTests {
         let older = try commandsEvent([("old", "Older")], createdAt: 1_700_000_000)
         let newer = try commandsEvent([("new", "Newer"), ("queue", "Queue")], createdAt: 1_700_000_100)
         let fetcher = BotCommandRecordingFetcher(events: [older, newer])
-        let commands = await BotCommandFinder.commands(
+        let catalog = await BotCommandFinder.catalog(
             publicKey: identity.publicKeyHex,
             relayURLs: [fetcher.relayURL],
             timeout: .milliseconds(200),
             fetcher: fetcher
         )
-        #expect(commands?.map(\.name) == ["new", "queue"])
+        #expect(catalog?.commands.map(\.name) == ["new", "queue"])
         let requested = await fetcher.requestedFilter
         #expect(requested?.kinds == [BotCommandsContract.eventKind])
         #expect(requested?.authors == [identity.publicKeyHex])
@@ -256,6 +256,47 @@ struct BotCommandsTests {
     }
 
     // MARK: - Cache
+
+    @Test("published grants populate a clean cache and newer catalogs revoke access")
+    func publishedGrantLifecycle() throws {
+        let family = try NostrIdentity(privateKey: Data(repeating: 4, count: 32))
+        let other = try NostrIdentity(privateKey: Data(repeating: 5, count: 32))
+        let bot = identity.publicKeyHex
+        let now = Int(Date().timeIntervalSince1970)
+        let commands = [
+            BotCommand(name: "role", description: "Manage", roles: [.owner]),
+            BotCommand(name: "status", description: "Status", roles: [.owner, .family]),
+        ]
+        let ciphertext = try NIP44V2.encrypt(
+            Data(#"{"role":"family","mask":"01"}"#.utf8),
+            privateKey: identity.privateKey, publicKey: family.publicKey
+        )
+        func event(grants: [String], at createdAt: Int) throws -> NostrEvent {
+            try NostrEvent.signed(
+                privateKey: identity.privateKey, createdAt: createdAt, kind: 30078,
+                tags: [["d", "taskify-bot-commands"], ["command", "role", "Manage", "role:owner"],
+                       ["command", "status", "Status", "role:owner", "role:family"],
+                       ["taskify-bot-command-grants", "v1"] + grants], content: ""
+            )
+        }
+        let suite = "PublishedBotCommands-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = BotCommandsCache(defaults: defaults)
+        let original = try event(grants: [ciphertext], at: now)
+        let expired = try event(grants: [ciphertext], at: now - 3601)
+        let usable = BotCommandCatalog(event: original, commands: commands, identity: family)
+        cache.save(BotCommandCatalog(event: expired, commands: commands, identity: family), for: bot)
+        #expect(cache.authorizedCommands(for: bot, identityPublicKey: family.publicKeyHex) == [])
+        cache.save(usable, for: bot)
+        cache.save(BotCommandCatalog(event: original, commands: commands, identity: other), for: bot)
+        #expect(cache.authorizedCommands(for: bot, identityPublicKey: family.publicKeyHex) == [commands[1]])
+        #expect(cache.authorizedCommands(for: bot, identityPublicKey: other.publicKeyHex) == [])
+        let revoked = try event(grants: [], at: now + 1)
+        cache.save(BotCommandCatalog(event: revoked, commands: commands, identity: family), for: bot)
+        cache.save(usable, for: bot)
+        #expect(cache.authorizedCommands(for: bot, identityPublicKey: family.publicKeyHex) == [])
+    }
 
     @Test("role tags and authenticated receipts filter the picker without changing its shape")
     func roleFilteredCommands() throws {

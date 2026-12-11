@@ -888,7 +888,7 @@ private struct MacChatComposer: View {
             }
         }
         .task(id: peer) {
-            if !isGroup { await model.refreshBotCommands(publicKey: peer) }
+            if !isGroup { await model.refreshBotCommands(publicKey: peer, force: true) }
         }
         .onAppear {
             proxy.onReply = { message in reply = message }

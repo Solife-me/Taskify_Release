@@ -67,7 +67,7 @@ Publish to **both** of these relay sets so every client finds the list:
 
 The commands list is a **public** Nostr event. It must contain only command names and short descriptions:
 
-- **Never** include user data: no npubs of other people, no relays belonging to your user, no chat content, no task data, no identifiers tied to a specific human.
+- **Never** include plaintext user data: no npubs of other people, no relays belonging to your user, no chat content, no task data, no identifiers tied to a specific human.
 - **Never** include secrets of any kind: no nsec, no API keys, no tokens, no passwords.
 - Keep `content` empty and descriptions generic ("Create a task: /new_task <title>") rather than personal ("Create a task for Nathan").
 
@@ -83,19 +83,27 @@ Use the Commands button or type `/` to filter by prefix. Selecting a command sen
 immediately when it needs no arguments. Commands marked `requires-arguments` open
 argument entry.
 
-The Hermes integration tags each command with its allowed roles and publishes
-the full catalog. Taskify fetches the public catalog, then sends an encrypted
-`/command_permissions` request. Hermes answers only after the normal Nostr actor
-and role admission checks. The response is a kind-14 reply to that exact rumor,
-with `["taskify-bot-command-permissions", "v1", "response"]`,
-`["role", "<role>"]`, and one `["command", "<name>"]` per permitted command.
-The client validates the bot signature, DM conversation, request reply binding,
-and role tag before using the receipt. An account with no role receives no
-permission response and therefore no role-tagged commands. The receipt is
-stored per bot and local identity and refreshed every 15 minutes. Hermes still
-enforces every command at dispatch time.
+Hermes includes the public role tags and an optional
+`["taskify-bot-command-grants", "v1", "<ciphertext>", ...]` tag in the same
+signed catalog. For each admitted account, the bot NIP-44 encrypts
+`{"role":"<role>","mask":"<bits>"}` with that account's public key. The mask
+has one bit per command in catalog order. Each `1` grants that command if
+the public tag also permits the role. The tag carries ciphertexts without
+recipient keys or role labels. A client verifies the catalog signature and
+uses its own key to open its grant. Opening a conversation uses a relay read
+and sends no chat message.
 
-The native iOS client revalidates the list whenever the conversation opens or returns to the foreground, even if its persisted cache is fresh. Cached commands stay available while the request runs or if the relays cannot be reached. Passive contact lookups retain a 24-hour cache interval.
+Hermes republishes the catalog on startup, after role changes through the
+adapter, and every 30 minutes. Grants expire one hour after the catalog's
+signed timestamp. A newer catalog without a matching grant clears access
+to the picker for that account, and Hermes checks permissions again whenever
+a command runs. Clients revalidate when opening a conversation and can use
+an unexpired cached grant while the relay lookup runs or the network is offline.
+
+Legacy public catalogs still populate the picker directly. Role-tagged
+catalogs from older Hermes versions can use an existing DM permission
+receipt. Fresh accounts get automatic role-filtered discovery when the
+gateway is updated to publish encrypted grants.
 
 ## Shortcut: taskify CLI
 

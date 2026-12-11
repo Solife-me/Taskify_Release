@@ -55,13 +55,10 @@ import { useContactLookup } from "./hooks/useContactLookup";
 import { useContactDetail } from "./hooks/useContactDetail";
 import {
   fetchBotCommands,
-  loadCachedBotCommands,
+  loadVisibleBotCommands,
   saveCachedBotCommands,
   shouldRefreshCachedBotCommands,
-  commandsForReceipt,
-  commandPermissionsAreFresh,
-  BOT_COMMAND_PERMISSION_REQUEST_TAG,
-  loadCommandPermissionReceipt,
+  visibleBotCommands,
   type BotCommand,
 } from "../lib/botCommands";
 import { useDmThreadUtils } from "./hooks/useDmThreadUtils";
@@ -707,52 +704,46 @@ persistBlockedPeers,
   // refreshed in the background. The published list itself is the signal
   // that the peer is a bot (docs/reference/bot-command-lists.md).
   const [botCommandCatalog, setBotCommandCatalog] = useState<{
-    peer: string;
+    key: string;
     commands: BotCommand[];
   } | null>(null);
   const activeBotPeer = !activeThread?.groupId ? activeThread?.peerPubkey?.toLowerCase() : undefined;
-  const activeBotCommands = botCommandCatalog?.peer === activeBotPeer ? botCommandCatalog?.commands ?? null : null;
-  const activeBotCommandsPeerRef = useRef<string | null>(null);
+  const botCommandIdentity = nostrIdentityInfo.identity;
+  const activeBotKey = activeBotPeer ? `${botCommandIdentity?.pubkey ?? ""}:${activeBotPeer}` : null;
+  const activeBotCommands = botCommandCatalog?.key === activeBotKey ? botCommandCatalog?.commands ?? null : null;
+  const activeBotKeyRef = useRef<string | null>(null);
   const botCommandsFetchingRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    const peerHex = activeBotPeer ?? null;
-    activeBotCommandsPeerRef.current = peerHex;
-    if (!open || !isChatPage || chatView !== "conversation" || !peerHex) {
+    activeBotKeyRef.current = null;
+    if (!open || !isChatPage || chatView !== "conversation" || !activeBotPeer || !activeBotKey) {
       setBotCommandCatalog(null);
       return;
     }
-    const cached = loadCachedBotCommands(peerHex);
-    const identity = ensureNostrIdentity();
-    const receipt = identity ? loadCommandPermissionReceipt(peerHex, identity.pubkey) : null;
-    setBotCommandCatalog(cached ? { peer: peerHex, commands: commandsForReceipt(cached, receipt) } : null);
-    if (!shouldRefreshCachedBotCommands(peerHex)) return;
-    if (botCommandsFetchingRef.current.has(peerHex)) return;
-    botCommandsFetchingRef.current.add(peerHex);
+    activeBotKeyRef.current = activeBotKey;
+    const cached = loadVisibleBotCommands(activeBotPeer, botCommandIdentity);
+    setBotCommandCatalog(cached ? { key: activeBotKey, commands: cached } : null);
+    if (!shouldRefreshCachedBotCommands(activeBotPeer)) return;
+    if (botCommandsFetchingRef.current.has(activeBotKey)) return;
+    botCommandsFetchingRef.current.add(activeBotKey);
     void (async () => {
       try {
         const pool = ensureNostrPool();
-        const relays = await resolveNip17Relays(peerHex, defaultNostrRelays);
-        const { commands } = await fetchBotCommands(pool, relays, peerHex);
-        if (commands.length) {
-          saveCachedBotCommands(peerHex, commands);
-          const currentIdentity = ensureNostrIdentity();
-          const receipt = currentIdentity ? loadCommandPermissionReceipt(peerHex, currentIdentity.pubkey) : null;
-          if (activeBotCommandsPeerRef.current === peerHex) {
-            setBotCommandCatalog({ peer: peerHex, commands: commandsForReceipt(commands, receipt) });
-          }
-          if (currentIdentity && !commandPermissionsAreFresh(peerHex, currentIdentity.pubkey)) {
-            await sendDirectTextMessage(peerHex, "/command_permissions",
-              [[...BOT_COMMAND_PERMISSION_REQUEST_TAG]]);
-          }
-        }
+        const inboxRelays = await resolveNip17Relays(activeBotPeer, defaultNostrRelays);
+        const relays = [...new Set([...inboxRelays, ...defaultNostrRelays])];
+        const { commands, event } = await fetchBotCommands(pool, relays, activeBotPeer);
+        if (!event) return;
+        const entry = saveCachedBotCommands(activeBotPeer, commands, event);
+        if (activeBotKeyRef.current !== activeBotKey) return;
+        setBotCommandCatalog({ key: activeBotKey,
+          commands: visibleBotCommands(activeBotPeer, botCommandIdentity, entry) });
       } catch {
         // Offline or unreachable — cached commands (if any) still stand.
       } finally {
-        botCommandsFetchingRef.current.delete(peerHex);
+        botCommandsFetchingRef.current.delete(activeBotKey);
       }
     })();
-  }, [activeBotPeer, chatView, defaultNostrRelays, ensureNostrPool, ensureNostrIdentity,
-      isChatPage, open, resolveNip17Relays, sendDirectTextMessage]);
+  }, [activeBotKey, activeBotPeer, botCommandIdentity, chatView, defaultNostrRelays, ensureNostrPool,
+      isChatPage, open, resolveNip17Relays]);
   useEffect(() => {
     if (!scrollToMessageId || chatView !== "conversation") return;
     scrollToMessageIdRef.current = scrollToMessageId;

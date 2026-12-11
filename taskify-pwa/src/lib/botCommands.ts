@@ -1,4 +1,5 @@
-import { verifyEvent, type Event as NostrEvent } from "nostr-tools";
+import { hexToBytes } from "@noble/hashes/utils.js";
+import { nip44, verifyEvent, type Event as NostrEvent } from "nostr-tools";
 
 import type { SessionPool } from "../nostr/SessionPool";
 import { LS_BOT_COMMANDS_CACHE } from "../localStorageKeys";
@@ -22,10 +23,13 @@ import {
 } from "taskify-core";
 
 const BOT_COMMANDS_CACHE_REFRESH_TTL_MS = 24 * 60 * 60 * 1000;
+const COMMAND_GRANTS_TAG = "taskify-bot-command-grants";
+const COMMAND_GRANTS_TTL_SECONDS = 60 * 60;
 
 type CachedBotCommandsEntry = {
   commands: BotCommand[];
   fetchedAt: number;
+  published?: { id: string; createdAt: number; grantTags: string[][] };
 };
 
 export type CommandPermissionReceipt = {
@@ -35,7 +39,6 @@ export type CommandPermissionReceipt = {
 };
 
 const BOT_COMMAND_PERMISSION_PREFIX = "taskify_command_permissions:";
-const BOT_COMMAND_PERMISSION_TTL_MS = 15 * 60 * 1000;
 
 export type BotCommandsResult = {
   event: NostrEvent | null;
@@ -52,17 +55,18 @@ export async function fetchBotCommands(
   relays: string[],
   pubkey: string,
 ): Promise<BotCommandsResult> {
-  const event = await pool.get(relays, {
+  const events = await pool.list(relays, [{
     kinds: [BOT_COMMANDS_KIND],
     authors: [pubkey],
     "#d": [BOT_COMMANDS_D_TAG],
-  });
-  if (!event || event.pubkey !== pubkey.toLowerCase() || !verifyEvent(event)) {
-    return { event: null, commands: [] };
+  }]);
+  events.sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
+  for (const event of events) {
+    if (event.pubkey !== pubkey.toLowerCase() || !verifyEvent(event)) continue;
+    const commands = parseBotCommands(event);
+    if (commands) return { event, commands };
   }
-  const commands = parseBotCommands(event);
-  if (!commands) return { event: null, commands: [] };
-  return { event, commands };
+  return { event: null, commands: [] };
 }
 
 type BotCommandsCacheMap = Record<string, CachedBotCommandsEntry>;
@@ -96,10 +100,11 @@ export function loadCachedBotCommands(peerHex: string): BotCommand[] | null {
   return entry.commands;
 }
 
-/** True when the cached entry is missing or older than the refresh TTL. */
+/** Revalidate role-gated catalogs on thread open so revocations take effect promptly. */
 export function shouldRefreshCachedBotCommands(peerHex: string): boolean {
   const entry = loadCacheMap()[peerHex.toLowerCase()];
-  if (!entry) return true;
+  if (!entry || !loadCachedBotCommands(peerHex)) return true;
+  if (entry.published?.grantTags.length || entry.commands.some((command) => command.roles?.length)) return true;
   return Date.now() - (entry.fetchedAt || 0) > BOT_COMMANDS_CACHE_REFRESH_TTL_MS;
 }
 
@@ -118,11 +123,6 @@ export function saveCommandPermissionReceipt(peerHex: string, identityHex: strin
     JSON.stringify({ ...receipt, fetchedAt: Date.now() }));
 }
 
-export function commandPermissionsAreFresh(peerHex: string, identityHex: string) {
-  const receipt = loadCommandPermissionReceipt(peerHex, identityHex);
-  return !!receipt && Date.now() - receipt.fetchedAt <= BOT_COMMAND_PERMISSION_TTL_MS;
-}
-
 /** Filter the existing picker data; legacy unrestricted catalogs retain old behavior. */
 export function commandsForReceipt(commands: BotCommand[], receipt: CommandPermissionReceipt | null) {
   if (!commands.some((command) => command.roles?.length)) return commands;
@@ -130,9 +130,63 @@ export function commandsForReceipt(commands: BotCommand[], receipt: CommandPermi
   return commands.filter((command) => receipt.commands.includes(command.name));
 }
 
-export function saveCachedBotCommands(peerHex: string, commands: BotCommand[]) {
+/** A published grant wins over the older DM receipt and expires with its signed catalog. */
+export function loadVisibleBotCommands(
+  peerHex: string,
+  identity: { pubkey: string; secret: string } | null,
+): BotCommand[] | null {
+  const commands = loadCachedBotCommands(peerHex);
+  if (!commands) return null;
+  const published = loadCacheMap()[peerHex.toLowerCase()]?.published;
+  return visibleBotCommands(peerHex, identity, { commands, published });
+}
+
+export function visibleBotCommands(
+  peerHex: string,
+  identity: { pubkey: string; secret: string } | null,
+  { commands, published }: Pick<CachedBotCommandsEntry, "commands" | "published">,
+): BotCommand[] {
+  const grantTags = published?.grantTags;
+  if (!grantTags?.length) {
+    return commandsForReceipt(commands, identity ? loadCommandPermissionReceipt(peerHex, identity.pubkey) : null);
+  }
+  if (!identity || !published || Date.now() / 1000 - published.createdAt >= COMMAND_GRANTS_TTL_SECONDS ||
+      grantTags.length !== 1 || grantTags[0][1] !== "v1") return [];
+  try {
+    const key = nip44.v2.utils.getConversationKey(hexToBytes(identity.secret), peerHex);
+    for (const payload of grantTags[0].slice(2)) {
+      if (payload.length > 512) continue;
+      try {
+        const { role, mask } = JSON.parse(nip44.v2.decrypt(payload, key));
+        if ((role !== "owner" && role !== "family" && role !== "friend") ||
+            typeof mask !== "string" || mask.length !== commands.length || /[^01]/.test(mask)) continue;
+        return commands.filter((command, index) => mask[index] === "1" && command.roles?.includes(role));
+      } catch {
+        // The catalog can contain ciphertext for other accounts.
+      }
+    }
+  } catch {
+    // Key unavailable or invalid.
+  }
+  return [];
+}
+
+export function saveCachedBotCommands(peerHex: string, commands: BotCommand[], event?: NostrEvent) {
   const key = peerHex.toLowerCase();
   const map = loadCacheMap();
-  map[key] = { commands, fetchedAt: Date.now() };
+  const previous = map[key]?.published;
+  if (event && previous && (event.created_at < previous.createdAt ||
+      (event.created_at === previous.createdAt && event.id > previous.id))) return map[key];
+  const entry = {
+    commands,
+    fetchedAt: Date.now(),
+    ...(event ? { published: {
+      id: event.id,
+      createdAt: event.created_at,
+      grantTags: event.tags.filter((tag) => tag[0] === COMMAND_GRANTS_TAG),
+    } } : {}),
+  };
+  map[key] = entry;
   persistCacheMap(map);
+  return entry;
 }

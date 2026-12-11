@@ -1,10 +1,12 @@
 """The Taskify bot command list and private Hermes picker actions."""
 
+import json
 import re
 import time
 from collections import OrderedDict
 
 COMMAND_D_TAG = "taskify-bot-commands"
+COMMAND_GRANTS_TAG = "taskify-bot-command-grants"
 DISCOVERY_RELAYS = ("wss://relay.damus.io", "wss://nos.lol", "wss://relay.solife.me")
 MENU_TAG = "taskify-bot-menu"
 ACTION_TAG = "taskify-bot-ui"
@@ -99,6 +101,21 @@ def permission_tags(role, commands):
     return [PERMISSION_RESPONSE, ["role", role], *(
         ["command", name] for name in commands
     )]
+
+
+def command_grants_tag(tags, peers, allowed, encrypt, family_commands, registry):
+    """Put the private per-peer grants in the same signed event as their catalog."""
+    catalog = [tag[1] for tag in tags if tag[0] == "command"]
+    grants = [COMMAND_GRANTS_TAG, VERSION]
+    for peer, role in peers:
+        permitted = _permitted_commands(
+            role, lambda name: allowed(peer, name), family_commands, registry,
+        )
+        mask = "".join("1" if name in permitted else "0" for name in catalog)
+        ciphertext = encrypt(peer, json.dumps({"role": role, "mask": mask}, separators=(",", ":")))
+        if ciphertext:
+            grants.append(ciphertext)
+    return grants
 
 
 def _permitted_commands(role, allowed, family_commands, registry):

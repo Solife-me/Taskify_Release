@@ -202,13 +202,12 @@ union of what the bot understands. Each command includes `role:owner`,
 `role:family`, and/or `role:friend` tags. The Nostr role policy, adapter command
 gate, and Hermes gateway still enforce every command at dispatch time.
 
-Taskify sends `/command_permissions` with an encrypted request tag after loading
-the public list. Only an admitted Nostr role reaches the handler. Its reply is
-bound to that request and carries the authenticated role plus permitted command
-names. The client validates the bot, conversation, reply parent, marker, and
-role before filtering the unchanged inline picker. Accounts without a role get
-no response or tagged commands. Receipts are cached per bot and local identity
-and refreshed every 15 minutes on iOS, Mac, Watch, and web.
+Hermes includes a NIP-44 encrypted grant for each admitted account in the
+signed catalog. Taskify verifies the signature and opens the grant for its
+active account to populate the picker. Discovery uses a relay read and sends
+no chat message. Hermes republishes the catalog on startup, after role
+changes through the adapter, and every 30 minutes. Grants expire one hour
+after publication. Older clients can still request a permission receipt.
 
 Open a direct chat with the bot in Taskify and use the commands button or type
 `/` to filter by prefix. Selecting a command sends it immediately when it needs

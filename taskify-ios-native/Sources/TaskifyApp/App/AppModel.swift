@@ -918,48 +918,27 @@ final class AppModel {
     }
 
     func refreshBotCommands(publicKey: String, force: Bool = false) async {
-        let key = publicKey.lowercased()
+        let account = identityPublicKey
+        guard let parsed = NostrPublicKey.parse(publicKey)?.hexString else { return }
+        let key = "\(account):\(parsed)"
         guard !botCommandsInFlight.contains(key),
-              let parsed = NostrPublicKey.parse(publicKey)?.hexString,
               botCommandsCache.shouldRefresh(publicKey: parsed, force: force) else { return }
         botCommandsInFlight.insert(key)
         defer { botCommandsInFlight.remove(key) }
+        let identity = try? activeIdentity()
         // Public command lists may be updated on either inbox or discovery relays.
         let relays = await NIP17InboxRelayResolver.resolve(
             recipientPublicKey: parsed,
             discoveryRelayURLs: appRelays
         )
         guard !relays.isEmpty else { return }
-        let identity = try? activeIdentity()
-        guard let commands = await BotCommandFinder.commands(
+        guard let catalog = await BotCommandFinder.catalog(
             publicKey: parsed,
             relayURLs: TaskifyRelayURL.normalizedList(relays + appRelays),
             identity: identity
-        ), !commands.isEmpty else { return }
-        botCommandsCache.save(commands, for: parsed)
+        ), acceptsAccountActivity(account) else { return }
+        botCommandsCache.save(catalog, for: parsed)
         botCommandsVersion += 1
-        // Role-gated catalogs cannot render until their authenticated receipt arrives. Request
-        // once for a new/revalidated catalog, and once more only when no usable receipt exists.
-        // This recovers a receipt lost during the request/response ingestion race without
-        // sending a permission DM every time an existing authorized menu is revalidated.
-        let authorized = botCommandsCache.authorizedCommands(
-            for: parsed,
-            identityPublicKey: identityPublicKey
-        ) ?? []
-        await refreshCommandPermissions(publicKey: parsed, force: authorized.isEmpty)
-    }
-
-    private func refreshCommandPermissions(publicKey: String, force: Bool = false) async {
-        guard force || !botCommandsCache.shouldRefreshPermissions(
-            for: publicKey,
-            identityPublicKey: identityPublicKey
-        ) else { return }
-        do {
-            try await sendDirectMessage(to: publicKey, content: "/command_permissions",
-                                        additionalTags: [BotCommandPermissionContract.requestMarker])
-        } catch {
-            return
-        }
     }
 
     func markDirectMessageThreadRead(peerPublicKey: String) {

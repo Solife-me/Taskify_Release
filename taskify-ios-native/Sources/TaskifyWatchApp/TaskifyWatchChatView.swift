@@ -721,6 +721,7 @@ private struct TaskifyWatchConversationView: View {
         }
         .task(id: conversationID) {
             guard groupID == nil else { return }
+            botCommands = model.cachedBotCommands(peer: conversationID) ?? []
             botCommands = await model.discoverBotCommands(peer: conversationID) ?? []
         }
         .sheet(item: $botSheet) { sheet in

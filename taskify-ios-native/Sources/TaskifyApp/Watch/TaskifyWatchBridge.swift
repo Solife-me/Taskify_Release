@@ -617,7 +617,7 @@ extension TaskifyWatchBridge: WCSessionDelegate {
                     replyHandler([:])
                     return
                 }
-                await model.refreshBotCommands(publicKey: peer)
+                await model.refreshBotCommands(publicKey: peer, force: true)
                 guard let commands = model.botCommands(publicKey: peer),
                       let data = try? JSONEncoder().encode(commands) else {
                     replyHandler([:])
