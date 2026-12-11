@@ -71,12 +71,22 @@ def reset_actor(token) -> None:
 
 
 def get_actor() -> Optional[str]:
-    return _current_actor_context()[0]
+    actor = _current_actor_context()[0]
+    if actor:
+        return actor
+    if _bound_session_env("HERMES_SESSION_PLATFORM") in ("nostr", "nostr-friend"):
+        return _gateway_actor() or None
+    return None
 
 
 def get_conversation() -> str:
     """The authenticated Nostr chat or group room for the current agent turn."""
-    return _current_actor_context()[2]
+    conversation = _current_actor_context()[2]
+    if conversation:
+        return conversation
+    if _bound_session_env("HERMES_SESSION_PLATFORM") in ("nostr", "nostr-friend"):
+        return _bound_session_env("HERMES_SESSION_CHAT_ID")
+    return ""
 
 
 def _current_actor_context():

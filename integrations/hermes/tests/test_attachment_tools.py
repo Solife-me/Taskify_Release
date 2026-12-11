@@ -146,6 +146,70 @@ class GeneratedAttachmentTests(unittest.TestCase):
         self.assertNotIn("nsec", properties)
 
 
+class TurnBindingFallbackTests(unittest.TestCase):
+    def test_context_actor_and_conversation_take_precedence(self):
+        token = policy.set_actor("ab" * 32, conversation="chat-context")
+        try:
+            with patch.object(policy, "_bound_session_env", return_value="") as bound:
+                self.assertEqual(policy.get_actor(), "ab" * 32)
+                self.assertEqual(policy.get_conversation(), "chat-context")
+            bound.assert_not_called()
+        finally:
+            policy.reset_actor(token)
+
+    def test_empty_context_falls_back_to_bound_nostr_turn(self):
+        token = policy.set_actor(None, conversation="")
+        try:
+            bound = {
+                "HERMES_SESSION_PLATFORM": "nostr",
+                "HERMES_SESSION_ACTOR_ID": "ab" * 32,
+                "HERMES_SESSION_CHAT_ID": "cd" * 32,
+            }
+            with patch.object(policy, "_bound_session_env", side_effect=bound.get):
+                self.assertEqual(policy.get_actor(), "ab" * 32)
+                self.assertEqual(policy.get_conversation(), "cd" * 32)
+        finally:
+            policy.reset_actor(token)
+
+    def test_friend_lane_uses_the_same_bound_turn_fallback(self):
+        token = policy.set_actor(None, conversation="")
+        try:
+            bound = {
+                "HERMES_SESSION_PLATFORM": "nostr-friend",
+                "HERMES_SESSION_USER_ID": "ef" * 32,
+                "HERMES_SESSION_CHAT_ID": "12" * 32,
+            }
+            with patch.object(policy, "_bound_session_env", side_effect=bound.get):
+                self.assertEqual(policy.get_actor(), "ef" * 32)
+                self.assertEqual(policy.get_conversation(), "12" * 32)
+        finally:
+            policy.reset_actor(token)
+
+    def test_cleared_or_non_nostr_binding_returns_no_context(self):
+        token = policy.set_actor(None, conversation="")
+        try:
+            for platform in ("", "telegram"):
+                bound = {"HERMES_SESSION_PLATFORM": platform}
+                with self.subTest(platform=platform),                      patch.object(policy, "_bound_session_env", side_effect=bound.get):
+                    self.assertIsNone(policy.get_actor())
+                    self.assertEqual(policy.get_conversation(), "")
+        finally:
+            policy.reset_actor(token)
+
+    def test_environment_values_are_not_an_implicit_fallback(self):
+        token = policy.set_actor(None, conversation="")
+        try:
+            with patch.dict(os.environ, {
+                "HERMES_SESSION_PLATFORM": "nostr",
+                "HERMES_SESSION_ACTOR_ID": "ab" * 32,
+                "HERMES_SESSION_CHAT_ID": "cd" * 32,
+            }, clear=False), patch.object(policy, "_bound_session_env", return_value=""):
+                self.assertIsNone(policy.get_actor())
+                self.assertEqual(policy.get_conversation(), "")
+        finally:
+            policy.reset_actor(token)
+
+
 class ApprovalProxyRuntimeTests(unittest.TestCase):
     def test_attachment_and_owner_notification_run_on_gateway_loop(self):
         import asyncio
