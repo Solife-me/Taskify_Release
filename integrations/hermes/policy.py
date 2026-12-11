@@ -2,9 +2,8 @@
 
 Roles (stored in ~/.hermes/nostr_roles.json, managed via owner DM commands):
   owner  — full access (the configured owner key). Manages roles.
-  family — trusted household member: same main agent, can read anything,
-           but state-changing tools are blocked with a notification DM to
-           the owner (approve-by-proxy: the owner acts on the request).
+  family — trusted household member: same main agent, with routine tools
+           available immediately and other tools approved per operation.
   friend — isolated assistant: chat + web-search/extract ONLY. No terminal,
            no file access, no Nextcloud, no memory/cron/skills/delegation.
 
@@ -48,7 +47,7 @@ ROLES = ("owner", "family", "friend")
 # Per-user tool allowances: granted with `/role allow <npub> <tool>` by the
 # owner. A family user with an allowance for a gated tool gets to use it
 # WITHOUT the owner-approval handshake (owner pre-approval by explicit grant).
-# Everything else in FAMILY_APPROVAL_REQUIRED still needs an approval request.
+# Only tools in FAMILY_STANDING_ALLOWANCE_TOOLS can receive these allowances.
 ALLOWANCE_FILE = os.path.join(ROLES_DIR, "nostr_allowances.json")
 
 # Hermes can reload the hook's module while existing adapter instances and turns live on.
@@ -81,10 +80,13 @@ def get_actor() -> Optional[str]:
 
 def get_conversation() -> str:
     """The authenticated Nostr chat or group room for the current agent turn."""
+    platform = _bound_session_env("HERMES_SESSION_PLATFORM")
+    if platform == "nostr" and _bound_session_env("HERMES_SESSION_CHAT_TYPE") == "group":
+        return _bound_session_env("HERMES_SESSION_CHAT_ID")
     conversation = _current_actor_context()[2]
     if conversation:
         return conversation
-    if _bound_session_env("HERMES_SESSION_PLATFORM") in ("nostr", "nostr-friend"):
+    if platform in ("nostr", "nostr-friend"):
         return _bound_session_env("HERMES_SESSION_CHAT_ID")
     return ""
 
@@ -609,17 +611,13 @@ def _family_verdict(actor: str, tool_name: str, args=None) -> Optional[dict]:
     Proceeds on a standing `/role allow` allowance or a live owner approval;
     otherwise creates a pending request, pages the owner and blocks.
     """
-    if tool_name not in FAMILY_APPROVAL_REQUIRED:
-        return None
-    conversation = _current_actor_context()[2]
-    if not conversation and _bound_session_env("HERMES_SESSION_PLATFORM") == "nostr" and actor == _gateway_actor():
-        conversation = _bound_session_env("HERMES_SESSION_CHAT_ID")
+    conversation = get_conversation()
     proxy = approval_proxy()
     try:
         if not conversation:
             raise ValueError("Approval conversation is unknown")
         room_id = conversation if conversation != actor else ""
-        if tool_name not in FAMILY_MEDIA_APPROVAL_REQUIRED and _allowances().has(actor, tool_name):
+        if tool_name in FAMILY_STANDING_ALLOWANCE_TOOLS and _allowances().has(actor, tool_name):
             return None
         if _approval_store().consume(actor, tool_name, args, conversation):
             return None
@@ -643,14 +641,9 @@ FRIEND_ALLOWED = {
     "web_extract",
 }
 
-# Tools a `family` member may use freely (read/browse only).
-# These state-changing or resource-intensive tools require owner approval.
-FAMILY_MEDIA_APPROVAL_REQUIRED = {"image_generate", "vision_analyze", "video_analyze", "text_to_speech"}
-# Uploading generated text or media to the public attachment service is a state-changing
-# network action, even though the task itself is encrypted. It remains one-time owner-approved
-# for family users and is not available through the web-only friend lane.
-FAMILY_ATTACHMENT_TOOLS = {"send_attachment"}
-FAMILY_APPROVAL_REQUIRED = FAMILY_MEDIA_APPROVAL_REQUIRED | FAMILY_ATTACHMENT_TOOLS | {
+# Preserve the existing choices for explicit owner-granted standing allowances.
+# Connector tools and other tools outside this set can only be approved per call.
+FAMILY_STANDING_ALLOWANCE_TOOLS = {
     "terminal",        # installs, deletes, anything on the VM
     "execute_code",
     "write_file",
@@ -690,6 +683,8 @@ def resolve_role(actor: Optional[str], owner: Optional[str]) -> Optional[str]:
 
 
 FAMILY_DM_COMMANDS = (
+    ("new", "new", "Start a fresh session in this chat", "[name]"),
+    ("stop", "stop", "Stop the current work in this chat", ""),
     ("sessions", "resume", "List your named sessions", ""),
     ("resume", "resume", "Switch to a session listed by /sessions", "<session ID>"),
     ("title", "title", "Show or rename this chat's current session", "[name]"),
@@ -697,23 +692,18 @@ FAMILY_DM_COMMANDS = (
     ("usage", "usage", "Show usage", ""),
 )
 FAMILY_DM_CANONICAL = {name: canonical for name, canonical, _, _ in FAMILY_DM_COMMANDS}
+FAMILY_DM_CANONICAL["reset"] = "new"
 
 
-def family_slash_allowed(content: str) -> bool:
+def family_slash_allowed(command: str, args: str) -> bool:
     """Accept only explicit DM forms. The gateway still checks session ownership."""
-    parts = content.strip().split(maxsplit=1)
-    if not parts or not parts[0].startswith("/"):
-        return True
-    command = parts[0][1:].lower()
-    if command in {"commands", "help", "whoami"}:
-        return True  # The adapter handles these locally.
     if command not in FAMILY_DM_CANONICAL:
         return False
-    if command == "title":
+    if command in {"new", "reset", "title"}:
         return True
     if command == "resume":
-        return len(parts) == 1 or bool(re.fullmatch(r"[0-9]{8}_[0-9]{6}_[0-9A-Fa-f]{8}", parts[1]))
-    return len(parts) == 1
+        return not args or bool(re.fullmatch(r"[0-9]{8}_[0-9]{6}_[0-9A-Fa-f]{8}", args))
+    return not args
 
 
 _STORE: Optional[RoleStore] = None
@@ -737,7 +727,7 @@ class ApprovalProxy:
         self._owner_fn = None        # zero-arg callable returning owner hex (or None)
         self._group_fn = None        # async fn(room_id, text); group posting
         self._group_lookup = None    # set by bind(); None = "no room known"
-        self._prompt_fn = None       # fn(actor, conversation) -> the sender's latest message text
+        self._prompt_fn = None       # fn(actor, conversation) -> the message that initiated this turn
         self._resume_fn = None       # async fn(request_rec) -> continue the blocked turn
         self._request_fn = None      # async fn(owner, request_rec) -> send a request card
         self._attachment_fn = None   # async fn(conversation, path, caption, protected) -> result
@@ -763,12 +753,16 @@ class ApprovalProxy:
         except Exception:
             owner_hex = None
         if not (self._loop and self._sender_fn and owner_hex):
+            if request is not None:
+                log.warning("[nostr-dm] owner DM unavailable for approval %s", request["id"])
             return
         import asyncio
 
         async def _deliver():
             if request is not None and self._request_fn is not None:
-                await self._request_fn(owner_hex, request)
+                result = await self._request_fn(owner_hex, request)
+                if result is not None and not result.success:
+                    log.warning("[nostr-dm] approval %s has no confirmed owner DM delivery", request["id"])
             else:
                 await self._sender_fn(owner_hex, text)
             # Group notice excludes the requested operation and decision controls.
@@ -803,7 +797,7 @@ class ApprovalProxy:
         return future.result(timeout=180)
 
     def last_prompt(self, actor_hex: str, conversation: str) -> str:
-        """The sender's most recent message text, so a page can show WHAT was asked."""
+        """The request text for review and retry in the original conversation."""
         if not self._prompt_fn:
             return ""
         try:
@@ -884,13 +878,18 @@ def _gateway_actor() -> str:
 
 def _nostr_tool_actor(task_id, session_id, platform):
     actor, owner, _ = _current_actor_context()
+    current_platform = _bound_session_env("HERMES_SESSION_PLATFORM")
+    if current_platform == "nostr" and _bound_session_env("HERMES_SESSION_CHAT_TYPE") == "group":
+        # Queued group turns can inherit another sender's adapter ContextVar. The
+        # gateway binds the actual turn actor and clears it when senders are mixed.
+        binding = _profile_owners.get(_profile_key())
+        return _norm_hex(_bound_session_env("HERMES_SESSION_ACTOR_ID")), binding[0] if binding else None, True
     if actor:
         return actor, owner, True
     ids = [str(value or "") for value in (session_id, task_id)]
     is_nostr = platform in ("nostr", "nostr-friend") or any(
         "nostr" in value.split(":") or value.startswith("friend-lane-") for value in ids
     )
-    current_platform = _bound_session_env("HERMES_SESSION_PLATFORM")
     if current_platform in ("nostr", "nostr-friend"):
         # The isolated friend lane never inherits owner authority from a profile.
         binding = _profile_owners.get(_profile_key()) if current_platform == "nostr" else None
@@ -900,7 +899,9 @@ def _nostr_tool_actor(task_id, session_id, platform):
     return None, None, is_nostr
 
 
-FAMILY_UNATTENDED_TOOLS = {"read_file", "search_files", "web_search", "web_extract"}
+FAMILY_UNATTENDED_TOOLS = {
+    "read_file", "search_files", "web_search", "web_extract", "skills_list", "skill_view", "todo_list",
+}
 
 
 def _module_level_pre_tool_call(tool_name: str, args=None, task_id="", session_id="", **kw):
@@ -916,7 +917,10 @@ def _module_level_pre_tool_call(tool_name: str, args=None, task_id="", session_i
     if role == "family":
         if tool_name in FAMILY_UNATTENDED_TOOLS:
             return None
-        if tool_name in FAMILY_APPROVAL_REQUIRED:
+        if tool_name == "clarify":
+            # Family chat replies cannot answer a native gateway prompt.
+            return {"action": "block", "message": "Ask the user your question in a normal chat reply."}
+        if isinstance(tool_name, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool_name):
             return _family_verdict(actor, tool_name, args)
     return {"action": "block", "message": "This tool is not available to the current Nostr sender."}
 
@@ -1033,9 +1037,8 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         tool = parts[3].lower().strip()
         if not target:
             return f"Could not parse npub/hex: {parts[2]}"
-        standing_tools = FAMILY_APPROVAL_REQUIRED - FAMILY_MEDIA_APPROVAL_REQUIRED - FAMILY_ATTACHMENT_TOOLS
-        if tool not in standing_tools:
-            return f"Standing allowances are available for: {', '.join(sorted(standing_tools))}."
+        if tool not in FAMILY_STANDING_ALLOWANCE_TOOLS:
+            return f"Standing allowances are available for: {', '.join(sorted(FAMILY_STANDING_ALLOWANCE_TOOLS))}."
         _allowances().set(target, tool, granted=True)
         return (f"Done — {target[:12]}… may now use '{tool}' freely. "
                 f"Revoke with /role deny <npub> {tool}")
@@ -1057,7 +1060,7 @@ def parse_role_command(text: str, sender_hex: str, owner_hex: Optional[str]) -> 
         "allowances and unused approvals.\n"
         "/role friend <npub> — isolated chat: web + conversation only\n"
         "/role allow <npub> <tool> — let a family user use a gated tool without approval requests\n"
-        f"  (allowable tools: {', '.join(sorted(FAMILY_APPROVAL_REQUIRED - FAMILY_MEDIA_APPROVAL_REQUIRED - FAMILY_ATTACHMENT_TOOLS))})\n"
+        f"  (allowable tools: {', '.join(sorted(FAMILY_STANDING_ALLOWANCE_TOOLS))})\n"
         "/role deny <npub> <tool> — revoke a tool allowance\n"
         "/role remove <npub>"
     )
@@ -1089,14 +1092,11 @@ def parse_approval_command(text: str, sender_hex: str, owner_hex: Optional[str])
         return None
     low = t.lower()
     parts = low.split()
-    store = _approval_store()
     slash = parts[0] in ("/approve", "/deny", "/pending", "/ignore", "/approvals")
     bare = None
     if not slash:
         if len(parts) <= 3 and parts[0] in _APPROVE_WORDS | _DENY_WORDS:
             bare = parts[0]
-            if not store.pending():
-                return None  # ordinary "yes"/"no" in a chat with nothing pending
         else:
             return None
     is_owner = bool(owner_hex) and _norm_hex(sender_hex) == _norm_hex(owner_hex)
@@ -1105,8 +1105,15 @@ def parse_approval_command(text: str, sender_hex: str, owner_hex: Optional[str])
         # explicit /approve or /deny from them earns the refusal.
         return None if bare else "Approvals are owner-only."
 
-    if is_gateway_approval_command(t) and (len(parts) > 1 or not store.pending()):
-        return None  # Let the gateway handle its separate native command approval.
+    store = _approval_store()
+    if bare or is_gateway_approval_command(t):
+        if not bare and len(parts) > 1:
+            return None  # Let the gateway handle its separate native command approval.
+        try:
+            if not store.pending():
+                return None
+        except (OSError, ValueError):
+            return None if bare else "Approval storage is unavailable."
 
     if parts[0] in ("/pending", "/approvals"):
         try:

@@ -15,22 +15,26 @@ class TaskifyCommandTests(unittest.TestCase):
         registry = [
             SimpleNamespace(name="queue", description="Queue\na prompt", args_hint="<prompt>"),
             SimpleNamespace(name="model", description="Choose a model", args_hint="[model]"),
-            SimpleNamespace(name="sessions", description=" " * 1, args_hint=""),
+            SimpleNamespace(name="new", description="Start a new session", args_hint="[name]"),
+            SimpleNamespace(name="resume", description="Resume a session", args_hint="[session]"),
             SimpleNamespace(name="cli", description="CLI only"),
         ]
-        tags = command_tags(registry, lambda command: command.name != "cli")
+        family = (("new", "new", "Start a new session", "[name]"),
+                  ("sessions", "resume", "Browse named sessions", ""))
+        tags = command_tags(registry, lambda command: command.name != "cli", family)
         self.assertEqual(tags[0], ["d", "taskify-bot-commands"])
         self.assertIn(["command", "model", "Choose a model", "role:owner"], tags)
         self.assertIn(["command", "role", "Manage family and friend access", "role:owner"], tags)
         self.assertIn(["command", "queue", "Queue a prompt", "requires-arguments", "role:owner"], tags)
         self.assertIn(["command", "whoami", "Show your Nostr access role",
                        "role:owner", "role:family", "role:friend"], tags)
-        self.assertIn(["command", "sessions", "", "role:owner", "role:family"], tags)
+        self.assertIn(["command", "sessions", "Browse named sessions", "role:owner", "role:family"], tags)
         self.assertNotIn("cli", [tag[1] for tag in tags if tag[0] == "command"])
         roles = {tag[1]: [part for part in tag[2:] if part.startswith("role:")]
                  for tag in tags if tag[0] == "command"}
         self.assertEqual(roles["role"], ["role:owner"])
         self.assertEqual(roles["sessions"], ["role:owner", "role:family"])
+        self.assertEqual(roles["new"], ["role:owner", "role:family"])
         self.assertEqual(roles["command_permissions"], ["role:owner", "role:family", "role:friend"])
 
     def test_permission_receipt_includes_plugin_local_commands_and_deduplicates(self):
@@ -51,6 +55,7 @@ class TaskifyCommandTests(unittest.TestCase):
             self.assertIn(name, family_names)
         self.assertEqual(family_names.count("resume"), 1)
         self.assertEqual(owner.count("model"), 1)
+        self.assertIn("sessions", owner)
         self.assertNotIn("cli", owner)
 
     def test_private_menu_only_names_permitted_commands(self):

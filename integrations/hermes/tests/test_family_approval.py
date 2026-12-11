@@ -197,6 +197,10 @@ class ApprovalFlowTest(unittest.TestCase):
         self.assertIsNone(policy.parse_approval_command("yes", FAMILY, OWNER),
                           "a family member's 'yes' must reach the agent, not the gate")
 
+    def test_family_chat_does_not_depend_on_owner_approval_storage(self):
+        with patch.object(policy, "_approval_store", side_effect=OSError("storage unavailable")):
+            self.assertIsNone(policy.parse_approval_command("yes", FAMILY, OWNER))
+
     def test_non_owner_cannot_approve(self):
         self._gate(FAMILY, "terminal", {"command": "ls"})
         rid = policy._approval_store().pending()[0]["id"]
@@ -287,6 +291,13 @@ class ApprovalFlowTest(unittest.TestCase):
 
     def test_ungated_tools_still_pass(self):
         self.assertIsNone(self._gate(FAMILY, "web_search", {"query": "x"}))
+        self.assertIsNone(self._gate(FAMILY, "skill_view", {"name": "nextcloud"}))
+        self.assertIsNone(self._gate(FAMILY, "todo_list", {}))
+
+    def test_clarification_uses_a_chat_reply_without_paging_the_owner(self):
+        verdict = self._gate(FAMILY, "clarify", {"questions": [{"question": "Which list?"}]})
+        self.assertIn("normal chat reply", verdict["message"])
+        self.assertEqual(policy._approval_store().pending(), [])
 
 
 if __name__ == "__main__":

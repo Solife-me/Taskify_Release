@@ -44,7 +44,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app._pending_files = {}
         self.app._queue = asyncio.Queue()
         self.app._taskify_requests = OrderedDict()
-        self.app._last_prompt = {}
+        self.app._family_prompts = OrderedDict()
         self.app.build_source = Mock(side_effect=lambda **fields: SimpleNamespace(**fields))
         self.app.handle_message = AsyncMock()
         self.app._fallback_relays = ["wss://relay.example"]
@@ -77,7 +77,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(policy, "hook_registered", return_value=False):
                 self.assertIsNone(self.app._sender_role(self.peer))
 
-    async def test_hook_blocks_unresolved_nostr_context_and_unknown_family_tools(self):
+    async def test_hook_fails_closed_without_a_verified_actor_and_conversation(self):
         self.assertEqual(
             policy._module_level_pre_tool_call("terminal", platform="nostr")["action"], "block",
         )
@@ -88,8 +88,8 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(policy._module_level_pre_tool_call("read_file"))
             finally:
                 policy.reset_actor(token)
-        self.assertTrue(policy.family_slash_allowed("/sessions"))
-        self.assertFalse(policy.family_slash_allowed("/model example --global"))
+        self.assertTrue(policy.family_slash_allowed("sessions", ""))
+        self.assertFalse(policy.family_slash_allowed("model", "example --global"))
 
     async def test_dispatch_failure_does_not_stop_next_message(self):
         done = asyncio.Event()
@@ -206,7 +206,9 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(entries[0].result, "deny")
             await asyncio.gather(*self.app._prompt_copies)
 
-    async def test_family_tool_request_delivers_owner_card_and_accepts_only_bound_once_decisions(self):
+    async def test_nextcloud_tool_request_delivers_owner_card_and_resumes_in_family_chat(self):
+        from gateway.session_context import clear_session_vars, set_session_vars
+
         worker = ns.Keys.generate()
         actor = worker.public_key().to_hex()
         with tempfile.TemporaryDirectory() as directory:
@@ -225,18 +227,39 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.app._roles.get.return_value = "family"
             proxy = policy.ApprovalProxy()
             proxy.bind(asyncio.get_running_loop(), self.app.send, self.app._owner_hex,
-                       request_fn=self.app._send_family_approval)
-            args = {"path": "/tmp/example", "content": "review this"}
+                       request_fn=self.app._send_family_approval,
+                       prompt_fn=self.app._family_prompt,
+                       resume_fn=self.app._resume_family_request)
+            tool = "mcp_nextcloud_create_task"
+            args = {"list": "Groceries", "title": "Buy milk"}
+            resumed = asyncio.Event()
+            executed = []
+
+            async def handle(event):
+                self.assertEqual(event.source.chat_id, actor)
+                self.assertIn("Add a grocery task to Nextcloud", event.text)
+                self.assertNotIn("An unrelated follow-up", event.text)
+                if await asyncio.to_thread(policy._module_level_pre_tool_call, tool, args) is None:
+                    executed.append(args)
+                resumed.set()
+
             with patch.object(policy, "_approval_store", return_value=store), \
                  patch.object(policy, "approval_proxy", return_value=proxy), \
                  patch.object(policy, "restricted_role", return_value="family"), \
                  patch.object(policy, "hook_registered", return_value=True):
+                first = self._rumor(14, "Add a grocery task to Nextcloud", sender=worker)
+                await self._receive(first, sender=worker)
+                self.assertEqual(self.app.handle_message.await_args.args[0].source.message_id, first.id().to_hex())
+                await self._receive(self._rumor(14, "An unrelated follow-up", sender=worker), sender=worker)
+                self.app.handle_message.side_effect = handle
+
                 def gated_call():
-                    token = policy.set_actor(actor, owner=self.owner, conversation=actor)
+                    tokens = set_session_vars(platform="nostr", user_id=actor, chat_id=actor,
+                                              message_id=first.id().to_hex())
                     try:
-                        return policy._module_level_pre_tool_call("write_file", args)
+                        return policy._module_level_pre_tool_call(tool, args)
                     finally:
-                        policy.reset_actor(token)
+                        clear_session_vars(tokens)
 
                 self.assertEqual((await asyncio.to_thread(gated_call))["action"], "block")
                 await asyncio.wait_for(sent.wait(), 2)
@@ -245,7 +268,9 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
                 request_id = store.pending()[0]["id"]
                 parent = prompt.id().to_hex()
                 self.assertIn(f"Hermes family approval {request_id}", prompt.content())
-                self.assertIn("review this", prompt.content())
+                self.assertIn("Buy milk", prompt.content())
+                self.assertIn("Add a grocery task to Nextcloud", prompt.content())
+                self.assertNotIn("An unrelated follow-up", prompt.content())
                 self.assertEqual(policy.ApprovalStore(str(store_path)).find_card(self.owner, parent), request_id)
 
                 async def tap(request, target, *, keys=None, decision="approve"):
@@ -260,17 +285,16 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("one operation at a time", published[-1][0].content())
 
                 await tap(request_id, parent)
-                self.assertEqual(len(store.grants()), 1)
-                self.assertIsNone(store.consume(actor, "write_file", args, self.owner))
-                self.assertEqual(store.consume(actor, "write_file", args, actor), request_id)
+                await asyncio.wait_for(resumed.wait(), 2)
+                self.assertEqual(executed, [args])
                 await tap(request_id, parent, decision="deny")
-                self.assertIsNone(store.consume(actor, "write_file", args, actor))
+                self.assertIsNone(store.consume(actor, tool, args, actor))
                 self.assertIn("No open request", published[-1][0].content())
 
-                later = store.create(actor, "write_file", args=args, conversation=actor)
+                later = store.create(actor, tool, args=args, conversation=actor)
                 result = await self.app._send_family_approval(self.owner, later)
                 await self._receive(self._rumor(14, "/approve", [["e", result.message_id]]))
-                self.assertEqual(store.consume(actor, "write_file", args, actor), later["id"])
+                self.assertEqual(store.consume(actor, tool, args, actor), later["id"])
 
     async def test_session_button_answers_native_request_when_hermes_offers_it(self):
         from tools import approval
@@ -301,6 +325,45 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(entry.event.is_set())
             await asyncio.gather(*self.app._prompt_copies)
 
+    async def test_family_native_approval_goes_to_owner_for_one_execution(self):
+        from tools import approval
+
+        keys = ns.Keys.generate()
+        actor = keys.public_key().to_hex()
+        self.app._roles = Mock()
+        self.app._roles.get.return_value = "family"
+        self.app.config = SimpleNamespace(extra={})
+        self.app._prompt_copies = set()
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        session = "agent:main:nostr:dm:" + actor
+        entry = SimpleNamespace(data={"request_id": "family-native"}, card_deny_only=True,
+                                authority={"requester_id": actor, "chat_type": "dm", "approvers": ["*"]},
+                                event=threading.Event(), result=None)
+        publish = AsyncMock(return_value="accepted")
+        with patch.dict(approval._gateway_queues, {session: [entry]}), \
+             patch.object(adapter, "_publish_recipient_wrap", publish), \
+             patch.object(policy, "hook_registered", return_value=True):
+            result = await self.app.send_exec_approval(
+                chat_id=actor, session_key=session, request_id="family-native",
+                command="review this harmless Nextcloud test command",
+            )
+            self.assertTrue(result.success, result.error)
+            self.assertEqual(publish.await_args.args[1], self.owner)
+            content = publish.await_args.args[2].content()
+            lines = [line for line in content.splitlines() if line]
+            self.assertEqual(lines[1], "Reply `/approve` to run it once, or `/deny` to cancel.")
+            self.assertTrue(lines[2].startswith("If you don't answer within "))
+            self.assertIn("Requested in the family DM", content)
+            self.assertNotIn(adapter.NATIVE_SESSION_HINT, content)
+            link = [["e", result.message_id]]
+            await self._receive(self._rumor(14, "/approve", link, sender=keys), sender=keys)
+            await self._receive(self._rumor(14, "/approve session", link))
+            self.assertIsNone(entry.result)
+            await self._receive(self._rumor(14, "/approve", link))
+            self.assertEqual(entry.result, "once")
+            self.assertTrue(entry.event.is_set())
+            await asyncio.gather(*self.app._prompt_copies)
+
     async def test_owner_binding_recovers_only_for_authenticated_gateway_identity_in_its_profile(self):
         from gateway.session_context import clear_session_vars, set_session_vars
 
@@ -320,6 +383,28 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 clear_session_vars(tokens)
                 release()
+
+    async def test_group_tools_use_the_bound_turn_actor_instead_of_inherited_owner_context(self):
+        from gateway.session_context import clear_session_vars, set_session_vars
+
+        release = policy.bind_profile_owner(self.owner)
+        token = policy.set_actor(self.owner, owner=self.owner, conversation=self.owner)
+        room = "c" * 64
+        event = SimpleNamespace(user_id=self.peer)
+        tokens = set_session_vars(platform="nostr", chat_type="group", chat_id=room,
+                                  user_id=self.owner, actor_id=self.peer, turn_event=event)
+        try:
+            with patch.object(policy, "restricted_role", return_value="family"), \
+                 patch.object(policy, "_family_verdict") as verdict:
+                policy._module_level_pre_tool_call("mcp_nextcloud_create_task", {})
+                verdict.assert_called_once_with(self.peer, "mcp_nextcloud_create_task", {})
+                self.assertEqual(policy.get_conversation(), room)
+                event.user_id = ""
+                self.assertEqual(policy._module_level_pre_tool_call("read_file")["action"], "block")
+        finally:
+            clear_session_vars(tokens)
+            policy.reset_actor(token)
+            release()
 
     def _rumor(self, kind, text, tags=(), *, sender=None, other_recipients=()):
         builder = ns.EventBuilder(ns.Kind(kind), text).tags([
@@ -521,13 +606,13 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             reply = self.app._publish_multiple_recipients.await_args.args[0]
             self.assertIn("/sessions", reply.content())
             self.assertIn("/usage", reply.content())
-            for command in ("/title", "/model", "/restart"):
+            for command in ("/new", "/stop", "/title", "/model", "/restart"):
                 self.assertNotIn(command, reply.content())
             # The readable role menu is addressed to the requester only.
             p_tags = [tag[1] for tag in adapter._tag_vectors(reply) if tag[0] == "p"]
             self.assertEqual(p_tags, [sender])
 
-            for command in ("/usage reset", "/model example --global", "/restart", "/resume --all",
+            for command in ("/new", "/usage reset", "/model example --global", "/restart", "/resume --all",
                             "/resume 20261109_013330_790ece03"):
                 await self._receive(self._rumor(14, command, sender=keys), sender=keys)
             self.app.handle_message.assert_not_awaited()
@@ -544,6 +629,25 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/whoami", reply.content())
             self.assertNotIn("/sessions", reply.content())
             self.app.handle_message.assert_awaited_once()
+
+    async def test_family_session_controls_match_menu_receipt_and_dispatch(self):
+        keys = ns.Keys.generate()
+        self.app._roles = Mock()
+        self.app._roles.get.return_value = "family"
+        self.app._publish_multiple_recipients = AsyncMock(return_value=None)
+        with patch.object(policy, "hook_registered", return_value=True):
+            await self._receive(self._rumor(14, "/commands", sender=keys), sender=keys)
+            menu = self.app._publish_multiple_recipients.await_args.args[0].content()
+            await self._receive(self._rumor(14, "/command_permissions", sender=keys), sender=keys)
+            receipt = self.app._publish_multiple_recipients.await_args.args[0]
+            for name in ("new", "stop"):
+                self.assertIn(f"/{name} ", menu)
+                self.assertIn(["command", name], adapter._tag_vectors(receipt))
+            await self._receive(self._rumor(14, "  ", sender=keys), sender=keys)
+            for invocation in ("/new", "/new Weekend", "/reset", "/stop"):
+                await self._receive(self._rumor(14, invocation, sender=keys), sender=keys)
+                self.assertEqual(self.app.handle_message.await_args.args[0].text, invocation)
+            self.assertEqual(self.app.handle_message.await_count, 4)
 
     async def test_permission_request_is_bound_to_admitted_role_and_request(self):
         keys = ns.Keys.generate()

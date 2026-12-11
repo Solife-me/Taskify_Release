@@ -20,9 +20,6 @@ SESSION_ROW = re.compile(
 )
 PERMISSION_RESPONSE = ["taskify-bot-command-permissions", VERSION, "response"]
 PERMISSION_COMMAND = ("command_permissions", ("Show your authenticated command permissions", ""))
-PERMISSION_HINT = ("commands", "whoami", "status", "sessions", "resume", "title", "usage")
-
-
 LOCAL_COMMANDS = (
     ("whoami", ("Show your Nostr access role", "")),
     ("commands", ("Show commands available to your role", "")),
@@ -36,19 +33,15 @@ OWNER_COMMANDS = (
 )
 
 
-def _command_roles(name):
-    if name == "command_permissions":
+def _command_roles(name, family_names):
+    if any(name == local_name for local_name, _ in LOCAL_COMMANDS):
         return ("owner", "family", "friend")
-    if name in {"role", "pending", "approve", "deny"}:
-        return ("owner",)
-    if name in {"sessions", "resume", "title", "status", "usage"}:
+    if name in family_names:
         return ("owner", "family")
-    if name in {"commands", "whoami"}:
-        return ("owner", "family", "friend")
     return ("owner",)
 
 
-def command_tags(registry, available):
+def command_tags(registry, available, family_commands):
     """Publish the bot's static command catalog.
 
     A NIP-51 list is public, so it cannot vary per sender. It advertises what the
@@ -56,6 +49,8 @@ def command_tags(registry, available):
     Nostr role may actually run.
     """
     commands = {}
+    gateway_names = set()
+    family_names = {name for name, _, _, _ in family_commands}
     for command in registry:
         name = command.name
         if not re.fullmatch(r"[a-z0-9_]{1,32}", name) or not available(command):
@@ -65,14 +60,22 @@ def command_tags(registry, available):
         tag = ["command", name, description]
         if hint.startswith("<"):
             tag.append("requires-arguments")
-        tag.extend(f"role:{role}" for role in _command_roles(name))
+        tag.extend(f"role:{role}" for role in _command_roles(name, family_names))
         commands.setdefault(name, tag)
+        gateway_names.add(name)
+
+    for name, canonical, description, args in family_commands:
+        if canonical in gateway_names and name not in commands:
+            tag = ["command", name, description]
+            if args.startswith("<"):
+                tag.append("requires-arguments")
+            commands[name] = tag + ["role:owner", "role:family"]
 
     for name, (description, args) in LOCAL_COMMANDS + OWNER_COMMANDS:
         tag = ["command", name, description]
         if args.startswith("<"):
             tag.append("requires-arguments")
-        tag.extend(f"role:{role}" for role in _command_roles(name))
+        tag.extend(f"role:{role}" for role in _command_roles(name, family_names))
         commands.setdefault(name, tag)
 
     # Keep the pickers and help visible at the top even when there are many commands.
@@ -88,31 +91,8 @@ def command_tags(registry, available):
 
 
 def permission_commands(role, allowed, family_commands=(), registry=()):
-    """Names allowed in an authenticated role receipt.
-
-    The public catalog includes plugin-local commands that do not exist in the
-    Hermes registry, so the receipt must union them with the gateway-backed
-    commands. Preserve catalog order while deduplicating display names.
-    """
-    names = []
-
-    def add(name):
-        if name not in names:
-            names.append(name)
-
-    for name, _ in LOCAL_COMMANDS:
-        add(name)
-    for name, _ in (OWNER_COMMANDS if role == "owner" else ()):
-        add(name)
-    if role == "family":
-        for name, canonical, _, _ in family_commands:
-            if allowed(canonical):
-                add(name)
-    elif role == "owner":
-        for command in registry:
-            if re.fullmatch(r"[a-z0-9_]{1,32}", command.name) and allowed(command.name):
-                add(command.name)
-    return names
+    """Names allowed in an authenticated role receipt."""
+    return list(_permitted_commands(role, allowed, family_commands, registry))[:100]
 
 
 def permission_tags(role, commands):
@@ -121,30 +101,32 @@ def permission_tags(role, commands):
     )]
 
 
-def command_menu(role, allowed, family_commands, registry=()):
-    """Readable per-role reply for clients without a command picker."""
-    commands = {}
+def _permitted_commands(role, allowed, family_commands, registry):
+    commands = dict(LOCAL_COMMANDS)
     if role == "owner":
-        commands.update({
-            command.name: (" ".join(command.description.split())[:100],
-                           " ".join((getattr(command, "args_hint", "") or "").split())[:80])
-            for command in registry
-            if re.fullmatch(r"[a-z0-9_]{1,32}", command.name) and allowed(command.name)
-        })
-        commands.update({name: (description, args) for name, (description, args) in OWNER_COMMANDS})
+        commands.update(OWNER_COMMANDS)
+        for command in registry:
+            if re.fullmatch(r"[a-z0-9_]{1,32}", command.name) and allowed(command.name):
+                description = " ".join(command.description.split())[:100]
+                args = " ".join((getattr(command, "args_hint", "") or "").split())[:80]
+                commands.setdefault(command.name, (description, args))
+        if "resume" in commands:
+            commands["sessions"] = ("Browse named sessions", "")
     elif role == "family":
         commands.update((name, (description, args)) for name, canonical, description, args in family_commands
                         if allowed(canonical))
-    commands.update({name: (description, args) for name, (description, args) in LOCAL_COMMANDS})
-    if "resume" in commands:
-        commands["sessions"] = ("Browse named sessions", "")
+    return commands
 
+
+def command_menu(role, allowed, family_commands, registry=()):
+    """Readable per-role reply for clients without a command picker."""
+    commands = _permitted_commands(role, allowed, family_commands, registry)
     lines = [f"Available commands · {role}"]
     lines.extend(f"/{name}{' ' + args if args else ''} — {description}"
                  for name, (description, args) in list(commands.items())[:100])
     if role == "family":
-        lines.extend(("", "You can ask for web research and work with files. "
-                          "Changes to files, automation, or system commands can be sent to the owner for approval."))
+        lines.extend(("", "You can ask for research, work with files, and use connected services. "
+                          "Hermes asks the owner before running operations that need approval."))
     elif role == "friend":
         lines.extend(("", "Ask a question to start a web-assisted chat."))
     return "\n".join(lines)

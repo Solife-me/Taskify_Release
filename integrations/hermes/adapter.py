@@ -543,9 +543,8 @@ class NostrDmAdapter(BasePlatformAdapter):
                 self._roles = None
         # ---- group chat state (groups.py) -------------------------------
         self._groups = None
-        # Latest message text per sender and conversation: an owner-approval page shows WHAT was
-        # asked, and after an approval the blocked turn is resumed from it.
-        self._last_prompt: Dict[tuple[str, str], str] = {}
+        # Snapshot by inbound message so an approval stays with the turn that raised it.
+        self._family_prompts: OrderedDict[tuple[str, str, str], str] = OrderedDict()
         if _groups_mod is None:
             log.info("[nostr-dm] groups module unavailable; group support off")
         # ---- bot-to-bot loop guard (loop_guard.py) ----------------------
@@ -703,7 +702,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                     self._owner_hex,
                     group_fn=_post_group,
                     group_lookup=_is_known_room,
-                    prompt_fn=lambda actor, conversation: self._last_prompt.get((actor, conversation)),
+                    prompt_fn=self._family_prompt,
                     resume_fn=self._resume_family_request,
                     request_fn=self._send_family_approval,
                     attachment_fn=_send_attachment,
@@ -765,7 +764,10 @@ class NostrDmAdapter(BasePlatformAdapter):
         try:
             from hermes_cli.commands import COMMAND_REGISTRY, _is_gateway_available
 
-            tags = _taskify.command_tags(COMMAND_REGISTRY, _is_gateway_available)
+            tags = _taskify.command_tags(
+                COMMAND_REGISTRY, _is_gateway_available,
+                _role_policy.FAMILY_DM_COMMANDS if _role_policy is not None else (),
+            )
             relays = list(dict.fromkeys([*(await self._target_relays(self._my_hex)),
                                          *_taskify.DISCOVERY_RELAYS]))
             client = _relay_client(self._signer)
@@ -992,7 +994,10 @@ class NostrDmAdapter(BasePlatformAdapter):
 
     async def _handle_dm_controls(self, message, role, tags, parents):
         sender, content, rid = message.sender, message.content, message.rumor_id
-        invocation = content.strip().split(maxsplit=1)[0].lower()
+        parts = content.strip().split(maxsplit=1)
+        if not parts:
+            return True
+        invocation = parts[0].lower()
         if invocation == "/command_permissions":
             from hermes_cli.commands import COMMAND_REGISTRY
             names = _taskify.permission_commands(
@@ -1152,17 +1157,18 @@ class NostrDmAdapter(BasePlatformAdapter):
             text = gate.strip_leading_mention(text)
             chat_name = f"group {room.get('subject') or room_id[:8]}"
         source = self.build_source(chat_id=chat_id, chat_name=chat_name,
-                                   chat_type="group" if room else "dm", user_id=sender)
+                                   chat_type="group" if room else "dm", user_id=sender, message_id=rid)
         control_text = text if message.kind == 14 and not explicit else ""
-        command = MessageEvent(text=control_text).is_command()
+        command_event = MessageEvent(text=control_text)
+        command = command_event.is_command()
         if role in ("family", "friend") and command:
-            parts = control_text.strip().split(maxsplit=1)
-            canonical = _role_policy.FAMILY_DM_CANONICAL.get(parts[0][1:].lower())
+            name, args = command_event.get_command(), command_event.get_command_args().strip()
+            canonical = _role_policy.FAMILY_DM_CANONICAL.get(name)
             allowed = (role == "family" and not room and canonical
-                       and _role_policy.family_slash_allowed(control_text)
+                       and _role_policy.family_slash_allowed(name, args)
                        and self._gateway_command_allowed(sender, canonical))
-            if allowed and parts[0].lower() == "/resume" and len(parts) == 2:
-                allowed = self._taskify_menus.offered(sender, "sessions", parts[1])
+            if allowed and name == "resume" and args:
+                allowed = self._taskify_menus.offered(sender, "sessions", args)
                 if not allowed:
                     await self.send(sender, "Open /sessions and choose a session listed for this chat.",
                                     reply_to=rid, link_reply=True)
@@ -1226,7 +1232,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             prompt = text
             if target:
                 prompt = f"[Referenced message]\n{target['reply_to_text']}\n\n{prompt}"
-            self._last_prompt[(sender, chat_id)] = prompt
+            self._remember_family_prompt(sender, chat_id, rid, prompt)
         event = MessageEvent(
             text=text,
             message_type=mtype,
@@ -1489,6 +1495,15 @@ class NostrDmAdapter(BasePlatformAdapter):
     # ------------------------------------------------------------------
     # group chat handling (NIP-17 multi-p-tag rooms, Taskify-compatible)
     # ------------------------------------------------------------------
+    def _remember_family_prompt(self, actor, conversation, message_id, prompt):
+        self._family_prompts[(actor, conversation, message_id)] = prompt[:2000]
+        if len(self._family_prompts) > 512:
+            self._family_prompts.popitem(last=False)
+
+    def _family_prompt(self, actor, conversation):
+        message_id = _role_policy._bound_session_env("HERMES_SESSION_MESSAGE_ID")
+        return self._family_prompts.get((actor, conversation, message_id), "")
+
     async def _resume_family_request(self, rec: dict) -> None:
         """Retry an owner-approved operation only in the original conversation."""
         actor = str(rec.get("actor") or "").strip().lower()
@@ -1513,20 +1528,20 @@ class NostrDmAdapter(BasePlatformAdapter):
             f"[Owner approved one exact '{tool}' operation ({rec.get('id')}). "
             "Retry the original request using the same arguments. Changed arguments require a new approval.]"
         )
+        message_id = f"approval-{rec['id']}"
         if in_room:
             room = self._groups.rooms[room_id]
             source = self.build_source(
                 chat_id=room_id,
                 chat_name=f"group {room.get('subject') or room_id[:8]}",
-                chat_type="group", user_id=actor,
+                chat_type="group", user_id=actor, message_id=message_id,
             )
         else:
             source = self.build_source(
                 chat_id=actor, chat_name=f"nostr {actor[:8]}…",
-                chat_type="dm", user_id=actor,
+                chat_type="dm", user_id=actor, message_id=message_id,
             )
-        if not self._check_loop_guard(source.chat_id, actor, is_group=in_room):
-            return
+        self._remember_family_prompt(actor, conversation, message_id, prompt)
         event = MessageEvent(
             text=f"{note}\n\nEarlier request from this user:\n{prompt}",
             message_type=MessageType.TEXT,
@@ -1534,7 +1549,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             user_name=f"npub…{actor[-8:]}",
             source=source,
             raw_message=None,
-            message_id=f"approval-{rec.get('id')}",
+            message_id=message_id,
             media_urls=[],
             media_types=[],
         )
@@ -1619,8 +1634,23 @@ class NostrDmAdapter(BasePlatformAdapter):
     async def _send_exec_approval_prompt(self, prompt) -> SendResult:
         """Bridge a gateway-owned request to the NIP-17 rumor that displays it."""
         sender = _normalize_pubkey_hex(prompt.chat_id)
-        if sender != self._owner_hex() or not prompt.session_key or not prompt.request_id:
+        owner = self._owner_hex()
+        if not owner or not prompt.session_key or not prompt.request_id:
             return SendResult(success=False, error="No bound owner DM approval")
+
+        choices = frozenset(prompt.choices)
+        family_notice = ""
+        if sender != owner:
+            from approval.gate import list_gateway_approval_authority
+
+            if self._sender_role(sender) != "family" or not any(
+                entry.get("request_id") == prompt.request_id and entry.get("requester_id") == sender
+                and entry.get("chat_type") == "dm"
+                for entry in list_gateway_approval_authority(prompt.session_key)
+            ):
+                return SendResult(success=False, error="No bound family DM approval")
+            choices &= {"once", "deny"}
+            family_notice = f"Requested in the family DM for {_role_policy._actor_label(sender)}.\n\n"
 
         instructions = "Reply `/approve` to run it once, or `/deny` to cancel."
         fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", prompt.command)), default=0))
@@ -1635,23 +1665,25 @@ class NostrDmAdapter(BasePlatformAdapter):
         reason = prompt.description
         if prompt.smart_denied:
             reason = f"{reason}\n\nSmart DENY: owner override applies to this one operation only."
-        session_hint = f"\n{NATIVE_SESSION_HINT}" if "session" in prompt.choices else ""
+        session_hint = f"\n{NATIVE_SESSION_HINT}" if "session" in choices else ""
         full = (f"⚠️ **Hermes wants to run a command that needs your OK**\n\n"
-                f"{instructions}\n{deadline}{session_hint}\n\nWhy it was flagged: {reason}\n"
+                f"{instructions}\n{deadline}{session_hint}\n\n{family_notice}Why it was flagged: {reason}\n"
                 f"{fence}\n{prompt.command}\n{fence}")
         # Never put an Approve button beside a clipped command or a Deny-only gateway prompt.
-        if "once" not in prompt.choices or len(full) > MAX_MESSAGE_LENGTH:
+        if "once" not in choices or len(full) > MAX_MESSAGE_LENGTH:
             try:
                 from tools.approval import restrict_gateway_approval_card_to_deny
             except ImportError:
                 return SendResult(success=False, error="Gateway approval display cannot be verified")
             restrict_gateway_approval_card_to_deny(prompt.session_key, prompt.request_id)
+            if sender != owner:
+                return SendResult(success=False, error="The complete family command could not be shown for approval")
             text = "Reply `/deny` to cancel.\n\n" + prompt.text
-            return await self.send(sender, text, metadata={"is_approval_prompt": True})
+            return await self.send(owner, text, metadata={"is_approval_prompt": True})
 
         return await self.send(
-            sender, full, metadata={"is_approval_prompt": True},
-            command_approval=(prompt.session_key, prompt.request_id, frozenset(prompt.choices)),
+            owner, full, metadata={"is_approval_prompt": True},
+            command_approval=(prompt.session_key, prompt.request_id, choices),
         )
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,

@@ -50,9 +50,8 @@ fallback) over operator-approved routes, with configurable fallback relays.
    - `NOSTR_DM_HOME_CHANNEL` / `NOSTR_DM_HOME_CHANNEL_NAME` — cron delivery target.
    - `NOSTR_DM_ROLES` — `npub=family,npub=friend` seed roles (persisted to
      `~/.hermes/nostr_roles.json`; `/role` DM commands update that file).
-4. Restart the gateway after installing, including when upgrading from 0.1.3.
-   Once 0.1.5 has connected, subsequent plugin reloads retain the live adapter's
-   owner and approval delivery bindings.
+4. Restart the gateway after installing or upgrading so it uses the new adapter
+   and republishes its command catalog.
 
 For someone you trust to work with the files Hermes can read, assign the family role
 from your owner DM:
@@ -61,11 +60,13 @@ from your owner DM:
 /role family <their-npub> --approval-only
 ```
 
-Family members can chat, research the web, analyze supported attachments, and use
-personal session commands. File edits, terminal commands, code execution, automation,
-and media tools that need extra access go through the owner approval flow. The
-`--approval-only` flag clears any standing tool allowances and unused approvals for
-that person. Review the exact operation in your DM before approving. Configuration,
+Family members can chat, research the web, read files and installed skills, and manage
+their current to-do list and personal sessions. Other tool calls, including Nextcloud
+connector calls, file edits, terminal commands, automation, and media generation, go
+through the owner approval flow. Connector calls require a configured service and an
+enabled tool in the Hermes profile. The `--approval-only` flag clears any standing
+tool allowances and unused approvals for that person. Review the exact operation in
+your DM before approving. Configuration,
 model switches, restarts, and destructive session commands stay under owner control.
 
 The friend role provides a fresh, web-only agent turn with the referenced message
@@ -89,6 +90,11 @@ or a button tap targets that exact request. Without a reply, plain slash
 commands follow Hermes's native pending-request rules. Native prompts depend on
 the running gateway's `ExecApprovalPrompt` hook and expire on its configured
 approval timeout or when the gateway restarts.
+
+If the gateway asks for an additional native command approval during a family DM,
+Hermes sends that prompt to the owner's DM with **Approve Once** and **Deny**.
+The owner can also reply directly to the prompt. The gateway applies its own
+`approvals.approvers` policy to the owner's decision.
 
 Ordinary DMs, group replies, file messages, and scheduled sends persist a signed,
 encrypted wrap for each recipient before trying delivery. The gateway retries only copies
@@ -164,12 +170,13 @@ uses the gateway's named-session reply with stable session IDs.
 
 Send `/commands` in a direct chat for a readable list of the commands your role
 can use, or `/whoami` to check your Nostr access role. Owners can type `/model`
-to open the model picker. Family members can use `/sessions` to list their named
-sessions and `/resume <session ID>` to switch to a session just offered in that
+to open the model picker. Family members can use `/new` or `/reset` to start
+a fresh session in their DM and `/stop` to stop the work in that chat. Use
+`/sessions` to list named sessions and `/resume <session ID>` to switch to one offered in that
 DM. Hermes also checks session ownership. If the Hermes profile uses its own
 slash allowlist, only the commands it permits appear in the role menu. Grant
 the family member no Hermes admin access. The family DM command keys available
-through that allowlist are `resume`, `title`, `status`, and `usage`.
+through that allowlist are `new`, `stop`, `resume`, `title`, `status`, and `usage`.
 
 Taskify clients that support encrypted picker actions bind each picker tap to its original encrypted reply.
 Hermes checks the sender and the options it offered before passing the command
@@ -196,7 +203,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.1.5
+version=0.1.6
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

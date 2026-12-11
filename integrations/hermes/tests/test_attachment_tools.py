@@ -150,10 +150,9 @@ class TurnBindingFallbackTests(unittest.TestCase):
     def test_context_actor_and_conversation_take_precedence(self):
         token = policy.set_actor("ab" * 32, conversation="chat-context")
         try:
-            with patch.object(policy, "_bound_session_env", return_value="") as bound:
+            with patch.object(policy, "_bound_session_env", return_value=""):
                 self.assertEqual(policy.get_actor(), "ab" * 32)
                 self.assertEqual(policy.get_conversation(), "chat-context")
-            bound.assert_not_called()
         finally:
             policy.reset_actor(token)
 

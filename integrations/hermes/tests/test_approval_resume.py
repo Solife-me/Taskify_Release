@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from collections import OrderedDict
 from types import SimpleNamespace
 
 PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,6 +44,7 @@ class ResumeTest(unittest.TestCase):
         self.adapter = object.__new__(adapter_mod.NostrDmAdapter)
         self.adapter._configured_owner = OWNER
         self.adapter._roles = policy._STORE
+        self.adapter._family_prompts = OrderedDict()
         self.adapter.build_source = lambda **fields: SimpleNamespace(**fields)
         self.adapter._loop_guard = None
         self.adapter._groups = groups.GroupState(BOT)
