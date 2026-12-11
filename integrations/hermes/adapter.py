@@ -685,6 +685,7 @@ class NostrDmAdapter(BasePlatformAdapter):
         pump = asyncio.create_task(self._pump())
         self._tasks = [
             notif_task, pump, asyncio.create_task(self._publish_taskify_commands()),
+            asyncio.create_task(self._publish_inbox_relays()),
             asyncio.create_task(self._attachment_janitor()),
             asyncio.create_task(self._retry_pending_deliveries()),
         ]
@@ -842,6 +843,72 @@ class NostrDmAdapter(BasePlatformAdapter):
                     await client.shutdown()
                 except Exception as exc:
                     log.debug("[nostr-dm] command-list relay shutdown failed: %s", exc)
+
+    async def _publish_inbox_relays(self) -> None:
+        """Publish this bot's NIP-17 kind-10050 inbox list at gateway startup.
+
+        The event is replaceable, so every boot republishes the complete configured
+        route set. Relay proof-of-work is mined over the signed tag set before the
+        event is offered to per-relay writers.
+        """
+        client = None
+        try:
+            relays = list(dict.fromkeys(self._fallback_relays or DEFAULT_RELAYS))
+            if not relays:
+                log.warning("[nostr-dm] inbox relay list was not published: no configured relays")
+                return
+            client = _relay_client(self._signer)
+            added = []
+            for relay in relays:
+                try:
+                    await client.add_relay(ns.RelayUrl.parse(relay))
+                    added.append(relay)
+                except Exception as exc:
+                    log.debug("[nostr-dm] could not add inbox-list relay %s: %s", relay, exc)
+            if not added:
+                log.warning("[nostr-dm] inbox relay list was not published: no usable relays")
+                return
+            await client.connect()
+            await self._wait_for_command_relays(client, added)
+            difficulty = await asyncio.to_thread(_relay_pow_mod.nip11_min_pow, added)
+            created_at = int(time.time())
+            tags = [["relay", relay] for relay in added]
+            if difficulty:
+                tags = await asyncio.to_thread(
+                    _relay_pow_mod.mine_nonce,
+                    self._my_hex, created_at, 10050, tags, "", difficulty,
+                )
+            builder = ns.EventBuilder(ns.Kind(10050), "").tags(
+                [ns.Tag.parse(tag) for tag in tags],
+            )
+            custom_created_at = getattr(builder, "custom_created_at", None)
+            if custom_created_at is not None and hasattr(ns, "Timestamp"):
+                builder = custom_created_at(ns.Timestamp.from_secs(created_at))
+            if hasattr(builder, "finalize"):
+                event = builder.finalize(self._keys)
+            else:
+                event = await asyncio.to_thread(builder.sign_with_keys, self._keys)
+            acknowledged, failed = await asyncio.wait_for(
+                self._send_command_event(client, event, added), timeout=COMMAND_SEND_TIMEOUT,
+            )
+            if acknowledged:
+                log.info("[nostr-dm] inbox relay list published to %d of %d relays",
+                         len(acknowledged), len(added))
+            else:
+                details = ", ".join(
+                    f"{relay} {error or 'no acknowledgement'}"
+                    for relay, error in failed.items()
+                )[:500]
+                log.warning("[nostr-dm] no relay accepted the inbox relay list%s",
+                            f": {details}" if details else "")
+        except Exception as exc:
+            log.warning("[nostr-dm] could not publish the inbox relay list: %s", exc)
+        finally:
+            if client is not None:
+                try:
+                    await client.shutdown()
+                except Exception as exc:
+                    log.debug("[nostr-dm] inbox-list relay shutdown failed: %s", exc)
 
     async def disconnect(self) -> None:
         if self._release_profile_owner is not None:

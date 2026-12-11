@@ -6,6 +6,8 @@ Subscribes to kind-1059 gift wraps addressed to the bot key, decrypts
 (NIP-44/NIP-59), dispatches to the agent, and replies with a fresh gift wrap.
 Sends follow the NIP-17 relay-discovery rule (kind-10050 inbox list, NIP-65
 fallback) over operator-approved routes, with configurable fallback relays.
+Each gateway boot publishes the bot's signed kind-10050 inbox list for
+`NOSTR_DM_RELAYS`, including NIP-13 proof of work required by those relays.
 
 ## Layout
 
@@ -34,7 +36,8 @@ fallback) over operator-approved routes, with configurable fallback relays.
    Install through Hermes' package manager, not raw pip.
 3. Set the options you need in `~/.hermes/.env`. Use [the environment template](.env.example) as a starting point.
    - `NOSTR_DM_NSEC` — bot private key (nsec or hex). **Required.**
-   - `NOSTR_DM_RELAYS` — comma-separated fallback `wss://` relays.
+   - `NOSTR_DM_RELAYS` — comma-separated `wss://` relays used for fallback delivery and advertised
+     in the bot's signed NIP-17 kind-10050 inbox list at every gateway boot.
    - `NOSTR_DM_OWNER_NPUB` — your personal Nostr public key, as npub or hex. **Required.**
      If your old `NOSTR_DM_ALLOWED_NPUBS` contains your personal key, use that key here.
      The bot no longer claims an owner from the first message or reads the old auto-claim file.
@@ -51,8 +54,8 @@ fallback) over operator-approved routes, with configurable fallback relays.
    - `NOSTR_DM_HOME_CHANNEL` / `NOSTR_DM_HOME_CHANNEL_NAME` — cron delivery target.
    - `NOSTR_DM_ROLES` — `npub=family,npub=friend` initial roles for new accounts.
      Saved assignments and removals take precedence over these defaults.
-4. Restart the gateway after installing or upgrading so it uses the new adapter
-   and republishes its command catalog.
+4. Restart the gateway after installing or upgrading so it uses the new adapter,
+   republishes its command catalog, and republishes its NIP-17 inbox list.
 
 For someone you trust to work with the files Hermes can read, assign the family role
 from your owner DM:
