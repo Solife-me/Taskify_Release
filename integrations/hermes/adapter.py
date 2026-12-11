@@ -451,10 +451,24 @@ async def _send_wrap(signer, wrap, relays):
             log.debug("[nostr-dm] delivery relay client shutdown failed")
 
 
+def _state_home():
+    """The home of the profile being served, never the launch profile's env var.
+
+    One gateway process serves several profiles, and under multiplex
+    ``os.environ['HERMES_HOME']`` holds the default profile's home for every
+    adapter it runs. ``get_hermes_home()`` reads the bound profile scope, so a
+    profile's queue, media and exports stay inside that profile.
+    """
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home())
+    except Exception:
+        return Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
+
 
 def _outbox_for(bot_pubkey):
-    root = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
-    directory = _private_state_dir(root / f"nostr-outbox-{bot_pubkey}")
+    directory = _private_state_dir(_state_home() / f"nostr-outbox-{bot_pubkey}")
     return _delivery_queue.DeliveryQueue(directory / "deliveries.sqlite3")
 
 
@@ -660,7 +674,7 @@ class NostrDmAdapter(BasePlatformAdapter):
         if self._owner_hex() is None:
             log.error("[nostr-dm] no owner configured. Set NOSTR_DM_OWNER_NPUB before enabling this adapter.")
             return False
-        state_root = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
+        state_root = _state_home()
         self._media_dir = _private_state_dir((state_root / f"nostr-media-{self._my_hex}").absolute())
         self._delivery_queue = await asyncio.to_thread(_outbox_for, self._my_hex)
         try:
