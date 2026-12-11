@@ -133,6 +133,56 @@ final class NostrContactsTests: XCTestCase {
         XCTAssertEqual(snapshot.shareContacts(matching: "maya_chen").map(\.publicKey), [aliceKey])
     }
 
+
+    func testContactMutationHelpersMergeRemoteSnapshotAndLocalDeltas() throws {
+        let remoteAlice = try XCTUnwrap(NostrContact(
+            publicKeyValue: aliceKey, petname: "Remote Alice"
+        ))
+        let localAlice = try XCTUnwrap(NostrContact(
+            publicKeyValue: aliceKey, petname: "Local Alice"
+        ))
+        let remoteBob = try XCTUnwrap(NostrContact(
+            publicKeyValue: bobKey, petname: "Remote Bob"
+        ))
+        var merged = TaskifySnapshot(
+            boards: [Board.week()], tasks: [], selectedBoardID: "week-default",
+            contacts: [remoteAlice, remoteBob], contactsListUpdatedAt: 100
+        )
+
+        // A fetched list is authoritative for removals, but profiles already cached for keys
+        // that remain are retained by the merge performed in AppModel.
+        XCTAssertTrue(merged.replaceContacts(from: NIP51ContactList(
+            contacts: [remoteAlice], eventCreatedAt: 101, extraTags: [["title", "team"]]
+        )))
+        _ = merged.upsertContact(
+            publicKeyValue: localAlice.publicKey,
+            relayURLs: localAlice.relayURLs,
+            petname: localAlice.petname,
+            updatedAt: merged.contactsListUpdatedAt ?? 0
+        )
+
+        XCTAssertEqual(merged.contactDirectory.map(\.petname), ["Local Alice"])
+        XCTAssertEqual(merged.contactsListUpdatedAt, 101)
+        XCTAssertEqual(merged.contactsListExtraTags, [["title", "team"]])
+
+        XCTAssertTrue(merged.removeContact(publicKeyValue: aliceKey, updatedAt: 102))
+        XCTAssertTrue(merged.contactDirectory.isEmpty)
+    }
+
+    func testOlderRelayContactListCannotReplaceNewerLocalEdit() throws {
+        let old = try XCTUnwrap(NostrContact(publicKeyValue: aliceKey, petname: "Old"))
+        var snapshot = TaskifySnapshot(
+            boards: [Board.week()], tasks: [], selectedBoardID: "week-default",
+            contacts: [old], contactsListUpdatedAt: 200
+        )
+        let stale = try XCTUnwrap(NostrContact(publicKeyValue: bobKey, petname: "Stale"))
+        XCTAssertFalse(snapshot.replaceContacts(from: NIP51ContactList(
+            contacts: [stale], eventCreatedAt: 199
+        )))
+        XCTAssertEqual(snapshot.contactsListUpdatedAt, 200)
+        XCTAssertEqual(snapshot.contactDirectory.map(\.petname), ["Old"])
+    }
+
     func testSnapshotAppliesOnlyNewestListAndPreservesProfileCache() throws {
         let profile = NostrContactProfile(displayName: "Alice Profile", eventCreatedAt: 50)
         let cached = try XCTUnwrap(NostrContact(

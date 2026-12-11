@@ -34,7 +34,7 @@ struct NostrContactsDirectoryView: View {
                         systemName: "arrow.clockwise",
                         accessibilityLabel: "Refresh contacts"
                     ) {
-                        model.refreshContacts()
+                        model.refreshContactsFromDirectory()
                     }
                     .disabled(model.isRefreshingContacts)
 

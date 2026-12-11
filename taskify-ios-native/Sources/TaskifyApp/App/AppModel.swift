@@ -251,6 +251,13 @@ final class AppModel {
     @ObservationIgnored private var accountBackupSearchTask: Task<Void, Never>?
     @ObservationIgnored private var accountBackupPublishTask: Task<Void, Never>?
     @ObservationIgnored private var contactRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var contactPublishTask: Task<Void, Never>?
+    /// Local contact operations are visible immediately, but their encrypted-list publication
+    /// waits for a short reconciliation pass. These deltas let that pass merge a remote list
+    /// without dropping or resurrecting the user's in-flight edit.
+    @ObservationIgnored private var pendingContactUpserts: [String: NostrContact] = [:]
+    @ObservationIgnored private var pendingContactDeletions: Set<String> = []
+    @ObservationIgnored private var contactMutationGeneration = 0
     @ObservationIgnored private var relayDependentRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var sharedInboxProcessingTask: Task<Void, Never>?
     @ObservationIgnored private var deferredStartupTask: Task<Void, Never>?
@@ -392,6 +399,9 @@ final class AppModel {
         accountBackupSearchTask?.cancel()
         accountBackupPublishTask?.cancel()
         contactRefreshTask?.cancel()
+        contactPublishTask?.cancel()
+        pendingContactUpserts.removeAll()
+        pendingContactDeletions.removeAll()
         relayDependentRefreshTask?.cancel()
         sharedInboxProcessingTask?.cancel()
         deferredStartupTask?.cancel()
@@ -428,6 +438,9 @@ final class AppModel {
         accountBackupSearchTask?.cancel()
         accountBackupPublishTask?.cancel()
         contactRefreshTask?.cancel()
+        contactPublishTask?.cancel()
+        pendingContactUpserts.removeAll()
+        pendingContactDeletions.removeAll()
         relayDependentRefreshTask?.cancel()
         sharedInboxProcessingTask?.cancel()
         deferredStartupTask?.cancel()
@@ -912,9 +925,11 @@ final class AppModel {
             discoveryRelayURLs: appRelays
         )
         guard !relays.isEmpty else { return }
+        let identity = try? activeIdentity()
         guard let commands = await BotCommandFinder.commands(
             publicKey: parsed,
-            relayURLs: TaskifyRelayURL.normalizedList(relays + appRelays)
+            relayURLs: TaskifyRelayURL.normalizedList(relays + appRelays),
+            identity: identity
         ), !commands.isEmpty else { return }
         botCommandsCache.save(commands, for: parsed)
         botCommandsVersion += 1
@@ -3077,6 +3092,16 @@ final class AppModel {
         }
     }
 
+    /// Reuses the mutation-aware path so a manual refresh cannot overwrite an edit that has
+    /// been shown locally but has not finished its background publication yet.
+    func refreshContactsFromDirectory() {
+        guard !isRefreshingContacts else { return }
+        contactPublishTask?.cancel()
+        contactPublishTask = Task { [weak self] in
+            await self?.reconcileAndEnrichContacts()
+        }
+    }
+
     /// A lookup already in flight against the device defaults must not block the retry against
     /// the account relays supplied by the encrypted backup.
     private func restartContactsAfterRelayChange() {
@@ -3084,7 +3109,7 @@ final class AppModel {
         contactRefreshTask = nil
         isRefreshingContacts = false
         lastContactRefreshAt = nil
-        refreshContacts()
+        refreshContactsFromDirectory()
     }
 
     func refreshContactsIfNeeded() {
@@ -3094,7 +3119,7 @@ final class AppModel {
         guard !isLoading,
               !isRefreshingContacts,
               lastContactRefreshAt.map({ Date().timeIntervalSince($0) > 60 }) ?? true else { return }
-        refreshContacts()
+        refreshContactsFromDirectory()
     }
 
     @discardableResult
@@ -3111,62 +3136,47 @@ final class AppModel {
             throw NostrContactDirectoryError.cannotAddSelf
         }
 
-        contactSyncStatus = "Checking the latest private contact list…"
-        await refreshContactsBeforeMutation()
-        guard acceptsAccountActivity(identity.publicKeyHex) else {
-            throw NostrContactDirectoryError.identityUnavailable
-        }
         let fallback = TaskifyRelayURL.normalizedList(
             (relayURL.map { [$0] } ?? []) + contactsSyncRelayURLs
         )
         guard !fallback.isEmpty else { throw NostrContactDirectoryError.noRelays }
-        let discovered = await NIP17InboxRelayResolver.resolve(
-            recipientPublicKey: key.hexString,
-            discoveryRelayURLs: fallback
-        )
-        guard acceptsAccountActivity(identity.publicKeyHex) else {
-            throw NostrContactDirectoryError.identityUnavailable
-        }
+
+        // Contact edits are local-first. The editor should close as soon as the encrypted list
+        // is durably queued; relay reconciliation and profile/relay discovery are enrichment,
+        // not prerequisites for accepting the edit. This also prevents a refresh already in
+        // flight from overwriting the new contact after the sheet dismisses.
         let timestamp = nextNostrTimestamp(after: snapshot.contactsListUpdatedAt ?? 0)
-        guard let contact = snapshot.upsertContact(
+        guard let localContact = snapshot.upsertContact(
             publicKeyValue: key.hexString,
-            relayURLs: discovered,
+            relayURLs: fallback,
             petname: petname,
             updatedAt: timestamp
         ) else { throw NostrContactDirectoryError.invalidPublicKey }
-        scheduleSave()
-        try await publishContacts(identity: identity, createdAt: timestamp)
-
-        let profiles = await NostrContactFinder.profiles(
-            publicKeys: [contact.publicKey],
-            relayURLs: discovered,
-            fetcher: syncEngine
-        )
-        guard acceptsAccountActivity(identity.publicKeyHex) else {
-            throw NostrContactDirectoryError.identityUnavailable
-        }
-        if snapshot.applyContactProfiles(profiles) { scheduleSave() }
-        contactSyncStatus = "Contacts synced privately"
-        return snapshot.contact(publicKeyValue: contact.publicKey) ?? contact
+        pendingContactDeletions.remove(localContact.publicKey)
+        pendingContactUpserts[localContact.publicKey] = localContact
+        contactMutationGeneration &+= 1
+        scheduleSave(immediate: true)
+        contactSyncStatus = "Saved • syncing privately"
+        scheduleContactSync()
+        return snapshot.contact(publicKeyValue: localContact.publicKey) ?? localContact
     }
 
     func deleteNostrContact(publicKey: String) async throws {
-        let identity = try activeIdentity()
+        _ = try activeIdentity()
         guard snapshot.contact(publicKeyValue: publicKey) != nil else {
             throw NostrContactDirectoryError.contactUnavailable
         }
-        contactSyncStatus = "Checking the latest private contact list…"
-        await refreshContactsBeforeMutation()
-        guard acceptsAccountActivity(identity.publicKeyHex) else {
-            throw NostrContactDirectoryError.identityUnavailable
-        }
         let timestamp = nextNostrTimestamp(after: snapshot.contactsListUpdatedAt ?? 0)
-        guard snapshot.removeContact(publicKeyValue: publicKey, updatedAt: timestamp) else {
+        guard let removedKey = NostrPublicKey.parse(publicKey)?.hexString,
+              snapshot.removeContact(publicKeyValue: publicKey, updatedAt: timestamp) else {
             throw NostrContactDirectoryError.contactUnavailable
         }
-        scheduleSave()
-        try await publishContacts(identity: identity, createdAt: timestamp)
-        contactSyncStatus = "Contacts synced privately"
+        pendingContactUpserts.removeValue(forKey: removedKey)
+        pendingContactDeletions.insert(removedKey)
+        contactMutationGeneration &+= 1
+        scheduleSave(immediate: true)
+        contactSyncStatus = "Removed • syncing privately"
+        scheduleContactSync()
     }
 
     // MARK: - Own profile (My Card)
@@ -5002,6 +5012,10 @@ final class AppModel {
         relayDependentRefreshTask = nil
         contactRefreshTask?.cancel()
         contactRefreshTask = nil
+        contactPublishTask?.cancel()
+        contactPublishTask = nil
+        pendingContactUpserts.removeAll()
+        pendingContactDeletions.removeAll()
         appStateFetchTask?.cancel()
         appStateFetchTask = nil
         accountBackupBaseline = nil
@@ -5031,6 +5045,7 @@ final class AppModel {
         contactSyncStatus = "Preparing private contact sync"
         isRefreshingContacts = false
         lastContactRefreshAt = nil
+        contactMutationGeneration &+= 1
         lastAppStateFetchAt = nil
         scheduleSave()
         Task { [syncEngine] in
@@ -7659,15 +7674,179 @@ final class AppModel {
         )
     }
 
-    private func refreshContactsBeforeMutation() async {
-        if isRefreshingContacts, let contactRefreshTask {
-            await contactRefreshTask.value
-        } else {
-            // The profile pass only feeds names and avatars, and a mutation already waits on the
-            // list lookup before it can publish; keeping it out of that wait shortens the time a
-            // delete leaves the row on screen.
-            await refreshContactsFromNostr(silent: true, loadProfiles: false)
+    /// Runs the slow half of a contact edit after the local snapshot is already visible and
+    /// durable. Bursts of edits coalesce; every pass rereads the current snapshot and relay
+    /// configuration instead of publishing a stale list captured by the first tap. A refresh
+    /// never applies a list older than the local edit clock, so it cannot undo the edit.
+    private func scheduleContactSync() {
+        contactPublishTask?.cancel()
+        contactPublishTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self else { return }
+            await self.reconcileAndEnrichContacts()
+            guard !Task.isCancelled else { return }
+            self.contactPublishTask = nil
         }
+    }
+
+    private func reconcileAndEnrichContacts() async {
+        guard let identity = try? activeIdentity() else { return }
+        let relays = contactsSyncRelayURLs
+        guard !relays.isEmpty else { return }
+        let generation = contactMutationGeneration
+        isRefreshingContacts = true
+        defer {
+            isRefreshingContacts = false
+            lastContactRefreshAt = Date()
+        }
+
+        // Fetch the latest encrypted list without applying it through the generic refresh path.
+        // The local deltas recorded by save/delete are replayed over the fetched list, then the
+        // result is published and committed together. That keeps an edit made while this pass
+        // was in flight instead of replacing the optimistic local snapshot with stale relay data.
+        let candidates = await NostrContactFinder.findPrivateListCandidates(
+            publicKey: identity.publicKeyHex,
+            relayURLs: relays,
+            fetcher: syncEngine
+        )
+        guard acceptsAccountActivity(identity.publicKeyHex), !Task.isCancelled else { return }
+        let decodedList: NIP51ContactList? = await Task.detached(priority: .utility) {
+            for event in candidates {
+                if let list = try? NIP51ContactListContract.decode(event: event, identity: identity) {
+                    return list
+                }
+            }
+            return nil
+        }.value
+        guard acceptsAccountActivity(identity.publicKeyHex), !Task.isCancelled else { return }
+
+        var merged = snapshot
+        if let decodedList,
+           decodedList.eventCreatedAt >= (merged.contactsListUpdatedAt ?? 0) {
+            // A relay list is a complete snapshot, including removals. Rebuild from it while
+            // preserving the profiles this device already cached, then replay only local
+            // mutations made since the fetch began.
+            let existingProfiles = Dictionary(
+                (merged.contacts ?? []).compactMap { contact in
+                    contact.profile.map { (contact.publicKey, $0) }
+                },
+                uniquingKeysWith: { first, _ in first }
+            )
+            merged.contacts = decodedList.contacts.map { remote in
+                var contact = remote
+                contact.profile = existingProfiles[remote.publicKey]
+                return contact
+            }
+            merged.contactsListUpdatedAt = decodedList.eventCreatedAt
+            merged.contactsListExtraTags = decodedList.extraTags
+            lastNostrCreatedAt = max(lastNostrCreatedAt, decodedList.eventCreatedAt)
+        }
+        for deleted in pendingContactDeletions {
+            _ = merged.removeContact(publicKeyValue: deleted, updatedAt: merged.contactsListUpdatedAt ?? 0)
+        }
+        for contact in pendingContactUpserts.values {
+            _ = merged.upsertContact(
+                publicKeyValue: contact.publicKey,
+                relayURLs: contact.relayURLs,
+                petname: contact.petname,
+                updatedAt: merged.contactsListUpdatedAt ?? 0
+            )
+        }
+
+        let contacts = merged.contacts ?? []
+        let fallback = TaskifyRelayURL.normalizedList(relays + contacts.flatMap(\.relayURLs))
+        let discoveryCandidates = contacts.filter { $0.relayURLs.isEmpty }.prefix(12)
+        let discovered = await withTaskGroup(
+            of: (String, [String]).self,
+            returning: [String: [String]].self
+        ) { group in
+            for contact in discoveryCandidates {
+                group.addTask {
+                    let relays = await NIP17InboxRelayResolver.resolve(
+                        recipientPublicKey: contact.publicKey,
+                        discoveryRelayURLs: fallback
+                    )
+                    return (contact.publicKey, relays)
+                }
+            }
+            var result: [String: [String]] = [:]
+            for await (publicKey, relayURLs) in group {
+                result[publicKey] = relayURLs
+            }
+            return result
+        }
+        guard acceptsAccountActivity(identity.publicKeyHex), !Task.isCancelled else { return }
+        if let current = merged.contacts {
+            merged.contacts = current.map { contact in
+                guard let relays = discovered[contact.publicKey], !relays.isEmpty else {
+                    return contact
+                }
+                var enriched = contact
+                enriched.relayURLs = relays
+                return enriched
+            }
+        }
+
+        // Do not advance the local edit clock before publishing: a remote NIP-51 event that is
+        // one second newer than the last accepted local event must still be mergeable. The
+        // published timestamp itself is monotonic and persisted in the snapshot.
+        let publishedAt = nextNostrTimestamp(after: merged.contactsListUpdatedAt ?? 0)
+        merged.contactsListUpdatedAt = publishedAt
+        snapshot = merged
+        scheduleSave(immediate: true)
+        try? await enqueueContactsPublication(
+            identity: identity,
+            createdAt: publishedAt,
+            contacts: merged.contacts ?? []
+        )
+        if generation == contactMutationGeneration {
+            pendingContactUpserts.removeAll()
+            pendingContactDeletions.removeAll()
+        }
+        contactSyncStatus = "Contacts synced privately"
+
+        let profiles = await NostrContactFinder.profiles(
+            publicKeys: contacts.map(\.publicKey),
+            relayURLs: TaskifyRelayURL.normalizedList(
+                relays + (snapshot.contacts ?? []).flatMap(\.relayURLs)
+            ),
+            fetcher: syncEngine
+        )
+        guard acceptsAccountActivity(identity.publicKeyHex), !Task.isCancelled else { return }
+        if snapshot.applyContactProfiles(profiles) { scheduleSave() }
+    }
+
+    private func enqueueContactsPublication(
+        identity: NostrIdentity,
+        createdAt: Int,
+        contacts: [NostrContact]
+    ) async throws {
+        let relays = contactsSyncRelayURLs
+        guard !relays.isEmpty else { throw NostrContactDirectoryError.noRelays }
+        let extraTags = snapshot.contactsListExtraTags ?? []
+        let event = try await TaskifyRelayProofOfWork.prepare(difficulty: 0) {
+            try NIP51ContactListContract.event(
+                contacts: contacts,
+                identity: identity,
+                createdAt: createdAt,
+                extraTags: extraTags
+            )
+        }
+        guard acceptsAccountActivity(identity.publicKeyHex) else {
+            throw AppModelAccountError.identityChanged
+        }
+        await syncEngine.configure(
+            boards: snapshot.boardsForSync,
+            auxiliaryRelayURLs: TaskifyRelayURL.normalizedList(sharedInboxRelayURLs + relays),
+            inboxPublicKey: identity.publicKeyHex,
+            inboxRelayURLs: effectiveNIP17InboxRelayURLs
+        )
+        try await syncEngine.enqueueForPublish([TaskSyncRelayPublishRequest(
+            event: event,
+            relayURLs: relays,
+            outboxScope: Self.contactsOutboxScope,
+            recordID: NIP51ContactListContract.eventDTag
+        )])
     }
 
     private func refreshContactsFromNostr(silent: Bool, loadProfiles: Bool = true) async {
@@ -7735,36 +7914,6 @@ final class AppModel {
                 contactSyncStatus = "A contact list was found but could not be decrypted"
             }
         }
-    }
-
-    private func publishContacts(identity: NostrIdentity, createdAt: Int) async throws {
-        let relays = contactsSyncRelayURLs
-        guard !relays.isEmpty else { throw NostrContactDirectoryError.noRelays }
-        let contacts = snapshot.contacts ?? []
-        let extraTags = snapshot.contactsListExtraTags ?? []
-        let event = try await TaskifyRelayProofOfWork.prepare(difficulty: 0) {
-            try NIP51ContactListContract.event(
-            contacts: contacts,
-            identity: identity,
-            createdAt: createdAt,
-            extraTags: extraTags
-        )
-        }
-        guard acceptsAccountActivity(identity.publicKeyHex) else {
-            throw AppModelAccountError.identityChanged
-        }
-        await syncEngine.configure(
-            boards: snapshot.boardsForSync,
-            auxiliaryRelayURLs: TaskifyRelayURL.normalizedList(sharedInboxRelayURLs + relays),
-            inboxPublicKey: identity.publicKeyHex,
-            inboxRelayURLs: effectiveNIP17InboxRelayURLs
-        )
-        try await syncEngine.publish(
-            event,
-            relayURLs: relays,
-            outboxScope: Self.contactsOutboxScope,
-            recordID: NIP51ContactListContract.eventDTag
-        )
     }
 
     private static let sharedResponseDateFormatter: ISO8601DateFormatter = {

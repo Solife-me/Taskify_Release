@@ -150,6 +150,37 @@ struct BotCommandsTests {
         }
     }
 
+    // MARK: - Relay fetching
+
+    @Test("finder selects the newest verified catalog returned by a one-shot fetch")
+    func finderUsesInjectableFetchAndChoosesNewest() async throws {
+        let older = try commandsEvent([("old", "Older")], createdAt: 1_700_000_000)
+        let newer = try commandsEvent([("new", "Newer"), ("queue", "Queue")], createdAt: 1_700_000_100)
+        let fetcher = BotCommandRecordingFetcher(events: [older, newer])
+        let commands = await BotCommandFinder.commands(
+            publicKey: identity.publicKeyHex,
+            relayURLs: [fetcher.relayURL],
+            timeout: .milliseconds(200),
+            fetcher: fetcher
+        )
+        #expect(commands?.map(\.name) == ["new", "queue"])
+        let requested = await fetcher.requestedFilter
+        #expect(requested?.kinds == [BotCommandsContract.eventKind])
+        #expect(requested?.authors == [identity.publicKeyHex])
+        #expect(requested?.dTags == [BotCommandsContract.eventDTag])
+    }
+
+    @Test("an account-scoped bot catalog connection can answer NIP-42")
+    func finderConnectionCarriesAccountIdentity() async throws {
+        let connection = NostrRelayConnection(
+            relayURL: "wss://auth-required.example",
+            automaticallyAuthenticate: true,
+            authenticationIdentity: identity
+        )
+        let resolved = await connection.authenticationIdentityForChallenge()
+        #expect(resolved?.publicKeyHex == identity.publicKeyHex)
+    }
+
     // MARK: - Cache
 
     @Test("role tags and authenticated receipts filter the picker without changing its shape")
@@ -222,5 +253,20 @@ struct BotCommandsTests {
         #expect(!cache.shouldRefresh(publicKey: identity.publicKeyHex))
         // A fresh cache over the same defaults re-reads the persisted entry.
         #expect(BotCommandsCache(defaults: defaults).commands(for: identity.publicKeyHex) == commands)
+    }
+}
+
+private actor BotCommandRecordingFetcher: NostrOneShotFetching {
+    let relayURL = "wss://bot-catalog.example"
+    private let events: [NostrEvent]
+    private(set) var requestedFilter: NostrRelayFilter?
+
+    init(events: [NostrEvent]) {
+        self.events = events
+    }
+
+    func fetchOnce(filter: NostrRelayFilter, relayURLs: [String], timeout: TimeInterval) async -> [NostrEvent] {
+        requestedFilter = filter
+        return events
     }
 }

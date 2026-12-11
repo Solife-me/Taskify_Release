@@ -164,47 +164,93 @@ public enum BotCommandFinder {
     public static func commands(
         publicKey: String,
         relayURLs: [String],
-        timeout: Duration = .seconds(3)
+        identity: NostrIdentity? = nil,
+        timeout: Duration = .seconds(3),
+        fetcher: any NostrOneShotFetching = NostrFreshConnectionFetcher()
     ) async -> [BotCommand]? {
         let relays = TaskifyRelayURL.normalizedList(relayURLs)
-        guard NostrPublicKey.parse(publicKey) != nil, !relays.isEmpty else { return nil }
-        let events = await withTaskGroup(of: [NostrEvent].self) { group in
-            for relayURL in relays {
-                group.addTask {
-                    await fetchEvents(publicKey: publicKey, relayURL: relayURL, timeout: timeout)
-                }
-            }
-            var collected: [NostrEvent] = []
-            for await relayEvents in group { collected.append(contentsOf: relayEvents) }
-            return collected
+        guard let parsedKey = NostrPublicKey.parse(publicKey)?.hexString, !relays.isEmpty else {
+            return nil
         }
-        let latest = events.max { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
+        let filter = NostrRelayFilter(
+            kinds: [BotCommandsContract.eventKind],
+            authors: [parsedKey],
+            dTags: [BotCommandsContract.eventDTag],
+            limit: 5
+        )
+        let events = await fetchFromRelays(
+            filter: filter,
+            relayURLs: relays,
+            identity: identity,
+            timeout: timeout,
+            fetcher: fetcher
+        )
+        let latest = events
+            .filter { event in
+                BotCommandsContract.decode(event: event, publicKey: parsedKey) != nil
+            }
+            .max { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
         guard let latest else { return nil }
-        return BotCommandsContract.decode(event: latest, publicKey: publicKey)
+        return BotCommandsContract.decode(event: latest, publicKey: parsedKey)
     }
 
-    private static func fetchEvents(
-        publicKey: String,
+    /// The shared one-shot fetcher deliberately stays anonymous: it serves public metadata and
+    /// must not reuse a process-wide account key across account switches. Bot catalogs are
+    /// different because Solife's relays require NIP-42 for this replaceable event. Use an
+    /// account-scoped connection here, and keep the generic fetcher for injectable tests.
+    private static func fetchFromRelays(
+        filter: NostrRelayFilter,
+        relayURLs: [String],
+        identity: NostrIdentity?,
+        timeout: Duration,
+        fetcher: any NostrOneShotFetching
+    ) async -> [NostrEvent] {
+        guard identity != nil else {
+            return await fetcher.fetchOnce(
+                filter: filter,
+                relayURLs: relayURLs,
+                timeout: timeout.seconds
+            )
+        }
+        return await withTaskGroup(of: [NostrEvent].self) { group in
+            for relayURL in relayURLs {
+                group.addTask {
+                    await fetchAuthenticatedEvents(
+                        filter: filter,
+                        relayURL: relayURL,
+                        identity: identity,
+                        timeout: timeout
+                    )
+                }
+            }
+            var events: [NostrEvent] = []
+            for await batch in group { events.append(contentsOf: batch) }
+            return events
+        }
+    }
+
+    private static func fetchAuthenticatedEvents(
+        filter: NostrRelayFilter,
         relayURL: String,
+        identity: NostrIdentity?,
         timeout: Duration
     ) async -> [NostrEvent] {
-        let connection = NostrRelayConnection(relayURL: relayURL)
+        guard let identity else { return [] }
+        let connection = NostrRelayConnection(
+            relayURL: relayURL,
+            automaticallyAuthenticate: true,
+            authenticationIdentity: identity
+        )
         let id = "taskify-bot-commands-\(UUID().uuidString)"
         let stream = connection.messages()
         do {
             try await connection.connect()
-            try await connection.subscribeToBotCommands(id: id, authorPublicKey: publicKey)
+            try await connection.request(id: id, filter: filter)
         } catch {
             await connection.disconnect()
             return []
         }
-        let events = await collect(
-            stream: stream,
-            subscriptionID: id,
-            timeout: timeout
-        ) { event in
-            BotCommandsContract.decode(event: event, publicKey: publicKey) != nil
-        }
+        let events = await collect(stream: stream, subscriptionID: id, timeout: timeout)
         try? await connection.closeSubscription(id: id)
         await connection.disconnect()
         return events
@@ -213,8 +259,7 @@ public enum BotCommandFinder {
     private static func collect(
         stream: AsyncStream<NostrRelayMessage>,
         subscriptionID: String,
-        timeout: Duration,
-        accepts: @escaping @Sendable (NostrEvent) -> Bool
+        timeout: Duration
     ) async -> [NostrEvent] {
         await withTaskGroup(of: [NostrEvent].self) { group in
             group.addTask {
@@ -223,7 +268,7 @@ public enum BotCommandFinder {
                     guard !Task.isCancelled else { return matches }
                     switch message {
                     case .event(let id, let event) where id == subscriptionID:
-                        if accepts(event) { matches.append(event) }
+                        matches.append(event)
                     case .endOfStoredEvents(let id) where id == subscriptionID:
                         return matches
                     case .closed(let id, _) where id == subscriptionID:

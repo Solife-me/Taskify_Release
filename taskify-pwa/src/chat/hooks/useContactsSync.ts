@@ -371,15 +371,49 @@ export function useContactsSync({
         }
 
         const updatedAt = privateResult.event.created_at ? privateResult.event.created_at * 1000 : Date.now();
+        // A contact edit is persisted locally before its NIP-51 publication completes. If a
+        // fetch started before that publication returns an older list, it must not replace the
+        // optimistic local entry; the queued publish will carry the edit to the relay.
+        const hasPendingPublish = contactsPublishQueuedRef.current;
+        if (hasPendingPublish) {
+          // Merge only additions from the fetched list. Replacing fields or applying its
+          // deletions here would roll back the local edit that is waiting to publish. The
+          // publish path computes the new fingerprint after this merge and clears the queue.
+          const merged = mergeContactsFromSync(contactsRef.current, buildContactSyncEnvelopeFromNip51(
+            privateResult.contacts,
+            updatedAt,
+          ));
+          setContacts(merged);
+          saveContactsToStorage(merged);
+          // Keep the sync metadata tied to the last published list. Updating its
+          // fingerprint here would make the queued publish conclude there is nothing new.
+          if (!silent) {
+            setContactSyncState({
+              status: "success",
+              message: "Local contact changes are waiting to sync.",
+              updatedAt: contactSyncMetaRef.current.lastUpdatedAt ?? null,
+            });
+          }
+          return;
+        }
         const envelope = buildContactSyncEnvelopeFromNip51(privateResult.contacts, updatedAt);
-        const merged = mergeContactsFromSync(contactsRef.current, envelope);
+        let merged = mergeContactsFromSync(contactsRef.current, envelope);
+        const remoteKeys = new Set(
+          envelope.contacts
+            .map((contact) => (contact.npub || "").trim().toLowerCase())
+            .filter(Boolean),
+        );
+        merged = merged.filter((contact) => {
+          const key = (contact.npub || "").trim().toLowerCase();
+          return !key || remoteKeys.has(key);
+        });
         setContacts(merged);
         saveContactsToStorage(merged);
         const fingerprint = computeContactsFingerprint(merged);
         contactsFingerprintRef.current = fingerprint;
         persistContactSyncMeta({
           lastEventId: privateResult.event.id,
-          lastUpdatedAt: updatedAt,
+          lastUpdatedAt: Math.max(updatedAt, contactSyncMetaRef.current.lastUpdatedAt ?? 0),
           fingerprint,
           publicFollows,
         });
@@ -404,6 +438,8 @@ export function useContactsSync({
       contactSyncMeta.lastUpdatedAt,
       contactSyncMeta.publicFollows,
       contactsRef,
+      contactSyncMeta,
+      contactSyncMetaRef,
       buildContactSyncEnvelopeFromNip51,
       migrateNip51ContactsIfNeeded,
       defaultNostrRelays,
