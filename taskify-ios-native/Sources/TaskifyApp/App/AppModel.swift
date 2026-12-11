@@ -258,6 +258,9 @@ final class AppModel {
     @ObservationIgnored private var pendingContactUpserts: [String: NostrContact] = [:]
     @ObservationIgnored private var pendingContactDeletions: Set<String> = []
     @ObservationIgnored private var contactMutationGeneration = 0
+    /// Receipts can arrive in the same shared-inbox batch as, or before, the request they
+    /// answer. Keep them until a snapshot contains the matching outgoing request.
+    @ObservationIgnored private var commandPermissionReceiptInbox = BotCommandPermissionReceiptInbox()
     @ObservationIgnored private var relayDependentRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var sharedInboxProcessingTask: Task<Void, Never>?
     @ObservationIgnored private var deferredStartupTask: Task<Void, Never>?
@@ -402,6 +405,7 @@ final class AppModel {
         contactPublishTask?.cancel()
         pendingContactUpserts.removeAll()
         pendingContactDeletions.removeAll()
+        commandPermissionReceiptInbox = BotCommandPermissionReceiptInbox()
         relayDependentRefreshTask?.cancel()
         sharedInboxProcessingTask?.cancel()
         deferredStartupTask?.cancel()
@@ -441,6 +445,7 @@ final class AppModel {
         contactPublishTask?.cancel()
         pendingContactUpserts.removeAll()
         pendingContactDeletions.removeAll()
+        commandPermissionReceiptInbox = BotCommandPermissionReceiptInbox()
         relayDependentRefreshTask?.cancel()
         sharedInboxProcessingTask?.cancel()
         deferredStartupTask?.cancel()
@@ -933,12 +938,22 @@ final class AppModel {
         ), !commands.isEmpty else { return }
         botCommandsCache.save(commands, for: parsed)
         botCommandsVersion += 1
-        await refreshCommandPermissions(publicKey: parsed)
+        // Role-gated catalogs cannot render until their authenticated receipt arrives. Request
+        // once for a new/revalidated catalog, and once more only when no usable receipt exists.
+        // This recovers a receipt lost during the request/response ingestion race without
+        // sending a permission DM every time an existing authorized menu is revalidated.
+        let authorized = botCommandsCache.authorizedCommands(
+            for: parsed,
+            identityPublicKey: identityPublicKey
+        ) ?? []
+        await refreshCommandPermissions(publicKey: parsed, force: authorized.isEmpty)
     }
 
-    private func refreshCommandPermissions(publicKey: String) async {
-        guard !botCommandsCache.shouldRefreshPermissions(for: publicKey, identityPublicKey: identityPublicKey)
-        else { return }
+    private func refreshCommandPermissions(publicKey: String, force: Bool = false) async {
+        guard force || !botCommandsCache.shouldRefreshPermissions(
+            for: publicKey,
+            identityPublicKey: identityPublicKey
+        ) else { return }
         do {
             try await sendDirectMessage(to: publicKey, content: "/command_permissions",
                                         additionalTags: [BotCommandPermissionContract.requestMarker])
@@ -5016,6 +5031,7 @@ final class AppModel {
         contactPublishTask = nil
         pendingContactUpserts.removeAll()
         pendingContactDeletions.removeAll()
+        commandPermissionReceiptInbox = BotCommandPermissionReceiptInbox()
         appStateFetchTask?.cancel()
         appStateFetchTask = nil
         accountBackupBaseline = nil
@@ -6302,8 +6318,12 @@ final class AppModel {
                 ? Set<String>() : updatedSnapshot.ingestDirectMessages(pendingChatMessages)
             // One copy, one sort and one cap for the batch. Ingesting each message on its
             // own re-sorted the whole history per message during a relay backfill.
-            for message in pendingChatMessages where accepted.contains(message.rumorEventID) {
-                applyCommandPermission(message, identity: identity)
+            for message in pendingChatMessages
+            where accepted.contains(message.rumorEventID)
+                && message.botControlTags?.contains(where: {
+                    $0.first == BotCommandPermissionContract.marker[0]
+                }) == true {
+                commandPermissionReceiptInbox.retain(message)
             }
             if !accepted.isEmpty {
                 effects.snapshotChanged = true
@@ -6317,6 +6337,7 @@ final class AppModel {
                 if let known = appStateLedger.chat.synced?.inboxResponses, !known.isEmpty {
                     updatedSnapshot.applySyncedInboxResponses(known)
                 }
+                applyPendingCommandPermissions(identity: identity, snapshot: updatedSnapshot)
                 snapshot = updatedSnapshot
                 scheduleSave()
                 materializeSyncedCalendarInvites(previous: previousInvites)
@@ -6330,17 +6351,25 @@ final class AppModel {
         }
     }
 
-    private func applyCommandPermission(_ message: NostrDirectMessage, identity: NostrIdentity) {
-        guard let requestID = message.replyToEventID,
-              let request = snapshot.directMessageHistory.first(where: { $0.rumorEventID == requestID }),
-              !request.isIncoming,
-              request.content.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                == "/command_permissions",
-              let receipt = BotCommandPermissionContract.receipt(
-                message: message, bot: message.senderPublicKey, requestID: requestID)
-        else { return }
-        botCommandsCache.savePermission(receipt, for: message.senderPublicKey,
-            identityPublicKey: identity.publicKeyHex)
+    /// Resolve receipts against the snapshot returned by the current ingest. A receipt and its
+    /// request are commonly delivered in one relay batch; validating against the previous
+    /// snapshot discarded the receipt and left role-gated catalogs with no visible commands.
+    private func applyPendingCommandPermissions(
+        identity: NostrIdentity,
+        snapshot: TaskifySnapshot
+    ) {
+        let resolutions = commandPermissionReceiptInbox.resolve(
+            snapshot: snapshot,
+            identityPublicKey: identity.publicKeyHex
+        )
+        guard !resolutions.isEmpty else { return }
+        for resolution in resolutions {
+            botCommandsCache.savePermission(
+                resolution.receipt,
+                for: resolution.botPublicKey,
+                identityPublicKey: identity.publicKeyHex
+            )
+        }
         botCommandsVersion += 1
     }
 

@@ -358,7 +358,7 @@ extension HermesModelMenuTests {
     }
 
     func testAuthenticatedPermissionControlStaysOutOfTheChat() throws {
-        var request = message(id: "request", content: "/command_permissions", incoming: false, createdAt: 1)
+        let request = message(id: "request", content: "/command_permissions", incoming: false, createdAt: 1)
         var reply = message(id: String(repeating: "e", count: 64), content: "Permissions ready", incoming: true, createdAt: 2)
         reply.replyToEventID = request.id
         reply.botControlTags = [
@@ -367,8 +367,12 @@ extension HermesModelMenuTests {
         ]
         let projection = HermesModelPickerProjection.project(messages: [request, reply], enabled: true)
         XCTAssertTrue(projection.hiddenMessageIDs.contains(reply.id))
-        let receipt = BotCommandPermissionContract.receipt(message: reply, bot: reply.senderPublicKey,
-                                                           requestID: request.id)
+        let receipt = BotCommandPermissionContract.receipt(
+            message: reply,
+            bot: reply.senderPublicKey,
+            requestID: request.id,
+            request: request
+        )
         XCTAssertEqual(receipt?.role, .family)
         XCTAssertEqual(receipt?.commands, ["status"])
         XCTAssertNil(BotCommandPermissionContract.receipt(message: reply, bot: reply.senderPublicKey,

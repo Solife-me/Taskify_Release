@@ -133,6 +133,62 @@ public struct BotCommandPermissionReceipt: Codable, Equatable, Sendable {
     public let receivedAt: Date
 }
 
+/// A receipt can be delivered in the same shared-inbox batch as, or before, the outgoing
+/// request it answers. Retain it until one snapshot contains both halves of the handshake.
+public struct BotCommandPermissionReceiptInbox: Sendable {
+    public struct Resolution: Equatable, Sendable {
+        public let botPublicKey: String
+        public let receipt: BotCommandPermissionReceipt
+    }
+
+    private var pending: [String: NostrDirectMessage] = [:]
+
+    public init() {}
+
+    public var pendingCount: Int { pending.count }
+
+    /// Returns true when the message is a receipt worth retaining.
+    @discardableResult
+    public mutating func retain(_ message: NostrDirectMessage) -> Bool {
+        guard let requestID = message.replyToEventID,
+              message.isIncoming,
+              message.groupID == nil,
+              message.botControlTags?.filter({
+                  $0.first == BotCommandPermissionContract.marker[0]
+              }) == [BotCommandPermissionContract.marker] else { return false }
+        pending[requestID] = message
+        if pending.count > 128, let oldest = pending.keys.first {
+            pending.removeValue(forKey: oldest)
+        }
+        return true
+    }
+
+    /// Resolve retained receipts after a batch has been ingested. A receipt and its request in
+    /// one relay batch are therefore validated together, and an early receipt is resolved as
+    /// soon as the request arrives in a later batch.
+    public mutating func resolve(
+        snapshot: TaskifySnapshot,
+        identityPublicKey: String
+    ) -> [Resolution] {
+        var resolved: [Resolution] = []
+        var resolvedRequestIDs: [String] = []
+        for (requestID, message) in pending {
+            guard let receipt = BotCommandPermissionContract.receiptValidated(
+                message: message,
+                bot: message.senderPublicKey,
+                requestID: requestID,
+                messages: snapshot.directMessageHistory
+            ) else { continue }
+            resolved.append(Resolution(botPublicKey: message.senderPublicKey, receipt: receipt))
+            resolvedRequestIDs.append(requestID)
+        }
+        for requestID in resolvedRequestIDs {
+            pending.removeValue(forKey: requestID)
+        }
+        return resolved
+    }
+}
+
 public enum BotCommandPermissionContract {
     public static let requestMarker = ["taskify-bot-command-permissions", "v1", "request"]
     public static let marker = ["taskify-bot-command-permissions", "v1", "response"]
@@ -141,9 +197,34 @@ public enum BotCommandPermissionContract {
         [marker, ["role", role.rawValue]] + commands.map { ["command", $0] }
     }
 
-    public static func receipt(message: NostrDirectMessage, bot: String,
-                               requestID: String) -> BotCommandPermissionReceipt? {
-        guard let tags = message.botControlTags,
+    public static func receipt(
+        message: NostrDirectMessage,
+        bot: String,
+        requestID: String,
+        request: NostrDirectMessage? = nil
+    ) -> BotCommandPermissionReceipt? {
+        receiptValidated(
+            message: message,
+            bot: bot,
+            requestID: requestID,
+            messages: request.map { [$0] } ?? []
+        )
+    }
+
+    /// Validates both halves of the handshake against one snapshot. Shared-inbox ingestion is
+    /// batched, so a receipt can be accepted after its request was added to the same in-memory
+    /// snapshot even though the pre-batch snapshot did not contain it yet.
+    public static func receiptValidated(
+        message: NostrDirectMessage,
+        bot: String,
+        requestID: String,
+        messages: [NostrDirectMessage]
+    ) -> BotCommandPermissionReceipt? {
+        guard let request = messages.first(where: { $0.rumorEventID == requestID }),
+              !request.isIncoming,
+              request.content.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                == "/command_permissions",
+              let tags = message.botControlTags,
               message.isIncoming, message.senderPublicKey == bot, message.groupID == nil,
               message.replyToEventID == requestID,
               tags.filter({ $0.first == marker[0] }) == [marker],

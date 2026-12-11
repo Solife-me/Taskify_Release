@@ -181,6 +181,80 @@ struct BotCommandsTests {
         #expect(resolved?.publicKeyHex == identity.publicKeyHex)
     }
 
+    @Test("receipt resolves when its request is in the same ingested batch")
+    func permissionReceiptResolvesWithRequestInSameBatch() throws {
+        let bot = try NostrIdentity(privateKey: Data(repeating: 5, count: 32)).publicKeyHex
+        let account = try NostrIdentity(privateKey: Data(repeating: 6, count: 32)).publicKeyHex
+        let request = try NIP17Rumor(publicKey: account, createdAt: 100, kind: 14,
+            tags: [["p", bot]], content: "/command_permissions")
+        let response = try NIP17Rumor(publicKey: bot, createdAt: 101, kind: 14,
+            tags: [
+                ["p", account], ["e", request.id],
+                ["taskify-bot-command-permissions", "v1", "response"], ["role", "owner"],
+                ["command", "status"],
+            ], content: "permissions")
+        let requestMessage = try #require(NostrDirectMessage(decrypted: NIP17DecryptedRumor(
+            wrapEventID: "request-wrap", rumor: request), identityPublicKey: account))
+        let responseMessage = try #require(NostrDirectMessage(decrypted: NIP17DecryptedRumor(
+            wrapEventID: "response-wrap", rumor: response), identityPublicKey: account))
+        var snapshot = TaskifySnapshot.empty
+        _ = snapshot.ingestDirectMessages([requestMessage, responseMessage])
+        var inbox = BotCommandPermissionReceiptInbox()
+        let retained = inbox.retain(responseMessage)
+        #expect(retained)
+        let resolutions = inbox.resolve(snapshot: snapshot, identityPublicKey: account)
+        #expect(resolutions.count == 1)
+        #expect(resolutions.first?.botPublicKey == bot)
+        #expect(resolutions.first?.receipt.commands == ["status"])
+        #expect(inbox.pendingCount == 0)
+    }
+
+    @Test("unsolicited permission data is not accepted without its request")
+    func unsolicitedPermissionReceiptRejected() throws {
+        let bot = try NostrIdentity(privateKey: Data(repeating: 9, count: 32)).publicKeyHex
+        let account = try NostrIdentity(privateKey: Data(repeating: 10, count: 32)).publicKeyHex
+        let response = try NIP17Rumor(publicKey: bot, createdAt: 120, kind: 14,
+            tags: [
+                ["p", account], ["e", String(repeating: "a", count: 64)],
+                ["taskify-bot-command-permissions", "v1", "response"], ["role", "owner"],
+                ["command", "status"],
+            ], content: "permissions")
+        let responseMessage = try #require(NostrDirectMessage(decrypted: NIP17DecryptedRumor(
+            wrapEventID: "response-wrap-3", rumor: response), identityPublicKey: account))
+        var inbox = BotCommandPermissionReceiptInbox()
+        let retained = inbox.retain(responseMessage)
+        #expect(retained)
+        #expect(inbox.resolve(snapshot: .empty, identityPublicKey: account).isEmpty)
+        #expect(inbox.pendingCount == 1)
+    }
+
+    @Test("receipt waits when it arrives before its request")
+    func permissionReceiptWaitsForRequest() throws {
+        let bot = try NostrIdentity(privateKey: Data(repeating: 7, count: 32)).publicKeyHex
+        let account = try NostrIdentity(privateKey: Data(repeating: 8, count: 32)).publicKeyHex
+        let request = try NIP17Rumor(publicKey: account, createdAt: 110, kind: 14,
+            tags: [["p", bot]], content: "/command_permissions")
+        let response = try NIP17Rumor(publicKey: bot, createdAt: 111, kind: 14,
+            tags: [
+                ["p", account], ["e", request.id],
+                ["taskify-bot-command-permissions", "v1", "response"], ["role", "family"],
+                ["command", "sessions"],
+            ], content: "permissions")
+        let requestMessage = try #require(NostrDirectMessage(decrypted: NIP17DecryptedRumor(
+            wrapEventID: "request-wrap-2", rumor: request), identityPublicKey: account))
+        let responseMessage = try #require(NostrDirectMessage(decrypted: NIP17DecryptedRumor(
+            wrapEventID: "response-wrap-2", rumor: response), identityPublicKey: account))
+        var snapshot = TaskifySnapshot.empty
+        var inbox = BotCommandPermissionReceiptInbox()
+        let retained = inbox.retain(responseMessage)
+        #expect(retained)
+        #expect(inbox.resolve(snapshot: snapshot, identityPublicKey: account).isEmpty)
+        _ = snapshot.ingestDirectMessage(requestMessage)
+        let resolutions = inbox.resolve(snapshot: snapshot, identityPublicKey: account)
+        #expect(resolutions.map(\.receipt.commands) == [["sessions"]])
+        #expect(inbox.pendingCount == 0)
+    }
+
     // MARK: - Cache
 
     @Test("role tags and authenticated receipts filter the picker without changing its shape")
@@ -195,10 +269,12 @@ struct BotCommandsTests {
                 ["taskify-bot-command-permissions", "v1", "response"], ["role", "family"],
                 ["command", "status"], ["command", "sessions"],
             ], content: "permission receipt")
+        let requestMessage = try #require(NostrDirectMessage(decrypted: NIP17DecryptedRumor(
+            wrapEventID: "request-wrap", rumor: request), identityPublicKey: account))
         let message = try #require(NostrDirectMessage(decrypted: NIP17DecryptedRumor(
             wrapEventID: "wrap", rumor: response), identityPublicKey: account))
         let receipt = try #require(BotCommandPermissionContract.receipt(
-            message: message, bot: bot, requestID: request.id))
+            message: message, bot: bot, requestID: request.id, request: requestMessage))
         #expect(receipt.role == .family)
         #expect(receipt.commands == ["status", "sessions"])
 
