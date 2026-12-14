@@ -3348,20 +3348,27 @@ final class AppModel {
     }
 
     func prepareForBackground() async {
-        guard !isLoading, !restoringBackup else { return }
+        guard !Task.isCancelled, !isLoading, !restoringBackup else { return }
         // Finish preparing and durably queueing edits before the background delivery pass.
         await taskPublicationTask?.value
+        guard !Task.isCancelled else { return }
         await persistImmediately()
-        await refreshNotificationsImmediately()
+        guard !Task.isCancelled else { return }
         if accountBackupPublishPending {
             accountBackupPublishTask?.cancel()
             accountBackupPublishTask = nil
             await publishAccountBackupSafely()
+            guard !Task.isCancelled else { return }
         }
         await syncEngine.flushQueuedPublishes()
+        guard !Task.isCancelled else { return }
         backgroundSyncStatus = pendingSyncChangeCount > 0
             ? "Queued for background delivery"
             : "Ready"
+
+        // Edits already schedule reminders. Give that work the remaining handoff time
+        // without starting another notification settings query or delaying delivery.
+        await notificationTask?.value
     }
 
     func performBackgroundRefresh() async -> Bool {

@@ -10,6 +10,8 @@ final class TaskifyBackgroundSyncCoordinator {
     private weak var model: AppModel?
     private var isRegistered = false
     private var refreshOperation: Task<Void, Never>?
+    private var handoffID: UUID?
+    private var handoffDeadline: Task<Void, Never>?
     private var handoffOperation: Task<Void, Never>?
     private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
     private var currentRefresh: BGAppRefreshTask?
@@ -38,6 +40,7 @@ final class TaskifyBackgroundSyncCoordinator {
     }
 
     func appDidBecomeActive() {
+        endHandoff()
         scheduleNextRefresh()
     }
 
@@ -51,33 +54,44 @@ final class TaskifyBackgroundSyncCoordinator {
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshIdentifier)
         refreshOperation?.cancel()
         if let currentRefresh { complete(currentRefresh, success: false) }
-        handoffOperation?.cancel()
-        handoffOperation = nil
-        endBackgroundTask()
+        endHandoff()
     }
 
     /// Holds a background task while queued publishes are flushed. Used when Taskify moves to the
     /// background, and when a notification action queues a message while Taskify is not active.
     func startSyncHandoff() {
         guard let model else { return }
-
-        handoffOperation?.cancel()
-        endBackgroundTask()
+        endHandoff()
+        let id = UUID()
+        handoffID = id
         backgroundTaskIdentifier = UIApplication.shared.beginBackgroundTask(
             withName: "Taskify sync handoff"
         ) { [weak self] in
-            Task { @MainActor in
-                self?.handoffOperation?.cancel()
-                self?.endBackgroundTask()
-            }
+            self?.endHandoff(matching: id)
         }
-        handoffOperation = Task { @MainActor [weak self, weak model] in
-            guard let self, let model else { return }
-            await model.prepareForBackground()
-            guard !Task.isCancelled else { return }
-            endBackgroundTask()
-            handoffOperation = nil
+
+        // A system call may ignore cancellation. Release UIKit's assertion independently
+        // of the worker, including when iOS expires it before our own deadline.
+        handoffDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            self?.endHandoff(matching: id)
         }
+        handoffOperation = Task { [weak self, weak model] in
+            await model?.prepareForBackground()
+            self?.endHandoff(matching: id)
+        }
+    }
+
+    private func endHandoff(matching id: UUID? = nil) {
+        guard let current = handoffID, id == nil || id == current else { return }
+        handoffID = nil
+        handoffDeadline?.cancel()
+        handoffDeadline = nil
+        handoffOperation?.cancel()
+        handoffOperation = nil
+        let identifier = backgroundTaskIdentifier
+        backgroundTaskIdentifier = .invalid
+        if identifier != .invalid { UIApplication.shared.endBackgroundTask(identifier) }
     }
 
     private func scheduleNextRefresh() {
@@ -127,11 +141,5 @@ final class TaskifyBackgroundSyncCoordinator {
         task.expirationHandler = nil
         task.setTaskCompleted(success: success)
         refreshOperation = nil
-    }
-
-    private func endBackgroundTask() {
-        guard backgroundTaskIdentifier != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundTaskIdentifier)
-        backgroundTaskIdentifier = .invalid
     }
 }

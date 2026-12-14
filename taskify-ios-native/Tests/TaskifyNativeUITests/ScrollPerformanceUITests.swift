@@ -1054,10 +1054,7 @@ final class ScrollPerformanceUITests: XCTestCase {
         let contact = app.staticTexts["UI Test Contact"]
         XCTAssertTrue(contact.waitForExistence(timeout: 10))
 
-        // Exercise a quick return while sync may still be handing off, then stay away
-        // beyond the 30-second background-task warning reported during the freeze.
-        for pause: TimeInterval in [1, 35] {
-            XCUIDevice.shared.press(.home)
+        func returnFromBackground(after pause: TimeInterval) {
             let backgrounded = XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in
                     let state = app.state
@@ -1069,15 +1066,21 @@ final class ScrollPerformanceUITests: XCTestCase {
             Thread.sleep(forTimeInterval: pause)
             XCTAssertNotEqual(app.state, .notRunning, "Taskify should survive its background sync handoff")
             app.activate()
-            XCTAssertTrue(contact.waitForExistence(timeout: 5))
         }
 
+        XCUIDevice.shared.press(.home)
+        returnFromBackground(after: 1)
+        XCTAssertTrue(contact.waitForExistence(timeout: 5))
+
+        // Switch directly to another app and stay there beyond the 30-second warning.
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.activate()
+        returnFromBackground(after: 35)
+        XCTAssertTrue(contact.waitForExistence(timeout: 5))
         contact.tap()
         XCTAssertTrue(app.staticTexts["Newest fixture message"].waitForExistence(timeout: 5))
-        XCUIDevice.shared.press(.home)
-        Thread.sleep(forTimeInterval: 1)
-        XCTAssertNotEqual(app.state, .notRunning)
-        app.activate()
+        settings.activate()
+        returnFromBackground(after: 1)
         XCTAssertTrue(app.buttons["Conversation actions"].waitForExistence(timeout: 5))
         app.buttons["Conversation actions"].tap()
         app.buttons["Search Conversation"].tap()
