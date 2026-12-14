@@ -671,6 +671,16 @@ class NostrDmAdapter(BasePlatformAdapter):
             log.error("[nostr-dm] bad NOSTR_DM_NSEC: %s", e)
             return False
 
+        # Bind nostr_sdk's UniFFI global event loop so the Rust side can schedule
+        # NIP-42 auth callbacks (make_auth_event) from worker threads; without it
+        # asyncio.get_running_loop() fails there with "no running event loop".
+        set_loop = getattr(ns, "uniffi_set_event_loop", None)
+        if set_loop is not None:
+            try:
+                set_loop(asyncio.get_running_loop())
+            except RuntimeError:
+                pass
+
         if self._owner_hex() is None:
             log.error("[nostr-dm] no owner configured. Set NOSTR_DM_OWNER_NPUB before enabling this adapter.")
             return False
