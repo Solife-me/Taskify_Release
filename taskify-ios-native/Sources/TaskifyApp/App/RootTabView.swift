@@ -254,7 +254,15 @@ struct RootTabView: View {
                 }
             }
 
-            if model.isLoading || !hasPresentedInitialContent {
+            if model.storeLoadFailed {
+                ContentUnavailableView {
+                    Label("Workspace unavailable", systemImage: "externaldrive.badge.exclamationmark")
+                } description: {
+                    Text("Taskify couldn't read your data. Saving and sync are paused to protect it.")
+                } actions: {
+                    Button("Try Again") { model.retryStoreLoad() }
+                }
+            } else if model.isLoading || model.restoringBackup || !hasPresentedInitialContent {
                 ZStack {
                     Color.black.opacity(0.001)
                         .ignoresSafeArea()

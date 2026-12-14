@@ -86,8 +86,15 @@ public struct TaskItem: Identifiable, Codable, Hashable, Sendable {
     public var dueTimeEnabled: Bool
     public var dueTimeZone: String?
     public var priority: TaskPriority?
-    public var images: [String]?
-    public var documents: [TaskDocument]?
+    /// Card layout needs only presence, never the attachment bytes.
+    public var hasStoredMedia: Bool {
+        AttachmentAccess.$storingReferences.withValue(true) {
+            images?.isEmpty == false || documents?.isEmpty == false
+        }
+    }
+
+    @StoredAttachment public var images: [String]?
+    @StoredAttachment public var documents: [TaskDocument]?
     public var subtasks: [TaskSubtask]?
     public var recurrence: TaskRecurrence?
     public var seriesID: String?

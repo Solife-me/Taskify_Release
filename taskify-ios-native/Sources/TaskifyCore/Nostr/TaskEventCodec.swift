@@ -363,6 +363,8 @@ public enum TaskEventCodec {
         createdAt: Int
     ) throws -> NostrEvent {
         let boardID = board.effectiveNostrBoardID
+        guard task.images?.contains(where: { $0.hasPrefix(TaskifyAttachmentFiles.referencePrefix) }) != true,
+              !task.documents.hasUnresolvedFiles else { throw CocoaError(.fileReadUnknown) }
         let payload = TaskSyncPayload(task: task)
         let plaintext = try JSONEncoder().encode(payload)
         let encryptedContent = try BoardCrypto.encrypt(plaintext, boardID: boardID)
@@ -655,6 +657,8 @@ public enum TaskifyCalendarEventCodec {
         board: Board,
         createdAt: Int
     ) throws -> TaskifyCalendarEventPair {
+        guard event.imageURL?.hasPrefix(TaskifyAttachmentFiles.referencePrefix) != true,
+              !event.documents.hasUnresolvedFiles else { throw CocoaError(.fileReadUnknown) }
         guard event.boardID == board.id, !event.isReadOnly else {
             throw TaskEventCodecError.wrongBoard
         }
@@ -889,4 +893,14 @@ public enum TaskifyCalendarEventCodec {
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+private extension Optional where Wrapped == [TaskDocument] {
+    var hasUnresolvedFiles: Bool {
+        self?.contains { document in
+            [document.dataURL, document.preview?.data, document.full?.data].contains {
+                $0?.hasPrefix(TaskifyAttachmentFiles.referencePrefix) == true
+            }
+        } == true
+    }
 }

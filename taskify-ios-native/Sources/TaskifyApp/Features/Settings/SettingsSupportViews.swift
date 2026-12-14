@@ -1035,22 +1035,17 @@ private struct TaskifyBoardCodeScanner: UIViewControllerRepresentable {
 
 struct LocalBackupDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
-    var json: String
+    var data: Data
 
-    init(json: String) {
-        self.json = json
-    }
+    init(data: Data) { self.data = data }
 
     init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents,
-              let json = String(data: data, encoding: .utf8) else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        self.json = json
+        guard let bytes = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        data = bytes
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: Data(json.utf8))
+        FileWrapper(regularFileWithContents: data)
     }
 }
 

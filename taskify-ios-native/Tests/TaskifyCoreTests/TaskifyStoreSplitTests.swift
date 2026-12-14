@@ -42,6 +42,104 @@ final class TaskifyStoreSplitTests: XCTestCase {
         return snapshot
     }
 
+    func testFailedLoadBlocksSaveUntilSuccessfulReload() async throws {
+        let store = JSONTaskStore(fileURL: legacyURL)
+        let original = populated()
+        try await store.save(original)
+        let tasks = try Data(contentsOf: areaURL(.tasks))
+        let chat = try Data(contentsOf: areaURL(.chat))
+        for damaged in [Data("{".utf8), nil] {
+            if let damaged { try damaged.write(to: areaURL(.chat)) }
+            else { try FileManager.default.removeItem(at: areaURL(.chat)) }
+            do { _ = try await store.loadForApp(); XCTFail("Accepted an unreadable area") } catch {}
+            do { try await store.save(.empty); XCTFail("Overwrote damaged store") }
+            catch JSONTaskStore.StoreError.loadFailed {}
+            XCTAssertEqual(contents(areaURL(.tasks)), tasks)
+            XCTAssertEqual(contents(areaURL(.chat)), damaged)
+            try chat.write(to: areaURL(.chat))
+            let recovered = try await store.loadForApp()
+            XCTAssertEqual(recovered.snapshot, original)
+        }
+    }
+
+    func testWidgetRaceRejectsStaleWriteAndMergesOneRevision() async throws {
+        let app = JSONTaskStore(fileURL: legacyURL)
+        var ours = populated()
+        ours.tasks.append(TaskItem(id: "t2", boardID: ours.selectedBoardID, title: "Another"))
+        try await app.save(ours)
+        let widget = JSONTaskStore(fileURL: legacyURL)
+        var theirs = try await widget.load(areas: [.tasks])
+        theirs.tasks[0].completed = true
+        try await widget.save(theirs)
+        ours.directMessages?.append(message(3))
+        let written = try await app.save(ours)
+        XCTAssertEqual(written, [.chat])
+        let base = ours.tasks
+        ours.tasks[1].title = "Edited"
+        do { try await app.save(ours); XCTFail("Lost widget edit") }
+        catch JSONTaskStore.StoreError.changedExternally {}
+        let outside = try await app.externalChanges()
+        let change = try XCTUnwrap(outside)
+        XCTAssertEqual(change.boards, theirs.boards)
+        ours.tasks = TaskifySnapshot.mergingExternalTaskChanges(base: base, ours: ours.tasks, theirs: change.tasks).tasks
+        try await app.save(ours)
+        let echo = try await app.externalChanges()
+        XCTAssertNil(echo)
+        let result = try await JSONTaskStore(fileURL: legacyURL).load()
+        XCTAssertTrue(result.tasks[0].completed)
+        XCTAssertEqual(result.tasks[1].title, "Edited")
+        XCTAssertEqual(result.directMessages?.count, 3)
+        do { try await widget.save(populated()); XCTFail("Overwrote newer app edit") }
+        catch JSONTaskStore.StoreError.changedExternally {}
+    }
+
+    func testRestoreIsAllOrNothingAcrossAreas() async throws {
+        let store = JSONTaskStore(fileURL: legacyURL)
+        let original = populated()
+        try await store.save(original)
+        var replacement = original
+        replacement.tasks[0].title = "Restored"
+        replacement.directMessages = nil
+        replacement.contactsListUpdatedAt = 500
+        replacement.tasks[0].images = [String(repeating: "x", count: 10_000)]
+        do {
+            try await store.restore(replacement) { throw CocoaError(.fileWriteOutOfSpace) }
+            XCTFail("Ignored staged failure")
+        } catch CocoaError.fileWriteOutOfSpace {}
+        let untouched = try await JSONTaskStore(fileURL: legacyURL).load()
+        XCTAssertEqual(untouched, original)
+        try await store.restore(replacement)
+        let restored = try await JSONTaskStore(fileURL: legacyURL).load()
+        XCTAssertEqual(restored, replacement)
+    }
+
+    func testLazyLaunchRetryAndPortableBackup() async throws {
+        let store = JSONTaskStore(fileURL: legacyURL)
+        var original = populated()
+        let image = "data:image/jpeg;base64," + String(repeating: "a", count: 1_000_000)
+        original.tasks[0].images = [image]
+        original.tasks[0].documents = [TaskDocument(name: "test", mimeType: "image/jpeg", kind: "image", dataURL: image)]
+        try await store.save(original)
+        let folder = splitDirectory.appendingPathComponent("attachments")
+        let held = directory.appendingPathComponent("held")
+        try FileManager.default.moveItem(at: folder, to: held)
+        let fresh = JSONTaskStore(fileURL: legacyURL)
+        var loaded = try await fresh.loadForApp().snapshot
+        XCTAssertThrowsError(try JSONEncoder().encode(loaded))
+        loaded.tasks[0].title = "Unrelated edit"
+        try await fresh.save(loaded)
+        XCTAssertLessThan(try Data(contentsOf: areaURL(.tasks)).count, 5_000)
+        try FileManager.default.moveItem(at: held, to: folder)
+        XCTAssertEqual(loaded.tasks[0].images, [image])
+        XCTAssertEqual(loaded.tasks[0].documents, original.tasks[0].documents)
+        let backup = try JSONEncoder().encode(loaded)
+        let portable = try JSONDecoder().decode(TaskifySnapshot.self, from: backup)
+        original.tasks[0].title = "Unrelated edit"
+        XCTAssertEqual(portable, original)
+        let restarted = try await JSONTaskStore(fileURL: legacyURL).load()
+        XCTAssertEqual(restarted, original)
+    }
+
     func testEverySnapshotFieldBelongsToExactlyOneArea() {
         let snapshotFields = Set(Mirror(reflecting: TaskifySnapshot.empty).children.compactMap(\.label))
         let areas = TaskifySnapshotAreas(.empty)
@@ -170,11 +268,17 @@ final class TaskifyStoreSplitTests: XCTestCase {
         }
 
         let before = Self.footprint()
+        let app = try await JSONTaskStore(fileURL: legacyURL).loadForApp().snapshot
+        XCTAssertTrue(app.tasks.allSatisfy(\.hasStoredMedia))
+        let afterLaunch = Self.footprint()
+        let launchBytes = AttachmentAccess.$storingReferences.withValue(true) { attachmentBytes(app) }
+        XCTAssertLessThan(launchBytes, 2_000)
+        print("App launch: \(launchBytes) reference bytes, footprint +\((afterLaunch - before) >> 20) MB")
         let loaded = try await JSONTaskStore(fileURL: legacyURL).load(areas: [.tasks])
         let afterLoad = Self.footprint()
         let read = try await JSONTaskStore(fileURL: legacyURL).read(areas: [.tasks])
         let afterRead = Self.footprint()
-        print("C10-3 load(.tasks): \(attachmentBytes(loaded)) attachment bytes, footprint +\((afterLoad - before) >> 20) MB")
+        print("C10-3 load(.tasks): \(attachmentBytes(loaded)) attachment bytes, footprint +\((afterLoad - afterLaunch) >> 20) MB")
         print("C10-3 read(.tasks): \(attachmentBytes(read)) attachment bytes, footprint +\((afterRead - afterLoad) >> 20) MB")
         XCTAssertGreaterThan(attachmentBytes(loaded), 19_000_000)
         XCTAssertLessThan(attachmentBytes(read), 2_000, "only the references")

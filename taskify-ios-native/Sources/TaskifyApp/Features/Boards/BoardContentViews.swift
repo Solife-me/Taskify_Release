@@ -775,8 +775,7 @@ struct TaskCardView: View {
     }
 
     private var hasMedia: Bool {
-        !(task.images ?? []).isEmpty ||
-            !(task.documents ?? []).isEmpty ||
+        task.hasStoredMedia ||
             cardText.hasLink
     }
 
@@ -791,8 +790,7 @@ struct TaskCardView: View {
         // evaluation; reading it once here keeps that to a single cache lookup per row.
         let cardText = cardText
         let showsDetails = !context.isScriptureReviewWithText
-        let hasMedia = showsDetails && (!(task.images ?? []).isEmpty
-            || !(task.documents ?? []).isEmpty
+        let hasMedia = showsDetails && (task.hasStoredMedia
             || cardText.hasLink)
         let displayTitle = cardText.displayTitle
         let displayNote = cardText.displayNote

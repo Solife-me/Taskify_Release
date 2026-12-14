@@ -283,8 +283,11 @@ struct SettingsView: View {
             Button("Restore backup", role: .destructive) {
                 if let pendingLocalBackupRestore {
                     let restored = pendingLocalBackupRestore
-                    Task { await model.restoreLocalBackup(restored) }
-                    localBackupMessage = "Local backup restored."
+                    localBackupMessage = "Restoring backup…"
+                    Task {
+                        localBackupMessage = await model.restoreLocalBackup(restored)
+                            ? "Local backup restored." : "Could not restore the backup."
+                    }
                 }
                 pendingLocalBackupRestore = nil
             }
@@ -2111,29 +2114,29 @@ struct SettingsView: View {
     }
 
     private func exportLocalBackup() {
-        do {
-            localBackupExportDocument = LocalBackupDocument(json: try model.localBackupJSON())
-            showingLocalBackupExporter = true
-        } catch {
-            localBackupMessage = "Could not prepare the backup file."
+        Task {
+            do {
+                localBackupExportDocument = LocalBackupDocument(data: try await model.localBackupData())
+                showingLocalBackupExporter = true
+            } catch {
+                localBackupMessage = "Could not prepare the backup file. Check that attachments are available."
+            }
         }
     }
 
     private func handleLocalBackupImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        Task {
             do {
-                let data = try Data(contentsOf: url)
-                pendingLocalBackupRestore = try JSONDecoder().decode(TaskifySnapshot.self, from: data)
+                guard let url = try result.get().first else { return }
+                pendingLocalBackupRestore = try await Task.detached(priority: .userInitiated) {
+                    let accessing = url.startAccessingSecurityScopedResource()
+                    defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                    return try JSONDecoder().decode(TaskifySnapshot.self, from: Data(contentsOf: url))
+                }.value
                 confirmingLocalBackupRestore = true
             } catch {
-                localBackupMessage = "That file isn't a valid Taskify backup."
+                localBackupMessage = "Could not read that Taskify backup."
             }
-        case .failure(let error):
-            localBackupMessage = error.localizedDescription
         }
     }
 

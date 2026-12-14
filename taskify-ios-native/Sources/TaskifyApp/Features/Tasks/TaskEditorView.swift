@@ -887,8 +887,7 @@ struct TaskEditorView: View {
     }
 
     private func hasMedia(_ task: TaskItem) -> Bool {
-        !(task.images ?? []).isEmpty ||
-            !(task.documents ?? []).isEmpty ||
+        task.hasStoredMedia ||
             TaskContentLinks.firstURL(title: task.title, note: task.note) != nil
     }
 

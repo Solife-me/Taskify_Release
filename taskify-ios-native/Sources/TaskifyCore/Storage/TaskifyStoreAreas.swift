@@ -160,13 +160,13 @@ struct TaskifyAttachmentFiles {
         return Self.referencePrefix + name
     }
 
-    /// The inline value for a reference read from a store file; nil when its file is missing.
+    /// The inline value for a reference read from a store file; retain the reference if temporarily unavailable.
     mutating func inline(_ value: String) -> String? {
         guard value.hasPrefix(Self.referencePrefix) else { return value }
         let name = String(value.dropFirst(Self.referencePrefix.count))
         guard name.count == 64, name.allSatisfy(\.isHexDigit),
               let data = FileManager.default.contents(atPath: directory.appendingPathComponent(name).path),
-              let inline = String(data: data, encoding: .utf8) else { return nil }
+              let inline = String(data: data, encoding: .utf8) else { return value }
         known[inline] = name
         return inline
     }
@@ -247,5 +247,73 @@ public extension TaskifySnapshot {
         if new.chat != previous.chat { changed.insert(.chat) }
         if new.inbox != previous.inbox { changed.insert(.inbox) }
         return changed
+    }
+}
+
+// Only the trusted local store supplies this decoder context. Network and backup
+// decoders must never resolve user-supplied strings against local files.
+extension CodingUserInfoKey {
+    static let attachmentDirectory = CodingUserInfoKey(rawValue: "taskify.attachmentDirectory")!
+}
+
+enum AttachmentAccess {
+    @TaskLocal static var storingReferences = false
+
+    static func resolve(_ value: String, in directory: URL) throws -> String {
+        guard value.hasPrefix(TaskifyAttachmentFiles.referencePrefix) else { return value }
+        let name = String(value.dropFirst(TaskifyAttachmentFiles.referencePrefix.count))
+        guard name.count == 64, name.allSatisfy(\.isHexDigit) else { throw CocoaError(.fileReadCorruptFile) }
+        return try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
+    }
+}
+
+@propertyWrapper
+public struct StoredAttachment<Value: Codable & Hashable & Sendable>: Codable, Hashable, Sendable {
+    private var raw: Value?
+    private var directory: URL?
+
+    public init(wrappedValue: Value? = nil) { raw = wrappedValue }
+    public init(from decoder: Decoder) throws {
+        raw = try Value(from: decoder)
+        directory = decoder.userInfo[.attachmentDirectory] as? URL
+    }
+
+    private func resolved() throws -> Value? {
+        guard let directory, !AttachmentAccess.storingReferences else { return raw }
+        func read(_ value: String) throws -> String { try AttachmentAccess.resolve(value, in: directory) }
+        if let image = raw as? String { return try read(image) as? Value }
+        if let images = raw as? [String] { return try images.map(read) as? Value }
+        if let documents = raw as? [TaskDocument] {
+            return try documents.map { item in
+                var copy = item
+                copy.dataURL = try item.dataURL.map(read)
+                if let preview = item.preview { copy.preview?.data = try read(preview.data) }
+                if let full = item.full { copy.full?.data = try read(full.data) }
+                return copy
+            } as? Value
+        }
+        return raw
+    }
+
+    public var wrappedValue: Value? {
+        get { (try? resolved()) ?? raw }
+        set { raw = newValue }
+    }
+
+    public func encode(to encoder: Encoder) throws { try resolved().encode(to: encoder) }
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.raw == rhs.raw }
+    public func hash(into hasher: inout Hasher) { hasher.combine(raw) }
+    var isEmpty: Bool { raw == nil }
+}
+
+// Preserve synthesized Codable's missing-key behavior for optional fields.
+extension KeyedDecodingContainer {
+    func decode<T>(_ type: StoredAttachment<T>.Type, forKey key: Key) throws -> StoredAttachment<T> {
+        try decodeIfPresent(type, forKey: key) ?? StoredAttachment()
+    }
+}
+extension KeyedEncodingContainer {
+    mutating func encode<T>(_ value: StoredAttachment<T>, forKey key: Key) throws {
+        if !value.isEmpty { try encodeIfPresent(value, forKey: key) }
     }
 }

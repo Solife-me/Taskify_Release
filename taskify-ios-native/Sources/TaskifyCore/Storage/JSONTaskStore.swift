@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// The app's data on disk, shared with widgets, intents and the notification service.
 ///
@@ -68,6 +69,55 @@ public actor JSONTaskStore {
 
     private var isSplit: Bool { FileManager.default.fileExists(atPath: markerURL.path) }
 
+
+    public enum StoreError: Error { case loadFailed, changedExternally }
+    private var loadFailed = false
+    private struct Revision: Equatable {
+        let inode: UInt64
+        let date: Date
+    }
+    private var revision: Revision?
+    private var tracking = false
+    private func currentRevision() throws -> Revision? {
+        let url = isSplit ? areaURL(.tasks) : legacyURL
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard let inode = attrs[.systemFileNumber] as? NSNumber,
+                  let date = attrs[.modificationDate] as? Date else { throw CocoaError(.fileReadUnknown) }
+            return Revision(inode: inode.uint64Value, date: date)
+        } catch CocoaError.fileReadNoSuchFile where !isSplit { return nil }
+    }
+
+    // Use a stable sibling lock across atomic file replacements and directory swaps.
+    // No suspension points while the lock is held.
+    private func coordinated<T>(_ body: () throws -> T) throws -> T {
+        let parent = directory.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let fd = open(parent.appendingPathComponent(".taskify-store.lock").path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
+    }
+
+    public func externalChanges() throws -> TaskifySnapshot? {
+        try coordinated {
+            let latest = try currentRevision()
+            guard tracking, latest != revision, latest != nil else { return nil }
+            var areas = TaskifySnapshotAreas(.empty)
+            if isSplit {
+                let decoder = JSONDecoder()
+                decoder.userInfo[.attachmentDirectory] = attachments.directory
+                areas.tasks = try decoder.decode(TaskifyTasksArea.self, from: Data(contentsOf: areaURL(.tasks)))
+            } else {
+                areas = TaskifySnapshotAreas(try JSONDecoder().decode(TaskifySnapshot.self, from: Data(contentsOf: legacyURL)))
+            }
+            revision = latest
+            return areas.snapshot
+        }
+    }
+
     /// When the tasks were last written by any process: the signal for changes made elsewhere.
     public func tasksModificationDate() -> Date? {
         let url = isSplit ? areaURL(.tasks) : legacyURL
@@ -100,16 +150,35 @@ public actor JSONTaskStore {
 
     private func loadWithRepairStatus(
         areas requestedAreas: Set<TaskifyStoreArea>,
-        materializeAttachments: Bool
+        materializeAttachments: Bool,
+        lazy: Bool = false
     ) throws -> LoadResult {
+        loadFailed = true
+        return try coordinated {
+            let result = try loadLocked(requestedAreas, materializeAttachments, lazy)
+            revision = try currentRevision()
+            tracking = true
+            loadFailed = false
+            return result
+        }
+    }
+
+    public func loadForApp() throws -> LoadResult {
+        try loadWithRepairStatus(areas: Set(TaskifyStoreArea.allCases), materializeAttachments: false, lazy: true)
+    }
+
+    private func loadLocked(_ requestedAreas: Set<TaskifyStoreArea>, _ materializeAttachments: Bool, _ lazy: Bool) throws -> LoadResult {
         var loaded: TaskifySnapshotAreas
         // The legacy file holds every area, so a load of it covers them all.
         var areas = requestedAreas
         if isSplit {
             loaded = TaskifySnapshotAreas(.empty)
             let decoder = JSONDecoder()
+            let marker = try decoder.decode(FormatMarker.self, from: Data(contentsOf: markerURL))
+            guard marker.version == Self.formatVersion else { throw CocoaError(.fileReadCorruptFile) }
+            if lazy { decoder.userInfo[.attachmentDirectory] = attachments.directory }
             for area in areas {
-                guard let data = FileManager.default.contents(atPath: areaURL(area).path) else { continue }
+                let data = try Data(contentsOf: areaURL(area))
                 switch area {
                 case .tasks: loaded.tasks = try decoder.decode(TaskifyTasksArea.self, from: data)
                 case .chat: loaded.chat = try decoder.decode(TaskifyChatArea.self, from: data)
@@ -119,11 +188,14 @@ public actor JSONTaskStore {
             if materializeAttachments {
                 loaded.mapAttachmentValues { attachments.inline($0) }
             }
-        } else if let data = FileManager.default.contents(atPath: legacyURL.path) {
+        } else if try currentRevision() != nil {
+            let data = try Data(contentsOf: legacyURL)
             loaded = TaskifySnapshotAreas(try JSONDecoder().decode(TaskifySnapshot.self, from: data))
             areas = Set(TaskifyStoreArea.allCases)
             if migratesLegacyStore { try? split(loaded) }
         } else {
+            guard !TaskifyStoreArea.allCases.contains(where: { FileManager.default.fileExists(atPath: areaURL($0).path) })
+            else { throw CocoaError(.fileReadCorruptFile) }
             loaded = TaskifySnapshotAreas(.empty)
         }
 
@@ -221,7 +293,26 @@ public actor JSONTaskStore {
     /// Writes the areas that changed since this store last read or wrote them, and returns them.
     @discardableResult
     public func save(_ snapshot: TaskifySnapshot) throws -> Set<TaskifyStoreArea> {
-        let areas = TaskifySnapshotAreas(snapshot)
+        guard !loadFailed else { throw StoreError.loadFailed }
+        return try coordinated {
+            let areas = TaskifySnapshotAreas(snapshot)
+            let writesTasks = !isSplit || (writableAreas.contains(.tasks) && areas.tasks != savedTasks)
+            if tracking, writesTasks, try currentRevision() != revision { throw StoreError.changedExternally }
+            if tracking, !isSplit, revision != nil, !FileManager.default.fileExists(atPath: legacyURL.path) {
+                throw StoreError.changedExternally
+            }
+            let written = try AttachmentAccess.$storingReferences.withValue(true) {
+                try saveLocked(snapshot, areas)
+            }
+            if written.contains(.tasks) {
+                revision = try currentRevision()
+                tracking = true
+            }
+            return written
+        }
+    }
+
+    private func saveLocked(_ snapshot: TaskifySnapshot, _ areas: TaskifySnapshotAreas) throws -> Set<TaskifyStoreArea> {
         guard isSplit || !FileManager.default.fileExists(atPath: legacyURL.path) || migratesLegacyStore else {
             // Not split yet, and not ours to split: keep writing the legacy file.
             try write(snapshot, to: legacyURL)
@@ -262,6 +353,48 @@ public actor JSONTaskStore {
         return written
     }
 
+
+    public func restore(_ snapshot: TaskifySnapshot) throws {
+        try restore(snapshot, afterTasks: {})
+    }
+
+    func restore(_ snapshot: TaskifySnapshot, afterTasks: () throws -> Void) throws {
+        guard !loadFailed else { throw StoreError.loadFailed }
+        try coordinated {
+            let fm = FileManager.default
+            let stage = directory.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            defer { try? fm.removeItem(at: stage) }
+            let areas = TaskifySnapshotAreas(snapshot)
+            var stored = areas
+            var files = TaskifyAttachmentFiles(directory: stage.appendingPathComponent(Self.attachmentsDirectoryName))
+            var used: [String: String] = [:]
+            try stored.mapAttachmentValues { value in
+                guard !value.hasPrefix(TaskifyAttachmentFiles.referencePrefix) else { throw CocoaError(.fileReadCorruptFile) }
+                return try files.externalize(value, into: &used)
+            }
+            try write(stored.tasks, to: stage.appendingPathComponent(TaskifyStoreArea.tasks.filename))
+            try afterTasks()
+            try write(stored.chat, to: stage.appendingPathComponent(TaskifyStoreArea.chat.filename))
+            try write(stored.inbox, to: stage.appendingPathComponent(TaskifyStoreArea.inbox.filename))
+            try write(FormatMarker(version: Self.formatVersion), to: stage.appendingPathComponent(Self.markerFilename))
+            if fm.fileExists(atPath: directory.path) {
+                guard renamex_np(stage.path, directory.path, UInt32(RENAME_SWAP)) == 0 else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+            } else {
+                try fm.moveItem(at: stage, to: directory)
+            }
+            try? fm.removeItem(at: legacyURL)
+            savedTasks = areas.tasks
+            savedChat = areas.chat
+            savedInbox = areas.inbox
+            writableAreas = Set(TaskifyStoreArea.allCases)
+            attachments.replaceKnown(with: used)
+            revision = try? currentRevision()
+            tracking = true
+        }
+    }
+
     /// Removes attachment files no area refers to. Call after loading every area; files written
     /// within the last hour stay, in case another process is about to refer to them.
     public func removeUnusedAttachments(minimumAge: TimeInterval = 3600) throws {
@@ -269,7 +402,7 @@ public actor JSONTaskStore {
         var referenced = Set<String>()
         for area in TaskifyStoreArea.allCases where area != .chat {
             guard let data = FileManager.default.contents(atPath: areaURL(area).path),
-                  let text = String(data: data, encoding: .utf8) else { continue }
+                  let text = String(data: data, encoding: .utf8) else { return }
             var rest = text[...]
             while let range = rest.range(of: TaskifyAttachmentFiles.referencePrefix) {
                 let name = rest[range.upperBound...].prefix(64)

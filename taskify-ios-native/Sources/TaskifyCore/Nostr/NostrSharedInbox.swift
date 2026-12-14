@@ -70,7 +70,7 @@ public struct SharedTaskDelivery: Codable, Equatable, Sendable {
     public var reminders: [TaskReminder]?
     public var subtasks: [TaskSubtask]?
     public var recurrence: TaskRecurrence?
-    public var documents: [TaskDocument]?
+    @StoredAttachment public var documents: [TaskDocument]?
     public var assignees: [SharedTaskAssignee]?
     public var sourceTaskID: String?
     public var assignment: Bool?
@@ -757,8 +757,8 @@ public struct TaskifyEvent: Identifiable, Codable, Equatable, Sendable {
     public var title: String
     public var summary: String?
     public var details: String?
-    public var imageURL: String?
-    public var documents: [TaskDocument]?
+    @StoredAttachment public var imageURL: String?
+    @StoredAttachment public var documents: [TaskDocument]?
     public var locations: [String]?
     public var geohash: String?
     public var hashtags: [String]?

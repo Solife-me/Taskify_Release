@@ -158,9 +158,13 @@ final class AppModel {
     @ObservationIgnored private var taskCreatorProfileRequestedAt: [String: Date] = [:]
     @ObservationIgnored private var pendingTaskCreatorProfileKeys: Set<String> = []
     @ObservationIgnored private var taskCreatorProfileBatch: Task<Void, Never>?
-    /// When this process last wrote the store, so a newer file can be recognised as someone
-    /// else's write rather than an echo of our own.
-    private var lastStoreWriteAt = Date.distantPast
+    private(set) var storeLoadFailed = false
+    private(set) var restoringBackup = false
+    func retryStoreLoad() {
+        guard storeLoadFailed else { return }
+        storeLoadFailed = false
+        Task { await load() }
+    }
     @ObservationIgnored private var saveImmediatelyPending = false
     /// The tasks as this process last read or wrote them: the base for merging what another
     /// process (the widget, the Add Task and Siri shortcuts) wrote to the shared store since.
@@ -2432,6 +2436,13 @@ final class AppModel {
     /// seed -- both already have their own dedicated export flows (Settings' nsec copy, the
     /// wallet's seed-phrase backup), and bundling secrets into a plain-JSON file here would make
     /// this backup far more sensitive to lose track of.
+    func localBackupData() async throws -> Data {
+        let copy = snapshot
+        return try await Task.detached(priority: .userInitiated) {
+            try JSONEncoder().encode(copy)
+        }.value
+    }
+
     func localBackupJSON() throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -2449,9 +2460,23 @@ final class AppModel {
     /// reminder reconciliation, sync reconfiguration for the restored boards' relays, Taskify-event
     /// recurrence window, contacts) so the restored state is fully wired up, not just held in
     /// memory. Identity/keys are untouched -- this only ever replaces task/board/contact data.
-    func restoreLocalBackup(_ restored: TaskifySnapshot) async {
+    @discardableResult
+    func restoreLocalBackup(_ restored: TaskifySnapshot) async -> Bool {
+        guard !isLoading, !restoringBackup, isAccountActive else { return false }
+        restoringBackup = true
+        defer { restoringBackup = false }
+        saveTask?.cancel()
+        do {
+            try await store.restore(restored)
+        } catch {
+            errorMessage = "Could not restore the backup. Your existing workspace was kept."
+            scheduleSave()
+            return false
+        }
         snapshot = restored
-        await persistImmediately()
+        noteStoreWritten(restored)
+        scheduleWidgetReload()
+        scheduleSearchIndexUpdate()
         applyStartupBoardPreference()
         refreshNotifications(requestPermission: false)
         reconcileFastingReminders()
@@ -2459,6 +2484,7 @@ final class AppModel {
         reconfigureSync()
         maintainTaskifyEventRecurrenceWindow()
         refreshContacts()
+        return true
     }
 
     func retrySync() {
@@ -2478,25 +2504,19 @@ final class AppModel {
         Task { @MainActor in await absorbExternalStoreChanges() }
     }
 
-    /// Merges task changes another process wrote to the store since this process last read or
-    /// wrote it, and publishes them. Without this the app keeps its in-memory snapshot, a
-    /// completion or task added outside the app never reaches the relays, and the app's next
-    /// save writes over it. The file's modification date is the signal: anything newer than our
-    /// own last write came from elsewhere. Only tasks are merged; nothing else writes the rest.
+    /// Read tasks, boards and events from one revision of the shared file.
     private func absorbExternalStoreChanges() async {
-        guard !isLoading,
-              let modified = await store.tasksModificationDate(),
-              modified > lastStoreWriteAt.addingTimeInterval(0.5),
-              let onDisk = try? await store.readTasksWrittenElsewhere(),
-              let onDiskBoards = try? await store.readBoardsWrittenElsewhere(),
-              let onDiskEvents = try? await store.readTaskifyEventsWrittenElsewhere() else { return }
+        guard !isLoading, !restoringBackup, let external = try? await store.externalChanges(),
+              !restoringBackup else { return }
+        let onDisk = external.tasks
+        let onDiskBoards = external.boards
+        let onDiskEvents = external.taskifyEvents ?? []
         let merge = TaskifySnapshot.mergingExternalTaskChanges(
             base: persistedTasks,
             ours: snapshot.tasks,
             theirs: onDisk
         )
         persistedTasks = onDisk
-        lastStoreWriteAt = Date()
         let pendingBoardIDs = TaskifyExternalBoardMutationStore.pendingIDs()
         var importedBoards: [Board] = []
         if !pendingBoardIDs.isEmpty {
@@ -2546,7 +2566,6 @@ final class AppModel {
 
     /// Records a write of `saved` to the store by this process.
     private func noteStoreWritten(_ saved: TaskifySnapshot) {
-        lastStoreWriteAt = Date()
         persistedTasks = saved.tasks
     }
 
@@ -3329,6 +3348,7 @@ final class AppModel {
     }
 
     func prepareForBackground() async {
+        guard !isLoading, !restoringBackup else { return }
         // Finish preparing and durably queueing edits before the background delivery pass.
         await taskPublicationTask?.value
         await persistImmediately()
@@ -5228,9 +5248,9 @@ final class AppModel {
     }
 
     private func load() async {
-        defer { isLoading = false }
+        defer { isLoading = storeLoadFailed }
         // Brings Spotlight up to date with what was loaded (and with earlier installs).
-        defer { scheduleSearchIndexUpdate() }
+        defer { if !storeLoadFailed { scheduleSearchIndexUpdate() } }
         // Before the first read: if the App Group capability has just been enabled, bring the
         // existing store into the shared container so enabling it doesn't look like data loss.
         // No-ops once migrated, and when the capability isn't in effect.
@@ -5246,7 +5266,7 @@ final class AppModel {
             errorMessage = error.localizedDescription
         }
         do {
-            let loadResult = try await store.loadWithRepairStatus()
+            let loadResult = try await store.loadForApp()
             var loadedSnapshot = loadResult.snapshot
             let repairedGroupBoardShares = loadedSnapshot.routeLegacyGroupBoardShares()
             let recoveredJoinDates = loadedSnapshot.restoreSharedBoardJoinDates()
@@ -5268,7 +5288,8 @@ final class AppModel {
                 }
             }
         } catch {
-            errorMessage = "Your native data could not be loaded. A fresh local workspace is being shown."
+            storeLoadFailed = true
+            return
         }
 #if DEBUG
         let fixtureApplied = applyFreshStoreForUITestIfRequested()
@@ -7298,7 +7319,7 @@ final class AppModel {
             // reading `snapshot` only after) collapses a burst into one save of the final state.
             if !skipDebounce { try? await Task.sleep(for: .milliseconds(300)) }
             guard !Task.isCancelled, let self else { return }
-            guard self.isAccountActive else { return }
+            guard self.isAccountActive, !self.restoringBackup, !self.isLoading else { return }
             // Never write over a change the widget or a shortcut made since our last write.
             await self.absorbExternalStoreChanges()
             guard !Task.isCancelled else { return }
@@ -7314,6 +7335,8 @@ final class AppModel {
                         self.scheduleSearchIndexUpdate()
                     }
                 }
+            } catch JSONTaskStore.StoreError.changedExternally {
+                if !Task.isCancelled { self.scheduleSave() }
             } catch {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
@@ -7356,7 +7379,8 @@ final class AppModel {
         }
     }
 
-    private func persistImmediately() async {
+    private func persistImmediately(retry: Bool = true) async {
+        guard !restoringBackup, !isLoading else { return }
         saveTask?.cancel()
         saveTask = nil
         await absorbExternalStoreChanges()
@@ -7370,6 +7394,8 @@ final class AppModel {
             if mirrorsPrimaryDeviceTaskSettings {
                 WidgetCenter.shared.reloadAllTimelines()
             }
+        } catch JSONTaskStore.StoreError.changedExternally where retry {
+            await persistImmediately(retry: false)
         } catch {
             errorMessage = "Taskify could not save the latest change."
         }
@@ -7380,6 +7406,7 @@ final class AppModel {
     /// engine's outbox picks up unsent events on next launch. Returns whether the local save
     /// succeeded so a failed save can cancel termination instead of losing the change.
     func persistBeforeTermination() async -> Bool {
+        guard !isLoading, !restoringBackup else { return false }
         await taskPublicationTask?.value
         saveTask?.cancel()
         saveTask = nil

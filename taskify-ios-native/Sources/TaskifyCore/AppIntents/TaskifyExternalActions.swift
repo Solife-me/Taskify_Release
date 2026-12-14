@@ -528,6 +528,27 @@ public enum TaskifyExternalActions {
         preserveAttachmentReferences: Bool = false,
         now: Date = Date()
     ) async throws -> Bool {
+        // Reapply the action to the latest revision if the app won the write race.
+        // The second attempt is bounded and a repeated completion is idempotent.
+        for attempt in 0...1 {
+            do {
+                return try await completeOnce(taskID, store: store, settings: settings, publisher: publisher,
+                                              preserveAttachmentReferences: preserveAttachmentReferences, now: now)
+            } catch JSONTaskStore.StoreError.changedExternally where attempt == 0 {
+                continue
+            }
+        }
+        return false
+    }
+
+    private static func completeOnce(
+        _ taskID: String,
+        store: JSONTaskStore,
+        settings: TaskifyDeviceTaskSettings,
+        publisher: TaskifyExternalPublisher,
+        preserveAttachmentReferences: Bool,
+        now: Date
+    ) async throws -> Bool {
         // Immediate publishing needs materialized attachments. Memory-constrained intents can
         // preserve references and pass a disabled publisher; the durable pending mark lets the
         // app materialize and publish the task on its next normal load.
@@ -611,7 +632,10 @@ public enum TaskifyExternalActions {
             stamps: stamps.filter { sent[$0.task.id] != nil },
             events: sent
         )
-        try await store.save(current)
+        // This is only an acknowledgement. A newer revision retains the durable
+        // pending stamp, so leave it for the app instead of repeating the action.
+        do { try await store.save(current) }
+        catch JSONTaskStore.StoreError.changedExternally { return }
     }
 }
 
