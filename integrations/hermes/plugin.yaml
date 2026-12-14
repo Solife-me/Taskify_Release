@@ -1,7 +1,7 @@
 name: nostr-dm-platform
 label: Nostr DM
 kind: platform
-version: 0.1.10
+version: 0.1.11
 description: >
   NIP-17 Nostr DM adapter for Hermes Agent. Subscribes to kind-1059
   gift wraps addressed to the bot key over Nostr relays, decrypts
@@ -11,10 +11,12 @@ description: >
   fallback relays — Taskify-compatible end to end.
 author: Nathan (via Hermes Agent)
 python_dependencies:
+  # Latest stable nostr-sdk (0.45.2, Nov 2026); the adapter's SDK-dialect branches
+  # still tolerate a 0.44.8 environment that a manual copy install left behind.
   # Termux/Android split: no nostr-sdk release ships Android wheels, and the
   # universal lock resolves that platform too — pinning it there makes the whole
   # workspace unsolvable and PM evicts this plugin on every update.
-  - "nostr-sdk>=0.44.8,<0.46; sys_platform != 'android'"
+  - "nostr-sdk>=0.45.2,<0.46; sys_platform != 'android'"
 requires_env:
   - name: NOSTR_DM_NSEC
     description: "Bot Nostr private key (nsec or hex) used for NIP-17 DMs"

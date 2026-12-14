@@ -32,8 +32,10 @@ Each gateway boot publishes the bot's signed kind-10050 inbox list for
 
 1. Copy (or symlink) this directory to `~/.hermes/plugins/nostr-dm-platform`.
 2. `python_dependencies` is declared in `plugin.yaml`:
-   `nostr-sdk>=0.44.8,<0.46` (skipped on Android: no wheels).
-   Install through Hermes' package manager, not raw pip.
+   `nostr-sdk>=0.45.2,<0.46` (skipped on Android: no wheels).
+   Install through Hermes' package manager, not raw pip — a raw copy install runs no
+   installer, so the environment keeps its old SDK until the gateway restarts under PM
+   (which re-resolves the plugin's `python_dependencies`).
 3. Set the options you need in `~/.hermes/.env`. Use [the environment template](.env.example) as a starting point.
    - `NOSTR_DM_NSEC` — bot private key (nsec or hex). **Required.**
    - `NOSTR_DM_RELAYS` — comma-separated `wss://` relays used for fallback delivery and advertised

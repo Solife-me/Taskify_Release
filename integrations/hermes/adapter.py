@@ -13,7 +13,7 @@ key in NOSTR_DM_OWNER_NPUB. Other senders need an explicit restricted role.
 Incoming: kind 1059 gift wraps -> unwrap -> rumor kind 14 (text),
 15 (file/media msg), 7 (reaction; e-tag = inner rumor id).
 Outgoing: rumor -> seal -> gift wrap per recipient (+ self-wrap), all
-through nostr-sdk 0.44.8+ or 0.45.x.
+through nostr-sdk 0.45.x (pinned >=0.45.2).
 """
 
 import asyncio
@@ -2430,7 +2430,7 @@ def register(ctx) -> None:
         adapter_factory=lambda cfg: NostrDmAdapter(cfg),
         check_fn=check_requirements,
         required_env=["NOSTR_DM_NSEC", "NOSTR_DM_OWNER_NPUB"],
-        install_hint="Install 'nostr-sdk>=0.44.8,<0.46' through the Hermes package manager",
+        install_hint="Install 'nostr-sdk>=0.45.2,<0.46' through the Hermes package manager",
         env_enablement_fn=_env_enablement,
         cron_deliver_env_var="NOSTR_DM_HOME_CHANNEL",
         allowed_users_env="NOSTR_DM_OWNER_NPUB",
