@@ -33,3 +33,4 @@ export * from "./fileServers.js";
 export * from "./nip17.js";
 export * from "./eventInvitations.js";
 export * from "./calendarRsvp.js";
+export * from "./voiceRecovery.js";
