@@ -168,7 +168,9 @@ published to Nostr relays remain available there.
   which messages get excluded from the plain-text history in favor of their
   card). Markdown messages render headings, lists, quotes, links and code;
   clicking inline code or a fenced code block copies just that code and shows
-  the same confirmation used by the iPhone app. A Cashu token received as chat
+  the same confirmation used by the iPhone app. Long replies open as a height-limited preview
+  with a compact **Show more** label that expands the full message inline; **Show less** folds it back.
+  A Cashu token received as chat
   text renders as a card that copies it for redeeming in another Cashu wallet
   (the Mac never redeems it); HTTP(S) links render as link-preview cards. All
   detection reuses the same TaskifyCore parsers the iOS app uses

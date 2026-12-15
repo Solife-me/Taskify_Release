@@ -700,15 +700,11 @@ struct SharedCalendarInviteChatCard: View {
 }
 
 struct DirectMessageMarkdownText: View {
-    private static let previewHeight: CGFloat = 420
-    private static let toggleHeight: CGFloat = 44
     private let renderCache: ChatConversationRenderCache
     private let document: NostrChatMarkdownDocument
     private let links: [URL]
     private let isIncoming: Bool
     @State private var copiedCode: String?
-    @State private var isLong = false
-    @State private var isExpanded = false
 
     init(markdown: String, isIncoming: Bool, renderCache: ChatConversationRenderCache) {
         self.renderCache = renderCache
@@ -718,54 +714,12 @@ struct DirectMessageMarkdownText: View {
     }
 
     var body: some View {
-        // Measure the complete Markdown at the bubble's width, even while the preview is clipped.
-        let text = formattedText
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: Bool.self) { geometry in
-                geometry.size.height > Self.previewHeight + Self.toggleHeight
-            } action: { exceedsPreview in
-                isLong = exceedsPreview
-            }
-
-        VStack(alignment: .leading, spacing: 0) {
-            if isLong && !isExpanded {
-                text
-                    .frame(height: Self.previewHeight, alignment: .top)
-                    .contentShape(Rectangle())
-                    .mask {
-                        VStack(spacing: 0) {
-                            Color.black
-                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 40)
-                        }
-                    }
-            } else {
-                // Reserve the collapsed height on the first layout so lazy rows don't jump.
-                text
-                    .frame(maxHeight: isExpanded ? nil : Self.previewHeight + Self.toggleHeight, alignment: .top)
-
-                ForEach(links, id: \.absoluteString) { url in
-                    DirectMessageLinkCard(url: url, isIncoming: isIncoming)
-                        .padding(.top, 6)
-                }
-            }
-
-            if isLong {
-                Button {
-                    // Reveal the continuation below the reader instead of following the new bottom.
-                    var transaction = Transaction()
-                    if #available(iOS 18.0, *), !isExpanded {
-                        transaction.scrollContentOffsetAdjustmentBehavior = .disabled
-                    }
-                    withTransaction(transaction) { isExpanded.toggle() }
-                } label: {
-                    Text(isExpanded ? "Show less" : "Show more")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(foregroundColor)
-                        .frame(minHeight: Self.toggleHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+        ExpandableChatMessage(foregroundColor: foregroundColor) {
+            formattedText
+        } footer: {
+            ForEach(links, id: \.absoluteString) { url in
+                DirectMessageLinkCard(url: url, isIncoming: isIncoming)
+                    .padding(.top, 6)
             }
         }
     }

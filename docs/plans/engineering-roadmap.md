@@ -208,10 +208,16 @@ concurrent recipient delivery with delayed acknowledgements and sender-copy reco
 restarts. See the
 [chat latency audit](../audits/chat-latency-2026-12-11.md) for measurements and remaining device coverage.
 
-## Native Chat Preview Coverage
+## Chat Preview Coverage
 
-`ChatRenderUITests` checks that a long formatted reply opens as a preview, expands in the
-conversation, and folds back up with the next short message visible.
+The shared Apple `ExpandableChatMessage` view caps long replies at 420 pt on iPhone, iPad and Mac
+and 130 pt on Watch. A compact Show more control expands the full message inline and Show less folds
+it back up; short replies have no control. iPhone/iPad, Mac and Watch use the same component, and
+`ChatRenderUITests` checks that a long formatted iPhone reply expands, folds back up, and leaves the
+next short message visible. PWA chat replies use `ExpandableChatMessage`, which keeps the full
+message mounted, preserves the reader's scroll position, and leaves approval controls outside the
+clipped area. `ExpandableChatMessage.test.tsx` covers short-to-long resizing, inline expansion and
+folding, and clickable sibling approvals.
 
 ## Definition of Done
 
