@@ -29,13 +29,14 @@ public struct SpeechTranscriptSegment: Equatable, Sendable {
 /// the rest, so ordinary recognition corrections still work without allowing a pause to erase text.
 public struct SpeechTranscriptAccumulator: Equatable, Sendable {
     private var segments: [SpeechTranscriptSegment] = []
+    private var retainedPrefix = ""
     private var fallbackTranscript = ""
 
     public init() {}
 
     public var transcript: String {
-        guard !segments.isEmpty else { return fallbackTranscript }
-        return Self.render(segments)
+        let tail = fallbackTranscript.isEmpty ? Self.render(segments) : fallbackTranscript
+        return [retainedPrefix, tail].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// Incorporates the recognizer's newest snapshot and returns the full retained transcript.
@@ -56,6 +57,7 @@ public struct SpeechTranscriptAccumulator: Equatable, Sendable {
             .filter { !$0.text.isEmpty }
 
         guard !incoming.isEmpty else {
+            if fallbackTranscript.isEmpty { fallbackTranscript = Self.render(segments) }
             mergeFallback(fallbackText)
             return transcript
         }
@@ -66,9 +68,24 @@ public struct SpeechTranscriptAccumulator: Equatable, Sendable {
         // revising it. A small tolerance ensures the old version is replaced, not duplicated.
         let timestampTolerance: TimeInterval = 0.08
 
+        // After silence Speech can restart its clock, even with the same introductory
+        // words ("I need to ..."). Wait for the phrase to diverge before sealing the
+        // old text. A shorter replay must not delete the next contiguous word.
+        if let first = segments.first, let last = segments.last,
+           incomingStart <= first.timestamp + timestampTolerance, incomingEnd < last.endTime {
+            let replay = incoming.count <= segments.count && zip(segments, incoming).allSatisfy {
+                $0.text.caseInsensitiveCompare($1.text) == .orderedSame
+            }
+            if replay { return transcript }
+            if last.endTime - incomingEnd > 1 {
+                retainedPrefix = transcript
+                segments.removeAll(keepingCapacity: true)
+            }
+        }
+
         segments.removeAll { existing in
             existing.timestamp >= incomingStart - timestampTolerance
-                && existing.timestamp <= incomingEnd + timestampTolerance
+                && (existing.timestamp < incomingEnd || abs(existing.timestamp - incomingStart) <= timestampTolerance)
         }
         segments.append(contentsOf: incoming)
         segments.sort {
@@ -85,6 +102,7 @@ public struct SpeechTranscriptAccumulator: Equatable, Sendable {
     }
 
     public mutating func reset() {
+        retainedPrefix = ""
         segments.removeAll(keepingCapacity: true)
         fallbackTranscript = ""
     }

@@ -435,3 +435,11 @@ reported crash cause; these transport regressions do not replace that verificati
 - Regression tests cover matching a synced task creator to a saved contact, resolving an
   unsaved creator's current public profile, showing contact photos on task cards, and
   falling back to initials or a public-key badge when profile details are unavailable.
+
+### Voice dictation
+
+- Native tests cover multiple recognition windows, repeated request prefixes, missing word
+  timestamps and local recovery of unpunctuated requests. Worker tests simulate both models.
+- Device check still needed. Dictate for two minutes with several pauses, end on a new task
+  and tap Stop immediately. Check the opening and closing tasks in the preview. Retry an
+  interrupted extraction and confirm that only the selected cards are saved.

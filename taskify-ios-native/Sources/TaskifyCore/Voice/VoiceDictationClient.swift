@@ -1,12 +1,15 @@
 import Foundation
 
 public enum VoiceDictationError: LocalizedError, Equatable {
+    case invalidResponse
     case notConfigured
     case quotaExceeded
     case unavailable(status: Int)
 
     public var errorDescription: String? {
         switch self {
+        case .invalidResponse:
+            return "Taskify couldn't read the task results. Your transcript is still here. Tap Retry."
         case .notConfigured:
             return "Voice dictation isn't available right now."
         case .quotaExceeded:
@@ -102,7 +105,7 @@ public struct VoiceDictationClient: Sendable {
 
         if http.statusCode == 429 {
             return VoiceExtractionResult(
-                operations: Self.parseOperations(from: data),
+                operations: (try? Self.parseOperations(from: data)) ?? [],
                 quotaExhausted: true
             )
         }
@@ -110,7 +113,7 @@ public struct VoiceDictationClient: Sendable {
         guard (200..<300).contains(http.statusCode) else {
             throw VoiceDictationError.unavailable(status: http.statusCode)
         }
-        return VoiceExtractionResult(operations: Self.parseOperations(from: data))
+        return VoiceExtractionResult(operations: try Self.parseOperations(from: data))
     }
 
     /// Resolves confirmed candidates into final tasks. Any failure falls back to using the
@@ -168,7 +171,7 @@ public struct VoiceDictationClient: Sendable {
             throw VoiceDictationError.unavailable(status: (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
         let tasks = Self.parseFinalTasks(from: data)
-        guard tasks.count == candidates.count else { throw VoiceDictationError.unavailable(status: 502) }
+        guard tasks.count == candidates.count else { throw VoiceDictationError.invalidResponse }
         return tasks
     }
 
@@ -193,10 +196,13 @@ public struct VoiceDictationClient: Sendable {
 
     // MARK: - Parsing (pure, unit-testable without a network)
 
-    static func parseOperations(from data: Data) -> [VoiceTaskOperation] {
-        struct Envelope: Decodable { let operations: [VoiceTaskOperation]? }
-        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else { return [] }
-        return envelope.operations ?? []
+    static func parseOperations(from data: Data) throws -> [VoiceTaskOperation] {
+        struct Envelope: Decodable { let operations: [VoiceTaskOperation] }
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+              envelope.operations.allSatisfy({
+                  $0.type != .createTask || $0.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+              }) else { throw VoiceDictationError.invalidResponse }
+        return envelope.operations
     }
 
     static func parseFinalTasks(from data: Data) -> [VoiceFinalTask] {

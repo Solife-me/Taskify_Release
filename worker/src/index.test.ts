@@ -1099,7 +1099,7 @@ test("POST /api/voice/extract increments quota after a successful model call", a
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: RequestInfo | URL) => {
     if (isVoiceModelCall(url)) {
-      return workersAiReply({ operations: [] });
+      return workersAiReply({ tasks: [] });
     }
     return new Response("", { status: 200 });
   }) as any;
@@ -1213,6 +1213,75 @@ test("POST /api/voice/extract falls back to the JSON Mode model when the first f
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+for (const first of [{ tasks: [] }, {}, { tasks: [{ title: "um" }] }, { tasks: [{ title: null }] }]) {
+  test('voice tries the second model for unusable extraction ' + JSON.stringify(first), async (t) => {
+    const db = new MockD1WithVoice();
+    const env = await makeVoiceEnv(db);
+    const calls: string[] = [];
+    const transcript = "I need to fix dictation I need to update the relay and then I also need to build a chess app";
+    const titles = ["Fix dictation", "Update the relay", "Build a chess app"];
+    t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      calls.push(url);
+      assert.ok(JSON.parse(String(init.body)).messages[1].content.includes(transcript));
+      if (calls.length === 1) return workersAiReply(first);
+      return Response.json({ result: { response: { tasks: titles.map(title => ({ title })) } } });
+    });
+    const response = await worker.fetch(authenticatedVoiceRequest("https://taskify.test/api/voice/extract", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ npub: VOICE_TEST_PUBLIC_KEY, transcript, sessionDurationSeconds: 125 }),
+    }), env);
+    assert.equal(response.status, 200);
+    assert.deepEqual(calls, [VOICE_PRIMARY_MODEL, VOICE_FALLBACK_MODEL].map(
+      id => 'https://api.cloudflare.com/client/v4/accounts/acc-123/ai/run/' + id
+    ));
+    assert.deepEqual((await response.json() as any).operations.map((op: any) => op.title), titles);
+    for (const row of db.quota.values()) assert.equal(row.session_count, 1);
+  });
+}
+
+test("voice keeps checklist items when the model returns nested task titles", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => workersAiReply({ tasks: [{
+    title: "Buy groceries at the store",
+    subtasks: [{ title: "carrots", subtasks: [] }, "onions", { title: "rice" }, null, { title: 5 }],
+  }] }));
+  const response = await worker.fetch(authenticatedVoiceRequest("https://taskify.test/api/voice/extract", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ npub: VOICE_TEST_PUBLIC_KEY, transcript: "Buy carrots onions and rice at the store" }),
+  }), await makeVoiceEnv(new MockD1WithVoice()));
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json() as any).operations[0].subtasks, ["carrots", "onions", "rice"]);
+});
+
+test("voice distinguishes genuine empty answers from provider schema failures", async (t) => {
+  let answer: unknown;
+  const fetch = t.mock.method(globalThis, "fetch", async () => workersAiReply(answer));
+  for (const [value, status] of [[{ tasks: [] }, 200], [{ unrelated: [] }, 503]] as const) {
+    answer = value;
+    const response = await worker.fetch(authenticatedVoiceRequest("https://taskify.test/api/voice/extract", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ npub: VOICE_TEST_PUBLIC_KEY, transcript: "Just talking" }),
+    }), await makeVoiceEnv(new MockD1WithVoice()));
+    assert.equal(response.status, status);
+    if (status === 200) assert.deepEqual(await response.json(), { operations: [] });
+  }
+  assert.equal(fetch.mock.callCount(), 4);
+});
+
+test("voice retries finalization if a model omitted a candidate", async (t) => {
+  const candidates = ["Set up the chessboard", "Put away the toys"].map((title, i) => ({
+    id: String(i), status: "confirmed", title,
+  }));
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => workersAiReply({ tasks: candidates.slice(0, ++calls) }));
+  const response = await worker.fetch(authenticatedVoiceRequest("https://taskify.test/api/voice/finalize", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ npub: VOICE_TEST_PUBLIC_KEY, candidates }),
+  }), await makeVoiceEnv(new MockD1WithVoice()));
+  assert.equal(response.status, 200);
+  assert.equal(calls, 2);
+  assert.equal((await response.json() as any).tasks.length, 2);
 });
 
 test("POST /api/voice/extract applies correction phrases to prior task dueText", async () => {

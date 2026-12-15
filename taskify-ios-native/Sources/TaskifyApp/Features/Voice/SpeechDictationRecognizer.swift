@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Speech
+import os
 import TaskifyCore
 
 /// Live speech-to-text for the voice dictation sheet, standing in for the PWA's Web Speech API
@@ -22,6 +23,8 @@ final class SpeechDictationRecognizer {
 
     private(set) var availability: Availability = .unknown
     private(set) var isListening = false
+    private(set) var isFinishing = false
+    var onStop: (() -> Void)?
     /// Text the recognizer has settled on, emitted segment by segment.
     var onCommit: ((String) -> Void)?
     /// The current best guess for speech still in progress; replaced wholesale as it firms up.
@@ -30,7 +33,12 @@ final class SpeechDictationRecognizer {
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let audioEngine = AVAudioEngine()
-    private var request: SFSpeechAudioBufferRecognitionRequest?
+    // The tap stays installed across recognition tasks. Only the current request gets audio.
+    private let activeRequest = OSAllocatedUnfairLock<SFSpeechAudioBufferRecognitionRequest?>(initialState: nil)
+    private var generation = 0
+    private var tapInstalled = false
+    private var emptyRestarts = 0
+    private var flushTimeout: Task<Void, Never>?
     private var task: SFSpeechRecognitionTask?
     /// Keeps already-recognized time ranges when Speech returns only the words after a pause.
     private var transcriptAccumulator = SpeechTranscriptAccumulator()
@@ -77,80 +85,114 @@ final class SpeechDictationRecognizer {
             try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
             try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
 
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.shouldReportPartialResults = true
-            request.taskHint = .dictation
-            if recognizer.supportsOnDeviceRecognition {
-                request.requiresOnDeviceRecognition = true
-            }
-            self.request = request
-            transcriptAccumulator.reset()
-
             let inputNode = audioEngine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
-                request?.append(buffer)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                throw CocoaError(.featureUnsupported)
             }
-
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [activeRequest] buffer, _ in
+                activeRequest.withLock { $0?.append(buffer) }
+            }
+            tapInstalled = true
+            emptyRestarts = 0
+            beginSegment(recognizer)
             audioEngine.prepare()
             try audioEngine.start()
             isListening = true
-
-            task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if let result {
-                        self.handle(result)
-                    }
-                    if error != nil || result?.isFinal == true {
-                        self.finishAudio()
-                    }
-                }
-            }
         } catch {
-            finishAudio()
+            cancel()
             onError?("Couldn't start recording. Make sure nothing else is using the microphone.")
         }
     }
 
-    func stop() {
-        guard isListening else { return }
-        // Flushing the pending audio lets the recognizer finalize its tail before teardown, so the
-        // last few words aren't lost when the user taps stop mid-sentence.
-        request?.endAudio()
-        finishAudio()
+    private func beginSegment(_ recognizer: SFSpeechRecognizer) {
+        generation += 1
+        let current = generation
+        transcriptAccumulator.reset()
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.taskHint = .dictation
+        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        activeRequest.withLock { $0 = request }
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            Task { @MainActor in
+                guard let self, self.generation == current, self.isListening else { return }
+                if let result {
+                    let text = self.accumulate(result)
+                    self.onInterim?(text)
+                }
+                guard error != nil || result?.isFinal == true else { return }
+                if self.isFinishing {
+                    self.completeStop()
+                    return
+                }
+
+                // An automatic final result (pause or time limit) only ends this segment.
+                // Preserve the last partial even if the task ended with an error.
+                let text = self.transcriptAccumulator.transcript
+                self.emptyRestarts = text.isEmpty ? self.emptyRestarts + 1 : 0
+                if !text.isEmpty { self.onCommit?(text) }
+                guard self.emptyRestarts <= 2, self.audioEngine.isRunning,
+                      let recognizer = self.recognizer, recognizer.isAvailable else {
+                    self.cancel()
+                    self.onError?("Speech recognition stopped. You can continue recording or process the text so far.")
+                    return
+                }
+                self.beginSegment(recognizer)
+            }
+        }
     }
 
-    private func handle(_ result: SFSpeechRecognitionResult) {
+    func stop() {
+        guard isListening, !isFinishing else { return }
+        isFinishing = true
+        stopMicrophone()
+        // Wait for the final result before extraction. Some recognizers never send one.
+        flushTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.completeStop()
+        }
+    }
+
+    private func completeStop() {
+        guard isFinishing else { return }
+        let text = transcriptAccumulator.transcript
+        if !text.isEmpty { onCommit?(text) }
+        cancel()
+        onStop?()
+    }
+
+    func cancel() {
+        generation += 1
+        flushTimeout?.cancel()
+        flushTimeout = nil
+        if tapInstalled { stopMicrophone() }
+        task?.cancel()
+        task = nil
+        isListening = false
+        isFinishing = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func stopMicrophone() {
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
+        let request = activeRequest.withLock { request in
+            defer { request = nil }
+            return request
+        }
+        request?.endAudio()
+    }
+
+    private func accumulate(_ result: SFSpeechRecognitionResult) -> String {
         let transcription = result.bestTranscription
-        let accumulated = transcriptAccumulator.update(
+        return transcriptAccumulator.update(
             segments: transcription.segments.map {
-                SpeechTranscriptSegment(
-                    text: $0.substring,
-                    timestamp: $0.timestamp,
-                    duration: $0.duration
-                )
+                SpeechTranscriptSegment(text: $0.substring, timestamp: $0.timestamp, duration: $0.duration)
             },
             fallbackText: transcription.formattedString
         )
-
-        if result.isFinal {
-            if !accumulated.isEmpty { onCommit?(accumulated) }
-            onInterim?("")
-        } else {
-            onInterim?(accumulated)
-        }
-    }
-
-    private func finishAudio() {
-        if audioEngine.isRunning {
-            audioEngine.stop()
-            audioEngine.inputNode.removeTap(onBus: 0)
-        }
-        task?.cancel()
-        task = nil
-        request = nil
-        isListening = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

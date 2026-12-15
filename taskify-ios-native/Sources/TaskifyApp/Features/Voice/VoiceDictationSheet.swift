@@ -19,6 +19,7 @@ struct VoiceDictationSheet: View {
     @State private var listeningStartedAt = Date()
     @State private var isSaving = false
     @State private var canRetryExtraction = false
+    @State private var usedLocalSuggestions = false
     @State private var extractionDurationSeconds: Int?
 
     @State private var approvals: [VoiceTaskApproval] = []
@@ -74,7 +75,11 @@ struct VoiceDictationSheet: View {
             if recognizer.isAvailable { toggleListening() }
         }
         .onDisappear {
-            recognizer.stop()
+            recognizer.cancel()
+            recognizer.onStop = nil
+            recognizer.onError = nil
+            recognizer.onCommit = nil
+            recognizer.onInterim = nil
         }
     }
 
@@ -181,11 +186,18 @@ struct VoiceDictationSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if canRetryExtraction && !recognizer.isListening && !session.isProcessing {
-                Button("Retry finding tasks") {
-                    Task { await extractIfNeeded() }
+            if !recognizer.isListening && !session.isProcessing && !isSaving {
+                if canRetryExtraction {
+                    Button("Retry finding tasks") {
+                        Task { await extractIfNeeded() }
+                    }
+                    .accessibilityIdentifier("voice.retryExtraction")
                 }
-                .accessibilityIdentifier("voice.retryExtraction")
+                if usedLocalSuggestions || canRetryExtraction {
+                    Button("Copy transcript") {
+                        UIPasteboard.general.string = session.combinedTranscript()
+                    }
+                }
             }
 
             HStack(spacing: 14) {
@@ -203,11 +215,11 @@ struct VoiceDictationSheet: View {
                         .symbolEffect(.pulse, isActive: recognizer.isListening)
                 }
                 .buttonStyle(.plain)
-                .disabled(!recognizer.isAvailable || isSaving || session.isProcessing)
+                .disabled(!recognizer.isAvailable || recognizer.isFinishing || isSaving || session.isProcessing)
                 .accessibilityLabel(recognizer.isListening ? "Stop recording" : "Start recording")
 
                 if recognizer.isListening {
-                    Label("Listening…", systemImage: "waveform")
+                    Label(recognizer.isFinishing ? "Finishing…" : "Listening…", systemImage: "waveform")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(TaskifyTheme.accent)
                 } else if session.isProcessing {
@@ -246,18 +258,23 @@ struct VoiceDictationSheet: View {
         }
         recognizer.onError = { message in
             statusMessage = message
+            canRetryExtraction = !session.combinedTranscript().isEmpty
+        }
+        recognizer.onStop = {
+            Task { await extractIfNeeded() }
         }
     }
 
     private func toggleListening() {
         if recognizer.isListening {
+            extractionDurationSeconds = max(0, Int(Date().timeIntervalSince(listeningStartedAt).rounded()))
             recognizer.stop()
-            Task { await extractIfNeeded() }
         } else {
             statusMessage = nil
             session.quotaExhausted = false
             didExtractForCurrentSpeech = false
             canRetryExtraction = false
+            usedLocalSuggestions = false
             pendingCandidates = nil
             approvals = []
             selectedApprovalIDs = []
@@ -271,12 +288,15 @@ struct VoiceDictationSheet: View {
     /// Runs one extraction pass over everything said so far. Guarded so that stopping the mic and
     /// dismissing the sheet don't each fire their own request for the same speech.
     private func extractIfNeeded() async {
-        guard !didExtractForCurrentSpeech else { return }
+        guard !recognizer.isListening, !didExtractForCurrentSpeech else { return }
         let transcript = session.combinedTranscript()
-        guard !transcript.isEmpty else { return }
+        guard !transcript.isEmpty else {
+            statusMessage = "No speech detected. Tap the mic to try again."
+            return
+        }
 
         guard let identity = try? KeychainIdentityStore().load() else {
-            statusMessage = "Set up your Taskify identity in Settings before using voice."
+            showLocalSuggestions(reason: "Set up your Taskify identity in Settings to use AI.")
             return
         }
 
@@ -289,13 +309,18 @@ struct VoiceDictationSheet: View {
         session.isProcessing = true
         defer { session.isProcessing = false }
 
+        if transcript.utf16.count > 8_000 || (extractionDurationSeconds ?? 0) > 300 {
+            showLocalSuggestions(reason: "Recording exceeds the AI limit of 5 minutes or 8,000 characters.")
+            return
+        }
+
         do {
             let candidates: [VoiceTaskCandidate]
             if let pendingCandidates {
                 candidates = pendingCandidates
             } else {
                 let result = try await client.extract(
-                    identity: identity, transcript: transcript, candidates: session.candidates,
+                    identity: identity, transcript: transcript, candidates: [],
                     sessionDurationSeconds: extractionDurationSeconds ?? 0
                 )
                 session.quotaExhausted = result.quotaExhausted
@@ -303,28 +328,61 @@ struct VoiceDictationSheet: View {
                 session.candidates = []
                 session.apply(result.operations)
                 candidates = session.confirmedCandidates
-                pendingCandidates = candidates
+                if !candidates.isEmpty { pendingCandidates = candidates }
             }
             guard !candidates.isEmpty else {
-                statusMessage = session.quotaExhausted ? nil : "Couldn't find any tasks. Try recording a little more detail."
+                didExtractForCurrentSpeech = false
+                canRetryExtraction = !session.quotaExhausted
+                showLocalSuggestions(reason: session.quotaExhausted ? "" : "AI found no tasks.")
                 return
             }
             let finalTasks = try await client.finalizeForPreview(
                 identity: identity, candidates: candidates, boardID: defaultBoardID,
                 boards: model.voiceBoardContexts(), now: referenceDate
             )
-            approvals = finalTasks.compactMap { finalTask in
-                guard let task = model.previewVoiceTasks([finalTask], defaultBoardID: defaultBoardID, referenceDate: referenceDate).first else { return nil }
-                return VoiceTaskApproval(id: task.id, finalTask: finalTask, task: task)
-            }
-            selectedApprovalIDs = Set(approvals.map(\.id))
-            statusMessage = approvals.count == finalTasks.count ? nil : "Some tasks couldn't be placed on an available board."
+            usedLocalSuggestions = false
+            showPreview(finalTasks)
         } catch {
             // Let the user retry rather than losing the transcript they just dictated.
             didExtractForCurrentSpeech = false
             canRetryExtraction = true
-            statusMessage = VoiceDictationClient.message(for: error)
+            let message = VoiceDictationClient.message(for: error)
+            if let pendingCandidates {
+                // Keep the extracted titles reviewable while allowing a retry of just
+                // finalization. Never pretend unresolved reminders were scheduled.
+                showPreview(pendingCandidates.map {
+                    VoiceFinalTask(title: $0.title, notes: $0.notes, subtasks: $0.subtasks)
+                })
+                if statusMessage == nil {
+                    statusMessage = message + " Dates and reminders weren’t resolved."
+                }
+            } else {
+                showLocalSuggestions(reason: message)
+            }
         }
+    }
+
+    private func showLocalSuggestions(reason: String) {
+        usedLocalSuggestions = true
+        let tasks = session.localTaskSuggestions()
+        guard !tasks.isEmpty else {
+            statusMessage = reason.isEmpty ? nil : reason
+            return
+        }
+        showPreview(tasks)
+        if statusMessage == nil {
+            statusMessage = [reason, "Review these on-device suggestions. Dates and reminders weren’t interpreted."]
+                .filter { !$0.isEmpty }.joined(separator: " ")
+        }
+    }
+
+    private func showPreview(_ finalTasks: [VoiceFinalTask]) {
+        approvals = finalTasks.compactMap { finalTask in
+            guard let task = model.previewVoiceTasks([finalTask], defaultBoardID: defaultBoardID, referenceDate: referenceDate).first else { return nil }
+            return VoiceTaskApproval(id: task.id, finalTask: finalTask, task: task)
+        }
+        selectedApprovalIDs = Set(approvals.map(\.id))
+        statusMessage = approvals.count == finalTasks.count ? nil : "Some tasks couldn't be placed on an available board."
     }
 
     private func save() async {

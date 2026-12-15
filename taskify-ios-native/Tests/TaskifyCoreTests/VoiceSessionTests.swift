@@ -112,6 +112,58 @@ final class VoiceSessionTests: XCTestCase {
         )
     }
 
+    func testSpeechClockResetKeepsEarlierWordsAndRevisesOnlyTheNewPhrase() {
+        var speech = SpeechTranscriptAccumulator()
+        let first = ["I", "need", "to", "fix", "the", "dictation", "feature"]
+        speech.update(segments: first.enumerated().map {
+            .init(text: $0.element, timestamp: Double($0.offset) * 0.4, duration: 0.35)
+        })
+        speech.update(segments: [.init(text: "Bill", timestamp: 0, duration: 0.2)])
+        let text = speech.update(segments: [
+            .init(text: "Build", timestamp: 0, duration: 0.25),
+            .init(text: "a chess app", timestamp: 0.3, duration: 1.8),
+        ])
+        XCTAssertEqual(text, "I need to fix the dictation feature Build a chess app")
+        speech.reset()
+        XCTAssertEqual(speech.transcript, "")
+    }
+
+    func testRewoundClockWithRepeatedRequestPrefixDoesNotOverwriteEarlierTask() {
+        var speech = SpeechTranscriptAccumulator()
+        func words(_ text: String) -> [SpeechTranscriptSegment] {
+            text.split(separator: " ").enumerated().map {
+                .init(text: String($0.element), timestamp: Double($0.offset) * 0.4, duration: 0.4)
+            }
+        }
+        let first = "I need to fix the dictation feature and update the relay"
+        speech.update(segments: words(first))
+        XCTAssertEqual(speech.update(segments: words("I need to")), first)
+        XCTAssertEqual(speech.update(segments: words("I need to build a chess app")),
+                       first + " I need to build a chess app")
+    }
+
+    func testFinalFormattedTextCanAddWordsWhenSpeechOmitsSegments() {
+        var speech = SpeechTranscriptAccumulator()
+        speech.update(segments: [.init(text: "Buy", timestamp: 0, duration: 0.4)])
+        XCTAssertEqual(speech.update(segments: [], fallbackText: "Buy milk"), "Buy milk")
+    }
+
+    func testLongRecordingCommitsEachRecognitionWindowOnceAndRetainsStoppedTail() {
+        var session = VoiceSessionState()
+        var speech = SpeechTranscriptAccumulator()
+        for number in 1...5 {
+            session.interimTranscript = speech.update(segments: [
+                .init(text: "Task", timestamp: 0, duration: 0.4),
+                .init(text: String(number), timestamp: 45, duration: 0.5)
+            ])
+            session.commitTranscript(speech.transcript)
+            speech.reset()
+        }
+        session.interimTranscript = "Call Sam"
+        session.commitTranscript("Call Sam tomorrow")
+        XCTAssertEqual(session.combinedTranscript(), "Task 1 Task 2 Task 3 Task 4 Task 5 Call Sam tomorrow")
+    }
+
     func testSpeechAccumulatorResetStartsANewSession() {
         var accumulator = SpeechTranscriptAccumulator()
         accumulator.update(
@@ -125,6 +177,31 @@ final class VoiceSessionTests: XCTestCase {
             ),
             "Second"
         )
+    }
+
+    func testLocalRecoveryRecognizesSeparateRequestsAndRepeatedSpeech() {
+        var state = VoiceSessionState()
+        state.transcript = "I need to fix the dictation feature I need to update the relay and then I also need to build a chess app I need to fix the dictation feature"
+        XCTAssertEqual(state.localTaskSuggestions().map(\.title), [
+            "fix the dictation feature", "update the relay", "build a chess app"
+        ])
+    }
+
+    func testLocalRecoverySeparatesAdjacentPassiveChoresWithoutPunctuation() {
+        var state = VoiceSessionState()
+        state.transcript = "Just let me know when you're done with that Start talking Chessboard needs to be set up outside toys need to be put away Inside kitchen picnic table to be brought outside Porch needs to be blowed off"
+        XCTAssertEqual(state.localTaskSuggestions().map(\.title), [
+            "Chessboard needs to be set up", "outside toys need to be put away",
+            "Inside kitchen picnic table to be brought outside", "Porch needs to be blowed off"
+        ])
+    }
+
+    func testLocalRecoverySkipsChatterAndSpokenCancellations() {
+        var state = VoiceSessionState()
+        state.transcript = "Can you hear me"
+        XCTAssertTrue(state.localTaskSuggestions().isEmpty)
+        state.transcript = "I need to book flights never mind"
+        XCTAssertTrue(state.localTaskSuggestions().isEmpty)
     }
 
     // MARK: - create_task
@@ -289,7 +366,7 @@ final class VoiceDictationClientParsingTests: XCTestCase {
         )
     }
 
-    func testParseOperationsDecodesEachOperationKind() {
+    func testParseOperationsDecodesEachOperationKind() throws {
         let json = """
         {"operations":[
           {"type":"create_task","title":"Buy milk","dueText":"tomorrow","subtasks":["2%"],"notes":"2% and oat","recurrenceText":"every Monday"},
@@ -298,7 +375,7 @@ final class VoiceDictationClientParsingTests: XCTestCase {
           {"type":"mark_uncertain","targetRef":"task:abc"}
         ]}
         """
-        let operations = VoiceDictationClient.parseOperations(from: Data(json.utf8))
+        let operations = try VoiceDictationClient.parseOperations(from: Data(json.utf8))
 
         XCTAssertEqual(operations.map(\.type), [.createTask, .updateTask, .deleteTask, .markUncertain])
         XCTAssertEqual(operations[0].subtasks, ["2%"])
@@ -310,10 +387,14 @@ final class VoiceDictationClientParsingTests: XCTestCase {
         XCTAssertEqual(operations[2].targetRef, "all")
     }
 
-    func testParseOperationsToleratesMissingMalformedAndEmptyPayloads() {
-        XCTAssertTrue(VoiceDictationClient.parseOperations(from: Data("{}".utf8)).isEmpty)
-        XCTAssertTrue(VoiceDictationClient.parseOperations(from: Data("not json".utf8)).isEmpty)
-        XCTAssertTrue(VoiceDictationClient.parseOperations(from: Data(#"{"operations":[]}"#.utf8)).isEmpty)
+    func testParseOperationsDistinguishesEmptyListsFromMalformedResponses() throws {
+        for payload in ["{}", "not json", #"{"operations":[{"type":"create_task","title":" "}]}"#,
+                        #"{"operations":[{"type":"unknown"}]}"#] {
+            XCTAssertThrowsError(try VoiceDictationClient.parseOperations(from: Data(payload.utf8))) {
+                XCTAssertEqual($0 as? VoiceDictationError, .invalidResponse)
+            }
+        }
+        XCTAssertTrue(try VoiceDictationClient.parseOperations(from: Data(#"{"operations":[]}"#.utf8)).isEmpty)
     }
 
     func testParseFinalTasksDecodesResolvedFields() {

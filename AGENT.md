@@ -253,6 +253,7 @@ is public and contains both architectures before changing the StartOS image pin.
 
 | Test File | Domain | What It Covers |
 |---|---|---|
+| `taskify-ios-native/Tests/TaskifyCoreTests/VoiceSessionTests.swift`, `worker/src/index.test.ts` | Voice dictation | Recognition clock resets, partial and final speech, local task suggestions, malformed responses, model failover and quota accounting |
 | `taskify-ios-native/Tests/TaskifyNativeUITests/ScrollPerformanceUITests.swift` | iOS task editor keyboard | Renaming an existing task, keeping focus while scrolling up, handing focus to Notes, typing immediately after Add subtask, and saving all three edits |
 | `taskify-ios-native/Tests/TaskifyNativeUITests/ScrollPerformanceUITests.swift` | iOS task editor presentation | A list task's editor keeps the draft while a widget link switches the board behind it. The user can still edit notes and subtasks and save to the original board. |
 | `taskify-ios-native/Tests/TaskifyCoreTests/NostrDirectMessageTests.swift`, `taskify-macos/UITests/TaskifyMacUITests.swift`, `src/lib/shareInbox.test.ts`, `src/chat/hooks/useDmSubscription.test.tsx` | Board messages in chat | Direct and group shares use the same rumor for each participant. The sender sees a named board message once, and native group shares cached by older builds move to the correct thread. |
