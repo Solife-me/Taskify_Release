@@ -700,18 +700,77 @@ struct SharedCalendarInviteChatCard: View {
 }
 
 struct DirectMessageMarkdownText: View {
+    private static let previewHeight: CGFloat = 420
+    private static let toggleHeight: CGFloat = 44
     private let renderCache: ChatConversationRenderCache
     private let document: NostrChatMarkdownDocument
+    private let links: [URL]
     private let isIncoming: Bool
     @State private var copiedCode: String?
+    @State private var isLong = false
+    @State private var isExpanded = false
 
     init(markdown: String, isIncoming: Bool, renderCache: ChatConversationRenderCache) {
         self.renderCache = renderCache
         document = renderCache.document(markdown)
+        links = Array(TaskContentLinks.allURLs(in: markdown).prefix(2))
         self.isIncoming = isIncoming
     }
 
     var body: some View {
+        // Measure the complete Markdown at the bubble's width, even while the preview is clipped.
+        let text = formattedText
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: Bool.self) { geometry in
+                geometry.size.height > Self.previewHeight + Self.toggleHeight
+            } action: { exceedsPreview in
+                isLong = exceedsPreview
+            }
+
+        VStack(alignment: .leading, spacing: 0) {
+            if isLong && !isExpanded {
+                text
+                    .frame(height: Self.previewHeight, alignment: .top)
+                    .contentShape(Rectangle())
+                    .mask {
+                        VStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                                .frame(height: 40)
+                        }
+                    }
+            } else {
+                // Reserve the collapsed height on the first layout so lazy rows don't jump.
+                text
+                    .frame(maxHeight: isExpanded ? nil : Self.previewHeight + Self.toggleHeight, alignment: .top)
+
+                ForEach(links, id: \.absoluteString) { url in
+                    DirectMessageLinkCard(url: url, isIncoming: isIncoming)
+                        .padding(.top, 6)
+                }
+            }
+
+            if isLong {
+                Button {
+                    // Reveal the continuation below the reader instead of following the new bottom.
+                    var transaction = Transaction()
+                    if #available(iOS 18.0, *), !isExpanded {
+                        transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+                    }
+                    withTransaction(transaction) { isExpanded.toggle() }
+                } label: {
+                    Text(isExpanded ? "Show less" : "Show more")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(foregroundColor)
+                        .frame(minHeight: Self.toggleHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var formattedText: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(document.blocks.enumerated()), id: \.offset) { index, block in
                 blockView(block)
@@ -918,10 +977,6 @@ struct DirectMessageBubble: View, Equatable {
     /// photo stack; the other photos in the run render nothing of their own.
     var photoStack: [NostrDirectMessage]? = nil
 
-    private var links: [URL] {
-        Array(TaskContentLinks.allURLs(in: message.content).prefix(2))
-    }
-
     var body: some View {
         // No per-row DragGesture here: a drag recognizer attached to every bubble races the
         // scroll view's pan recognizer on each touch-down and scrolling becomes sticky to the
@@ -1049,7 +1104,7 @@ struct DirectMessageBubble: View, Equatable {
             .padding(14)
             .taskifyGlass(cornerRadius: 20)
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            Group {
                 if let preview = message.sharedItemPreview {
                     Label(preview, systemImage: "square.and.arrow.up")
                 } else {
@@ -1058,10 +1113,6 @@ struct DirectMessageBubble: View, Equatable {
                         isIncoming: message.isIncoming,
                         renderCache: renderCache
                     )
-
-                    ForEach(links, id: \.absoluteString) { url in
-                        DirectMessageLinkCard(url: url, isIncoming: message.isIncoming)
-                    }
                 }
             }
             .padding(.horizontal, 14)
