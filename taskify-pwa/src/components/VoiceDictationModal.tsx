@@ -163,9 +163,24 @@ export function VoiceDictationModal({
   };
 
   const [testingText, setTestingText] = useState("");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
 
-  const { session, startListening, stopListening, dismissCandidate, confirmCandidate, extractFromText, save, reset } =
-    useVoiceSession({ workerBaseUrl, npub, privateKeyHex, defaultBoardId, boards, onSave: handleSave });
+  const {
+    session, startListening, stopListening, dismissCandidate, confirmCandidate,
+    extractFromText, retryExtraction, save, reset,
+  } = useVoiceSession({ workerBaseUrl, npub, privateKeyHex, defaultBoardId, boards, onSave: handleSave });
+
+  const copyTranscript = async () => {
+    const transcript = [session.transcript, session.interimTranscript].filter(Boolean).join(" ").trim();
+    if (!transcript) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(transcript);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("failed");
+    }
+  };
 
   const boardNameFor = (boardId?: string) =>
     boardId ? boards?.find((b) => b.id === boardId)?.name : undefined;
@@ -187,6 +202,7 @@ export function VoiceDictationModal({
   useEffect(() => {
     if (isOpen && !prevOpen.current) {
       reset();
+      setCopyStatus("idle");
     }
     prevOpen.current = isOpen;
   }, [isOpen, reset]);
@@ -240,9 +256,55 @@ export function VoiceDictationModal({
         )}
 
         {/* Quota exhausted banner */}
-        {session.quotaExhausted && (
+        {session.quotaExhausted && !session.error && (
           <div className="mx-4 mb-2 px-3 py-2 rounded-xl bg-orange-50 dark:bg-orange-900/20 border border-orange-200 dark:border-orange-700 text-sm text-orange-700 dark:text-orange-400">
             Daily voice limit reached. Showing extracted tasks below.
+          </div>
+        )}
+
+        {session.notice && (
+          <div role="status" className="mx-4 mb-2 px-3 py-2 rounded-xl border border-white/20 text-sm text-secondary">
+            {session.notice}
+          </div>
+        )}
+
+        {session.speechError && !session.error && (
+          <div role="alert" className="mx-4 mb-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 text-sm text-amber-800 dark:text-amber-300">
+            {session.speechError}
+          </div>
+        )}
+
+        {session.error && (
+          <div role="alert" className="mx-4 mb-2 space-y-2 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300">
+            <p>{session.error.message}</p>
+            {session.error.stage === "extract" && !session.quotaExhausted && (
+              <button
+                type="button"
+                onClick={() => { void retryExtraction(); }}
+                disabled={session.isProcessing || session.isListening || !session.transcript}
+                className="ghost-button button-sm pressable disabled:opacity-50"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+
+        {session.usedLocalSuggestions && (
+          <div role="note" className="mx-4 mb-2 px-3 py-2 text-xs text-secondary">
+            {session.error?.stage === "finalize"
+              ? "These are on-device suggestions, and Taskify couldn’t resolve their dates or reminders. Your tasks are still here. Save again to retry, or copy the transcript."
+              : "On-device suggestions. Dates, reminders and board routing weren’t interpreted. Retry the AI when you’re ready."}
+          </div>
+        )}
+
+        {session.transcript && (session.error || session.usedLocalSuggestions) && (
+          <div className="mx-4 mb-2 flex items-center gap-2">
+            <button type="button" onClick={() => { void copyTranscript(); }} className="ghost-button button-sm pressable">
+              Copy transcript
+            </button>
+            {copyStatus === "copied" && <span className="text-xs text-secondary">Copied</span>}
+            {copyStatus === "failed" && <span className="text-xs text-secondary">Couldn’t copy. Select the transcript above instead.</span>}
           </div>
         )}
 
@@ -359,6 +421,11 @@ export function VoiceDictationModal({
               <span className="text-xs text-secondary flex items-center gap-1">
                 <span className="w-3 h-3 border border-white/30 rounded-full animate-spin inline-block" style={{ borderTopColor: "var(--accent)" }} />
                 Processing…
+              </span>
+            )}
+            {!session.isListening && !session.isProcessing && confirmedCount === 0 && visibleCandidates.length === 0 && session.extractionStatus === "error" && (
+              <span className="text-xs text-secondary">
+                Transcript kept. Retry when you’re ready.
               </span>
             )}
             {!session.isListening && !session.isProcessing && confirmedCount === 0 && visibleCandidates.length > 0 && (
