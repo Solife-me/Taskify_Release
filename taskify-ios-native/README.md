@@ -384,7 +384,20 @@ URL session: durable enqueue before networking, coalesced retries with immutable
 pending replica retention, and cancellation when clearing the account. HTTPS lookup tests cover
 authenticated public-only requests, signature/author/kind validation, completion evidence, cold
 sends, routing-cache reuse across sends, and gateway failure. Routing-cache tests
-cover lookup freshness, seed replacement, unusable results, and bounded storage.
+cover lookup freshness, seed replacement, unusable results, and bounded storage. The independent
+Watch voice client is also checked against a controlled HTTP transport: signed Cloudflare Worker
+extraction and finalization, quota versus service failures, malformed or incomplete model replies,
+and recovery suggestions that never invent dates or save the raw transcript as a task.
+
+Voice dictation is available in the PWA, iPhone app, and Apple Watch. The cloud endpoints accept
+only Cloudflare Workers AI models (Gemma 4 as primary and Llama 3.3 Fast as fallback). Recognition
+runs on-device for the PWA, iPhone, and Watch's direct network path, and the transcript is sent
+for interpretation only after recording is stopped. A review failure retains the transcript for
+Retry on the PWA and iPhone. The Watch's independent preview and the phone bridge also reject
+malformed model replies. When extraction succeeds but finds no tasks, recognizable task-like
+phrases can be offered as an explicitly labeled, undated on-device preview for review; the raw
+transcript is never saved as a task. Native Mac, browser extension, and CLI voice entry points
+use Siri/App Intents rather than these cloud endpoints.
 
 Recipient discovery now uses NIP-98-authenticated HTTPS at
 `/v1/watch/inbox-preference/query`, replacing direct Watch relay WebSockets. The request contains

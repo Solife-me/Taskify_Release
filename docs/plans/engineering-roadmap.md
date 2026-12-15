@@ -443,8 +443,14 @@ reported crash cause; these transport regressions do not replace that verificati
 
 ### Voice dictation
 
-- Native tests cover multiple recognition windows, repeated request prefixes, missing word
-  timestamps and local recovery of unpunctuated requests. Worker tests simulate both models.
+- PWA, iPhone, and Watch direct-network dictation accumulate recognition windows, finalize only
+  once for the completed recording, and keep failed transcripts for Retry. The shared local
+  recovery rules are tested in web and native code and only suggest recognizable task-like
+  phrases without inventing dates or reminders. The Watch and phone bridge surface service and
+  quota errors rather than dropping results silently. Worker tests simulate both Cloudflare
+  models, timeouts, malformed replies, and quota accounting. Mac, extension, and CLI voice
+  shortcuts use a separate Siri/App Intent path and do not call the Taskify voice Worker.
 - Device check still needed. Dictate for two minutes with several pauses, end on a new task
   and tap Stop immediately. Check the opening and closing tasks in the preview. Retry an
-  interrupted extraction and confirm that only the selected cards are saved.
+  interrupted extraction and confirm that only the selected cards are saved. Production Worker
+  deployment and authenticated real-device model calls also need verification.
