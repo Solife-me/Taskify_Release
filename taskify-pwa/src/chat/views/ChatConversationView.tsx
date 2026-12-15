@@ -32,6 +32,7 @@ import {
   type NostrEvent,
 } from "../chatHelpers";
 import { ChatTokenBubble } from "../ChatTokenBubble";
+import { ExpandableChatMessage } from "../ExpandableChatMessage";
 import { useChatRuntime } from "../ChatRuntime";
 import { HermesApprovalButtons } from "../HermesApprovalButtons";
 import { pendingHermesApprovals } from "../hermesApprovals";
@@ -336,6 +337,7 @@ export function ChatConversationView() {
                   dragTouchStartX.current = e.touches[0].clientX;
                   dragTouchStartY.current = e.touches[0].clientY;
                   dragDirectionLocked.current = null;
+                  if ((e.target as HTMLElement | null)?.closest(".chat-message__toggle")) return;
                   if (messagesInnerRef.current) {
                     messagesInnerRef.current.style.setProperty("--chat-timestamp-reveal-duration", "0ms");
                   }
@@ -348,6 +350,7 @@ export function ChatConversationView() {
                     else if (dy > Math.abs(dx) + 4) dragDirectionLocked.current = "vertical";
                   }
                   if (dragDirectionLocked.current !== "horizontal") return;
+                  if ((e.target as HTMLElement | null)?.closest(".chat-message__toggle")) return;
                   const offset = Math.max(0, Math.min(CHAT_TIMESTAMP_REVEAL_WIDTH, dx));
                   if (messagesInnerRef.current) {
                     messagesInnerRef.current.style.setProperty("--chat-timestamp-reveal-offset", `${offset}px`);
@@ -669,44 +672,46 @@ export function ChatConversationView() {
                                         </div>
                                       </div>
                                     )}
-                                    <div className="chat-bubble__text">{renderFormattedText(msg.content)}</div>
+                                    <ExpandableChatMessage>
+                                      <div className="chat-bubble__text">{renderFormattedText(msg.content)}</div>
+                                      {msgUrls.length > 0 && (
+                                        <div className="chat-link-previews">
+                                          {msgUrls.map((url) => {
+                                            const domain = extractDomain(url);
+                                            const faviconUrl = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=32`;
+                                            const displayUrl = url.length > 55 ? url.slice(0, 52) + "…" : url;
+                                            return (
+                                              <a
+                                                key={url}
+                                                href={url}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="chat-link-preview pressable"
+                                                onClick={(e) => e.stopPropagation()}
+                                              >
+                                                <img
+                                                  src={faviconUrl}
+                                                  alt=""
+                                                  className="chat-link-preview__favicon"
+                                                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                                                />
+                                                <div className="chat-link-preview__copy">
+                                                  <div className="chat-link-preview__domain">{domain}</div>
+                                                  <div className="chat-link-preview__url">{displayUrl}</div>
+                                                </div>
+                                                <span className="chat-link-preview__arrow" aria-hidden="true">↗</span>
+                                              </a>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </ExpandableChatMessage>
                                     {approval && (
                                       <HermesApprovalButtons
                                         key={approval.messageId}
                                         card={approval}
                                         send={(content, tags) => sendDirectTextMessage(activeThread.peerPubkey, content, tags)}
                                       />
-                                    )}
-                                    {msgUrls.length > 0 && (
-                                      <div className="chat-link-previews">
-                                        {msgUrls.map((url) => {
-                                          const domain = extractDomain(url);
-                                          const faviconUrl = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=32`;
-                                          const displayUrl = url.length > 55 ? url.slice(0, 52) + "…" : url;
-                                          return (
-                                            <a
-                                              key={url}
-                                              href={url}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              className="chat-link-preview pressable"
-                                              onClick={(e) => e.stopPropagation()}
-                                            >
-                                              <img
-                                                src={faviconUrl}
-                                                alt=""
-                                                className="chat-link-preview__favicon"
-                                                onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-                                              />
-                                              <div className="chat-link-preview__copy">
-                                                <div className="chat-link-preview__domain">{domain}</div>
-                                                <div className="chat-link-preview__url">{displayUrl}</div>
-                                              </div>
-                                              <span className="chat-link-preview__arrow" aria-hidden="true">↗</span>
-                                            </a>
-                                          );
-                                        })}
-                                      </div>
                                     )}
                                   </div>
                                 );
@@ -822,7 +827,9 @@ export function ChatConversationView() {
                               </div>
                             ) : (
                               <div className="chat-bubble__card chat-bubble__card--text">
-                                <div className="chat-bubble__text">{renderFormattedText(pm.content)}</div>
+                                <ExpandableChatMessage>
+                                  <div className="chat-bubble__text">{renderFormattedText(pm.content)}</div>
+                                </ExpandableChatMessage>
                               </div>
                             )}
                           </div>

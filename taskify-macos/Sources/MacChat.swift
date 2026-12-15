@@ -1753,9 +1753,12 @@ private struct MacMessageRow: View {
         } else if let paymentToken {
             MacPaymentTokenCard(token: paymentToken)
         } else {
-            MacChatMarkdownText(markdown: message.displayContent)
-            ForEach(TaskContentLinks.allURLs(in: message.content), id: \.absoluteString) { url in
-                MacLinkCard(url: url)
+            ExpandableChatMessage(foregroundColor: .primary) {
+                MacChatMarkdownText(markdown: message.displayContent)
+            } footer: {
+                ForEach(TaskContentLinks.allURLs(in: message.content), id: \.absoluteString) { url in
+                    MacLinkCard(url: url).padding(.top, 6)
+                }
             }
         }
     }

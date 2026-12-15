@@ -1275,7 +1275,9 @@ private struct TaskifyWatchChatMessageRow: View {
     private var messageBody: some View {
         switch message.kind {
         case .text:
-            TaskifyWatchChatMarkdownText(markdown: TaskifyChatSafety.visibleText(message.content), isOutgoing: isOutgoing)
+            ExpandableChatMessage(foregroundColor: isOutgoing ? model.taskifyAccentForegroundColor : .white) {
+                TaskifyWatchChatMarkdownText(markdown: TaskifyChatSafety.visibleText(message.content), isOutgoing: isOutgoing)
+            }
         case .reaction:
             HStack(spacing: 4) {
                 Text(message.content).font(.title3)
