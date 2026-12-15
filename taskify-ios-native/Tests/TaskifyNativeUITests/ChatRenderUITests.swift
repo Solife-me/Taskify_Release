@@ -27,6 +27,44 @@ final class ChatRenderUITests: XCTestCase {
 }
 
 extension ChatRenderUITests {
+    func testLongMessageExpandsAndCollapsesInline() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_INITIAL_TAB"] = "chat"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_VARIABLE_HEIGHTS"] = "1"
+        // Message 42 has twelve formatted paragraphs followed by one short message.
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_COUNT"] = "43"
+        app.launch()
+        openReceiveTestThread(in: app)
+
+        let newest = app.staticTexts["Newest fixture message"].firstMatch
+        XCTAssertTrue(newest.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let previews = app.buttons.matching(identifier: "Show more")
+        XCTAssertTrue(previews.firstMatch.waitForExistence(timeout: 5))
+        let more = try XCTUnwrap(previews.allElementsBoundByIndex.last)
+        XCTAssertTrue(more.isHittable)
+        XCTAssertLessThan(more.frame.maxY, newest.frame.minY)
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "Long message preview"
+        preview.lifetime = .keepAlways
+        add(preview)
+        more.tap()
+
+        let less = app.buttons["Show less"].firstMatch
+        XCTAssertTrue(less.waitForExistence(timeout: 5))
+        add(XCTAttachment(screenshot: app.screenshot()))
+        XCTAssertFalse(newest.isHittable)
+        for _ in 0..<8 {
+            if less.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(less.isHittable)
+        less.tap()
+        XCTAssertTrue(newest.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(try XCTUnwrap(previews.allElementsBoundByIndex.last).isHittable)
+    }
+
     func testHermesCommandApprovalButtonsSendDecisionAndCloseThePrompt() {
         let app = XCUIApplication()
         app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"

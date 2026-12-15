@@ -208,6 +208,11 @@ concurrent recipient delivery with delayed acknowledgements and sender-copy reco
 restarts. See the
 [chat latency audit](../audits/chat-latency-2026-12-11.md) for measurements and remaining device coverage.
 
+## Native Chat Preview Coverage
+
+`ChatRenderUITests` checks that a long formatted reply opens as a preview, expands in the
+conversation, and folds back up with the next short message visible.
+
 ## Definition of Done
 
 A milestone is complete when:

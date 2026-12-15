@@ -908,6 +908,8 @@ final class ScrollPerformanceUITests: XCTestCase {
 
     func testVariableHeightArrivalsStayVisibleWithLongHistory() throws {
         let app = chatFixtureApplication()
+        // Decrypt incoming fixtures with the same test identity as ChatRenderUITests.
+        app.launchEnvironment["TASKIFY_UI_TEST_ACCOUNT_SYNC"] = "1"
         app.launchEnvironment["TASKIFY_UI_TEST_CHAT_COUNT"] = "400"
         app.launchEnvironment["TASKIFY_UI_TEST_CHAT_VARIABLE_HEIGHTS"] = "1"
         app.launchEnvironment["TASKIFY_UI_TEST_CHAT_ARRIVALS"] = "1"
