@@ -498,6 +498,14 @@ final class VoiceDictationClientParsingTests: XCTestCase {
         XCTAssertEqual(tasks.map(\.title), ["Real task"])
     }
 
+    func testParseFinalTasksDropsEmptyDueDateSoPreviewCannotSilentlyAcceptIt() {
+        let json = #"{"tasks":[{"title":"Call Sam","dueISO":""},{"title":"Email Alex"}]}"#
+        let tasks = VoiceDictationClient.parseFinalTasks(from: Data(json.utf8))
+
+        XCTAssertEqual(tasks.map(\.title), ["Email Alex"])
+        XCTAssertNil(tasks.first?.dueISO)
+    }
+
     func testCandidatesEncodeWithTheWorkersFieldNames() throws {
         let candidate = VoiceTaskCandidate(
             id: "c1",

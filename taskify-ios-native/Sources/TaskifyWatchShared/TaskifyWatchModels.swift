@@ -699,11 +699,19 @@ public struct TaskifyWatchVoicePreview: Codable, Equatable, Sendable {
     public let requestID: String
     public let transcript: String
     public let tasks: [TaskifyWatchVoiceDraft]
+    /// Set when the model returned no tasks and the titles were recovered on-device.
+    public let recoveryNotice: String?
 
-    public init(requestID: String, transcript: String, tasks: [TaskifyWatchVoiceDraft]) {
+    public init(
+        requestID: String,
+        transcript: String,
+        tasks: [TaskifyWatchVoiceDraft],
+        recoveryNotice: String? = nil
+    ) {
         self.requestID = requestID
         self.transcript = transcript
         self.tasks = tasks
+        self.recoveryNotice = recoveryNotice
     }
 }
 

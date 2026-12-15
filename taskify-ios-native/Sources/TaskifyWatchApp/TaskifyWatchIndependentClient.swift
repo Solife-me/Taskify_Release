@@ -12,6 +12,10 @@ enum TaskifyWatchIndependentError: LocalizedError {
     case serviceUnavailable
     case relayUnavailable
     case invalidResponse
+    case voiceQuotaExceeded(retryAfter: Int?)
+    case voiceUnavailable
+    case voiceInvalidResponse
+    case voiceNoTasks
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +23,12 @@ enum TaskifyWatchIndependentError: LocalizedError {
         case .serviceUnavailable: "Taskify's Watch service is unavailable right now."
         case .relayUnavailable: "No configured Nostr relay accepted the Watch update yet."
         case .invalidResponse: "Taskify received an invalid Watch sync response."
+        case .voiceQuotaExceeded(let retryAfter):
+            retryAfter.map { "Voice limit reached. Try again in about \(($0 + 59) / 60) minutes." }
+                ?? "Voice limit reached. Try again later."
+        case .voiceUnavailable: "Voice is unavailable right now. Your words are still here to retry."
+        case .voiceInvalidResponse: "Taskify couldn't read the voice result. Your words are still here to retry."
+        case .voiceNoTasks: "No clear tasks found. Try saying what you need to do, such as 'I need to call Sam'."
         }
     }
 }
@@ -671,23 +681,33 @@ struct TaskifyWatchIndependentClient: Sendable {
         let requestID = UUID().uuidString
         let referenceDate = Date()
         let referenceTimeZone = TimeZone.current
-        let candidateTasks = try await extractVoice(
+        let candidates = try await extractVoice(
             transcript: transcript,
             profile: profile,
             privateKey: privateKey
         )
-        let tasks = await finalizeVoice(
-            candidates: candidateTasks,
-            boardID: boardID,
-            boards: boards,
-            profile: profile,
-            privateKey: privateKey,
-            now: referenceDate,
-            timeZone: referenceTimeZone
-        )
-        let final = tasks.isEmpty
-            ? [VoiceFinalWire(title: transcript, dueISO: nil, notes: nil, subtasks: nil, priority: nil)]
-            : tasks
+        let final: [VoiceFinalWire]
+        let recoveryNotice: String?
+        if candidates.isEmpty {
+            // A valid empty extraction is not an instruction to save the transcript verbatim.
+            // Recover only recognizable task-like phrases, for explicit review without dates.
+            let recovered = TaskifyVoiceRecovery.taskTitles(from: transcript)
+            guard !recovered.isEmpty else { throw TaskifyWatchIndependentError.voiceNoTasks }
+            final = recovered.map { VoiceFinalWire(title: $0, boardId: boardID) }
+            recoveryNotice = "On-device preview only. Dates, reminders and destinations were not interpreted."
+        } else {
+            final = try await finalizeVoice(
+                candidates: candidates,
+                boardID: boardID,
+                boards: boards,
+                profile: profile,
+                privateKey: privateKey,
+                now: referenceDate,
+                timeZone: referenceTimeZone
+            )
+            recoveryNotice = nil
+        }
+        guard !final.isEmpty else { throw TaskifyWatchIndependentError.voiceInvalidResponse }
         return TaskifyWatchVoicePreview(
             requestID: requestID,
             transcript: transcript,
@@ -705,7 +725,8 @@ struct TaskifyWatchIndependentClient: Sendable {
                     columnId: task.columnId,
                     recurrence: task.recurrence
                 )
-            }
+            },
+            recoveryNotice: recoveryNotice
         )
     }
 
@@ -720,25 +741,29 @@ struct TaskifyWatchIndependentClient: Sendable {
             let candidates: [VoiceCandidateWire]
             let sessionDurationSeconds: Int
         }
-        struct Reply: Decodable { let operations: [VoiceOperationWire]? }
 
         let body = Body(
             npub: profile.publicKeyNpub,
             transcript: transcript,
             candidates: [],
+            // The Worker enforces a metered daily duration. Estimate a long, unpunctuated
+            // recording conservatively; wall-clock time would include network waiting.
             sessionDurationSeconds: max(1, transcript.split(whereSeparator: \.isWhitespace).count / 2)
         )
-        let reply: Reply = try await authenticatedPost(
+        let data = try await voicePOST(
             path: "api/voice/extract",
             body: body,
             profile: profile,
-            privateKey: privateKey,
-            acceptsRateLimitBody: true
+            privateKey: privateKey
         )
-        let candidates = (reply.operations ?? []).compactMap { operation -> VoiceCandidateWire? in
-            guard operation.type == "create_task" else { return nil }
+        // An explicit empty list is a valid model result. Error envelopes, a missing
+        // operations key, and malformed edits are not. The Worker only emits create_task.
+        guard let operations = try? JSONDecoder().decode(VoiceExtractEnvelope.self, from: data).operations,
+              operations.allSatisfy(\.isValid) else {
+            throw TaskifyWatchIndependentError.voiceInvalidResponse
+        }
+        return operations.map { operation in
             let title = (operation.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else { return nil }
             return VoiceCandidateWire(
                 id: UUID().uuidString,
                 title: title,
@@ -751,9 +776,6 @@ struct TaskifyWatchIndependentClient: Sendable {
                 status: "confirmed"
             )
         }
-        return candidates.isEmpty
-            ? [VoiceCandidateWire(id: UUID().uuidString, title: transcript, status: "confirmed")]
-            : candidates
     }
 
     private func finalizeVoice(
@@ -764,7 +786,7 @@ struct TaskifyWatchIndependentClient: Sendable {
         privateKey: Data,
         now: Date,
         timeZone: TimeZone
-    ) async -> [VoiceFinalWire] {
+    ) async throws -> [VoiceFinalWire] {
         struct Body: Encodable {
             let npub: String
             let candidates: [VoiceCandidateWire]
@@ -774,7 +796,6 @@ struct TaskifyWatchIndependentClient: Sendable {
             let referenceTimeZone: String
             let referenceOffsetMinutes: Int
         }
-        struct Reply: Decodable { let tasks: [VoiceFinalWire]? }
         let body = Body(
             npub: profile.publicKeyNpub,
             candidates: candidates,
@@ -784,19 +805,63 @@ struct TaskifyWatchIndependentClient: Sendable {
             referenceTimeZone: timeZone.identifier,
             referenceOffsetMinutes: -timeZone.secondsFromGMT(for: now) / 60
         )
-        guard let reply: Reply = try? await authenticatedPost(
+        let data = try await voicePOST(
             path: "api/voice/finalize",
             body: body,
             profile: profile,
             privateKey: privateKey
-        ) else {
-            return candidates.map {
-                VoiceFinalWire(title: $0.title, dueISO: nil, notes: nil, subtasks: $0.subtasks, priority: nil)
-            }
+        )
+        guard let tasks = try? JSONDecoder().decode(VoiceFinalEnvelope.self, from: data).tasks,
+              tasks.count == candidates.count,
+              zip(tasks, candidates).allSatisfy({ task, _ in
+                  !task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      && task.dueISO?.isEmpty != true
+              }) else {
+            throw TaskifyWatchIndependentError.voiceInvalidResponse
         }
-        return (reply.tasks ?? []).filter {
-            !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return tasks
+    }
+
+    /// Voice has a bounded provider fallback chain and its own user-facing error states.
+    /// In particular, keep a signed-in Watch user's quota or model failure distinct from
+    /// a generic transport outage so the review screen can offer a retry with the transcript.
+    private func voicePOST<Body: Encodable>(
+        path: String,
+        body: Body,
+        profile: TaskifyWatchIndependentProfile,
+        privateKey: Data
+    ) async throws -> Data {
+        let data = try encoded(body)
+        let url = fallbackBaseURL.appendingPathComponent(path)
+        let authentication = try TaskifyWatchNostrCrypto.requestAuthentication(
+            privateKey: privateKey,
+            publicKeyHex: profile.publicKeyHex,
+            method: "POST",
+            url: url,
+            body: data
+        )
+        // Voice can try several providers; allow the Worker's bounded fallback chain to finish.
+        var request = URLRequest(url: url, timeoutInterval: 60)
+        request.httpMethod = "POST"
+        request.httpBody = data
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        for (name, value) in authentication.headers {
+            request.setValue(value, forHTTPHeaderField: name)
         }
+        let (responseData, rawResponse) = try await session.data(for: request)
+        guard let response = rawResponse as? HTTPURLResponse else {
+            throw TaskifyWatchIndependentError.invalidResponse
+        }
+        if response.statusCode == 429 {
+            throw TaskifyWatchIndependentError.voiceQuotaExceeded(
+                retryAfter: response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+            )
+        }
+        guard (200..<300).contains(response.statusCode) else {
+            throw TaskifyWatchIndependentError.voiceUnavailable
+        }
+        return responseData
     }
 
     private func authenticatedPost<Body: Encodable, Reply: Decodable>(
@@ -804,7 +869,6 @@ struct TaskifyWatchIndependentClient: Sendable {
         body: Body,
         profile: TaskifyWatchIndependentProfile,
         privateKey: Data,
-        acceptsRateLimitBody: Bool = false,
         acceptsRelayFailureBody: Bool = false
     ) async throws -> Reply {
         let data = try encoded(body)
@@ -816,9 +880,7 @@ struct TaskifyWatchIndependentClient: Sendable {
             url: url,
             body: data
         )
-        // Voice can try several providers; allow the Worker's bounded fallback chain to finish.
-        let timeout: TimeInterval = path.hasPrefix("api/voice/") ? 60 : 15
-        var request = URLRequest(url: url, timeoutInterval: timeout)
+        var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = "POST"
         request.httpBody = data
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -826,19 +888,16 @@ struct TaskifyWatchIndependentClient: Sendable {
         for (name, value) in authentication.headers {
             request.setValue(value, forHTTPHeaderField: name)
         }
-        return try await response(for: request, acceptsRateLimitBody: acceptsRateLimitBody,
-            acceptsRelayFailureBody: acceptsRelayFailureBody)
+        return try await response(for: request, acceptsRelayFailureBody: acceptsRelayFailureBody)
     }
 
     private func response<Reply: Decodable>(
         for request: URLRequest,
-        acceptsRateLimitBody: Bool = false,
         acceptsRelayFailureBody: Bool = false
     ) async throws -> Reply {
         let (data, rawResponse) = try await session.data(for: request)
         guard let response = rawResponse as? HTTPURLResponse,
               (200..<300).contains(response.statusCode)
-                || (acceptsRateLimitBody && response.statusCode == 429)
                 || (acceptsRelayFailureBody && response.statusCode == 502) else {
             throw TaskifyWatchIndependentError.serviceUnavailable
         }
@@ -904,6 +963,14 @@ private struct VoiceCandidateWire: Codable, Sendable {
     }
 }
 
+private struct VoiceExtractEnvelope: Decodable, Sendable {
+    let operations: [VoiceOperationWire]
+}
+
+private struct VoiceFinalEnvelope: Decodable, Sendable {
+    let tasks: [VoiceFinalWire]
+}
+
 private struct VoiceOperationWire: Decodable, Sendable {
     let type: String
     let title: String?
@@ -913,6 +980,12 @@ private struct VoiceOperationWire: Decodable, Sendable {
     let recurrenceText: String?
     let boardId: String?
     let subtasks: [String]?
+
+    /// Reject an invalid task instead of silently dropping it from the preview.
+    var isValid: Bool {
+        guard type == "create_task" else { return false }
+        return !(title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 private struct VoiceFinalWire: Codable, Sendable {

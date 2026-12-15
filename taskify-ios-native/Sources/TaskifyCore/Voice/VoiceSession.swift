@@ -282,38 +282,6 @@ public struct VoiceSessionState: Equatable, Sendable {
 /// Keep spoken timing in the title. Only the model resolves dates, reminders and routing.
 public extension VoiceSessionState {
     func localTaskSuggestions() -> [VoiceFinalTask] {
-        let text = combinedTranscript()
-        // Avoid undoing a spoken cancellation when we cannot interpret its target.
-        guard text.range(of: #"\b(scratch that|never mind|nevermind|cancel that|forget (it|that))\b"#,
-                         options: [.regularExpression, .caseInsensitive]) == nil else { return [] }
-
-        // Dictation often has no sentence punctuation. Mark explicit requests and the
-        // end of common passive chores so adjacent subjects stay with their own verbs.
-        let request = #"(?i)\b(?:and\s+)?(?:then\s+)?(?:(?:i|we)\s+(?:also\s+)?(?:need|have)\s+to|remind me to)\s+"#
-        let passive = #"(?i)\b((?:needs?\s+)?to\s+be\s+[\p{L}']+(?:\s+(?:up|away|out|off|down|inside|outside|in place))?)\b"#
-        let lines = text
-            .replacingOccurrences(of: request, with: "\n>", options: .regularExpression)
-            .replacingOccurrences(of: passive, with: "$1\n", options: .regularExpression)
-            .components(separatedBy: .newlines)
-
-        var seen: Set<String> = []
-        var tasks: [VoiceFinalTask] = []
-        for line in lines {
-            var title = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if title.hasPrefix(">") {
-                title.removeFirst()
-            } else if title.range(of: passive, options: .regularExpression) != nil {
-                title = title.replacingOccurrences(
-                    of: #"(?i)^.*\bstart (?:talking|recording)\s+|^(?:and |then )+"#,
-                    with: "", options: .regularExpression
-                )
-            } else {
-                continue
-            }
-            title = title.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?:;"))
-            guard !title.isEmpty, title.count <= 300, seen.insert(title.lowercased()).inserted else { continue }
-            tasks.append(VoiceFinalTask(title: title))
-        }
-        return tasks
+        TaskifyVoiceRecovery.taskTitles(from: combinedTranscript()).map { VoiceFinalTask(title: $0) }
     }
 }

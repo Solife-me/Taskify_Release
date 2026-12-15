@@ -801,7 +801,8 @@ final class TaskifyWatchDataTests: XCTestCase {
         let preview = TaskifyWatchVoicePreview(
             requestID: previewRequest.id,
             transcript: previewRequest.transcript,
-            tasks: [voiceDraft]
+            tasks: [voiceDraft],
+            recoveryNotice: "On-device preview only. Dates, reminders and destinations were not interpreted."
         )
         XCTAssertEqual(
             try TaskifyWatchTransfer.decodeVoicePreviewRequest(
@@ -813,6 +814,10 @@ final class TaskifyWatchDataTests: XCTestCase {
             try TaskifyWatchTransfer.decodeVoicePreview(TaskifyWatchTransfer.encode(preview)),
             preview
         )
+        let legacyPreviewData = Data(#"{"requestID":"legacy","transcript":"Call Sam","tasks":[{"id":"draft","title":"Call Sam"}]}"#.utf8)
+        let legacyPreview = try TaskifyWatchTransfer.decodeVoicePreview(legacyPreviewData)
+        XCTAssertNil(legacyPreview.recoveryNotice)
+        XCTAssertEqual(legacyPreview.tasks.map(\.title), ["Call Sam"])
         XCTAssertThrowsError(
             try TaskifyWatchTransfer.decodeVoicePreviewRequest(TaskifyWatchTransfer.encode(voice))
         )

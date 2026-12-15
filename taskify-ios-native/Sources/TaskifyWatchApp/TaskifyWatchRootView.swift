@@ -376,6 +376,11 @@ private struct TaskifyWatchQuickAddSheet: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                         } else if let voicePreview {
+                            if let notice = voicePreview.recoveryNotice {
+                                Label(notice, systemImage: "info.circle")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
                             ForEach(voicePreview.tasks) { task in
                                 TaskifyWatchVoiceDraftRow(task: task, defaultBoardID: effectiveBoardID)
                             }

@@ -336,6 +336,9 @@ struct VoiceDictationSheet: View {
                 showLocalSuggestions(reason: session.quotaExhausted ? "" : "AI found no tasks.")
                 return
             }
+            if session.quotaExhausted && candidates.isEmpty {
+                throw VoiceDictationError.quotaExceeded
+            }
             let finalTasks = try await client.finalizeForPreview(
                 identity: identity, candidates: candidates, boardID: defaultBoardID,
                 boards: model.voiceBoardContexts(), now: referenceDate
@@ -366,7 +369,7 @@ struct VoiceDictationSheet: View {
         usedLocalSuggestions = true
         let tasks = session.localTaskSuggestions()
         guard !tasks.isEmpty else {
-            statusMessage = reason.isEmpty ? nil : reason
+            statusMessage = reason.isEmpty ? "Taskify couldn't find a task. Your transcript is still here." : reason
             return
         }
         showPreview(tasks)

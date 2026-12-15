@@ -1103,8 +1103,15 @@ final class TaskifyWatchAppModel: NSObject {
                     privateKey: privateKey
                 )
             } catch {
-                // A reachable iPhone remains a seamless fallback while the Watch service or its
-                // network route is temporarily unavailable.
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                // A reachable iPhone can still interpret the same retained transcript. When
+                // it is unavailable, surface the original service/quota error, not a generic
+                // connectivity message that hides what actually failed.
+                guard WCSession.isSupported(),
+                      WCSession.default.activationState == .activated,
+                      WCSession.default.isReachable else {
+                    throw error
+                }
             }
         }
         guard WCSession.isSupported(),

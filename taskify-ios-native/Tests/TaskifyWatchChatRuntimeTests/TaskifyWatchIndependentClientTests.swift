@@ -7,18 +7,28 @@ private final class WatchIndependentTransport: URLProtocol {
     private static let lock = NSLock()
     private static var capturedURLs: [URL] = []
     private static var responder: ((URLRequest) -> Data)?
+    private static var httpResponder: ((URLRequest) -> (status: Int, headers: [String: String], data: Data))?
 
     static func reset() {
         lock.lock()
         defer { lock.unlock() }
         capturedURLs = []
         responder = nil
+        httpResponder = nil
     }
 
     static func respond(_ response: @escaping (URLRequest) -> Data) {
         lock.lock()
         defer { lock.unlock() }
         responder = response
+    }
+
+    static func respondHTTP(
+        _ response: @escaping (URLRequest) -> (status: Int, headers: [String: String], data: Data)
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        httpResponder = response
     }
 
     static var urls: [URL] {
@@ -36,7 +46,17 @@ private final class WatchIndependentTransport: URLProtocol {
         Self.lock.lock()
         Self.capturedURLs.append(url)
         let responder = Self.responder
+        let httpResponder = Self.httpResponder
         Self.lock.unlock()
+
+        if let response = httpResponder?(request) {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(
+                url: url, statusCode: response.status, httpVersion: nil, headerFields: response.headers
+            )!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: response.data)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
 
         let isWorker = url.host == "taskify.solife.me"
         let status = isWorker || responder != nil ? 200 : 503
@@ -232,5 +252,189 @@ final class TaskifyWatchIndependentClientTests: XCTestCase {
             WatchIndependentTransport.urls.map(\.absoluteString),
             ["https://relay.example/v1/watch/task-events/publish"]
         )
+    }
+
+    // MARK: - Independent Watch voice
+
+    private enum ExpectedVoiceFailure {
+        case quota(Int?)
+        case unavailable
+        case invalidResponse
+        case noTasks
+    }
+
+    private func assertVoiceFailure(
+        _ expected: ExpectedVoiceFailure,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ operation: () async throws -> TaskifyWatchVoicePreview
+    ) async {
+        do {
+            _ = try await operation()
+            XCTFail("Expected voice interpretation to fail", file: file, line: line)
+        } catch let error as TaskifyWatchIndependentError {
+            switch (expected, error) {
+            case (.quota(let expectedRetry), .voiceQuotaExceeded(let actualRetry)):
+                XCTAssertEqual(actualRetry, expectedRetry, file: file, line: line)
+            case (.unavailable, .voiceUnavailable), (.invalidResponse, .voiceInvalidResponse),
+                 (.noTasks, .voiceNoTasks):
+                break
+            default:
+                XCTFail("Unexpected voice error: \(error)", file: file, line: line)
+            }
+        } catch {
+            XCTFail("Unexpected non-voice error: \(error)", file: file, line: line)
+        }
+    }
+
+    private func interpret(
+        _ transcript: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws -> TaskifyWatchVoicePreview {
+        let client = TaskifyWatchIndependentClient(session: session())
+        return try await client.interpretVoice(
+            transcript: transcript,
+            boardID: "board",
+            boards: [],
+            profile: try profile(),
+            privateKey: privateKey
+        )
+    }
+
+    private func respondToVoice(
+        extract: (status: Int, headers: [String: String], data: Data) = (
+            200, [:], Data(#"{"operations":[]}"#.utf8)
+        ),
+        finalize: (status: Int, headers: [String: String], data: Data) = (
+            200, [:], Data(#"{"tasks":[]}"#.utf8)
+        )
+    ) {
+        WatchIndependentTransport.respondHTTP { request in
+            request.url?.path.hasSuffix("/finalize") == true ? finalize : extract
+        }
+    }
+
+    private func createTaskResponse(_ count: Int) -> Data {
+        let operations = (1...count).map { number in
+            #"{"type":"create_task","title":"Task \#(number)"}"#
+        }.joined(separator: ",")
+        return Data(#"{"operations":[\#(operations)]}"#.utf8)
+    }
+
+    func testVoiceCallsCloudWorkerForExtractionAndFinalization() async throws {
+        respondToVoice(
+            extract: (200, [:], createTaskResponse(1)),
+            finalize: (200, [:], Data(#"{"tasks":[{"title":"Call Sam","dueISO":"2026-12-16T18:00:00.000Z","boardId":"board","priority":2}]}"#.utf8))
+        )
+
+        let preview = try await interpret("Call Sam tomorrow")
+
+        XCTAssertEqual(
+            WatchIndependentTransport.urls.map(\.path),
+            ["/api/voice/extract", "/api/voice/finalize"]
+        )
+        XCTAssertTrue(WatchIndependentTransport.urls.allSatisfy { $0.host == "taskify.solife.me" })
+        XCTAssertNil(preview.recoveryNotice)
+        XCTAssertEqual(preview.tasks.map(\.title), ["Call Sam"])
+        XCTAssertEqual(preview.tasks.first?.dueISO, "2026-12-16T18:00:00.000Z")
+        XCTAssertEqual(preview.tasks.first?.boardId, "board")
+        XCTAssertNotEqual(preview.tasks.map(\.title), [preview.transcript])
+    }
+
+    func testEmptyExtractionReturnsRecoveredDraftWithNoticeWithoutFinalizing() async throws {
+        respondToVoice()
+        let transcript = "Just let me know when you're done with that Start talking Chessboard needs to be set up outside toys need to be put away Porch needs to be blowed off"
+
+        let preview = try await interpret(transcript)
+
+        XCTAssertEqual(WatchIndependentTransport.urls.map(\.path), ["/api/voice/extract"])
+        XCTAssertEqual(preview.transcript, transcript)
+        XCTAssertEqual(preview.tasks.map(\.title), [
+            "Chessboard needs to be set up", "outside toys need to be put away", "Porch needs to be blowed off"
+        ])
+        XCTAssertTrue(preview.tasks.allSatisfy {
+            $0.dueISO == nil && $0.reminderTime == nil && $0.reminderMinutesBeforeDue == nil
+                && $0.recurrence == nil && ($0.subtasks ?? []).isEmpty && $0.notes == nil
+        })
+        XCTAssertEqual(preview.recoveryNotice, "On-device preview only. Dates, reminders and destinations were not interpreted.")
+    }
+
+    func testEmptyExtractionWithoutRecoverableTasksNeverReturnsTranscriptAsTask() async throws {
+        respondToVoice()
+
+        await assertVoiceFailure(.noTasks) {
+            try await self.interpret("Can you hear me Just checking the microphone")
+        }
+        XCTAssertEqual(WatchIndependentTransport.urls.map(\.path), ["/api/voice/extract"])
+    }
+
+    func testMalformedOrUnusableExtractionTriesNoFallbackAndReturnsNoDraft() async throws {
+        let payloads = [
+            #"{"error":"voice_unavailable","message":"try again"}"#,
+            #"{}"#,
+            #"{"operations":null}"#,
+            #"not json"#,
+            #"{"operations":[{"type":"create_task","title":"   "}]}"#,
+            #"{"operations":[{"type":"update_task","title":"Rename a task"}]}"#,
+            #"{"operations":[{"type":"create_task"}]}"#,
+        ]
+        for payload in payloads {
+            WatchIndependentTransport.reset()
+            respondToVoice(extract: (200, [:], Data(payload.utf8)))
+            await assertVoiceFailure(.invalidResponse) {
+                try await self.interpret("Call Sam tomorrow")
+            }
+            XCTAssertEqual(WatchIndependentTransport.urls.map(\.path), ["/api/voice/extract"], payload)
+        }
+    }
+
+    func testVoiceHTTPFailuresKeepQuotaAndServiceErrorsDistinct() async throws {
+        WatchIndependentTransport.reset()
+        respondToVoice(extract: (429, ["Retry-After": "120"], Data(#"{"error":"quota_exceeded"}"#.utf8)))
+        await assertVoiceFailure(.quota(120)) { try await self.interpret("Call Sam tomorrow") }
+        XCTAssertEqual(WatchIndependentTransport.urls.map(\.path), ["/api/voice/extract"])
+
+        WatchIndependentTransport.reset()
+        respondToVoice(extract: (429, [:], Data()))
+        await assertVoiceFailure(.quota(nil)) { try await self.interpret("Call Sam tomorrow") }
+        XCTAssertEqual(WatchIndependentTransport.urls.map(\.path), ["/api/voice/extract"])
+
+        WatchIndependentTransport.reset()
+        respondToVoice(extract: (503, [:], Data(#"{"error":"voice_unavailable"}"#.utf8)))
+        await assertVoiceFailure(.unavailable) { try await self.interpret("Call Sam tomorrow") }
+        XCTAssertEqual(WatchIndependentTransport.urls.map(\.path), ["/api/voice/extract"])
+
+        WatchIndependentTransport.reset()
+        respondToVoice(extract: (200, [:], createTaskResponse(1)),
+                       finalize: (503, [:], Data(#"{"error":"voice_unavailable"}"#.utf8)))
+        await assertVoiceFailure(.unavailable) { try await self.interpret("Call Sam tomorrow") }
+        XCTAssertEqual(WatchIndependentTransport.urls.map(\.path), ["/api/voice/extract", "/api/voice/finalize"])
+
+        WatchIndependentTransport.reset()
+        respondToVoice(extract: (200, [:], createTaskResponse(1)),
+                       finalize: (429, ["Retry-After": "60"], Data(#"{"error":"quota_exceeded"}"#.utf8)))
+        await assertVoiceFailure(.quota(60)) { try await self.interpret("Call Sam tomorrow") }
+        XCTAssertEqual(WatchIndependentTransport.urls.map(\.path), ["/api/voice/extract", "/api/voice/finalize"])
+    }
+
+    func testFinalizationRejectsEmptyPartialMalformedAndInvalidTaskLists() async throws {
+        let payloads = [
+            #"{"tasks":[]}"#,
+            #"{"tasks":[{"title":"Only one task"}]}"#,
+            #"{"tasks":[{"title":"First"},{"title":"   "}]}"#,
+            #"{"tasks":[{"title":"First"},{"title":"Second","dueISO":""}]}"#,
+            #"{"error":"voice_unavailable"}"#,
+            #"not json"#,
+        ]
+        for payload in payloads {
+            WatchIndependentTransport.reset()
+            respondToVoice(extract: (200, [:], createTaskResponse(2)),
+                           finalize: (200, [:], Data(payload.utf8)))
+            await assertVoiceFailure(.invalidResponse) {
+                try await self.interpret("Call Sam and email Alex tomorrow")
+            }
+            XCTAssertEqual(WatchIndependentTransport.urls.map(\.path), ["/api/voice/extract", "/api/voice/finalize"], payload)
+        }
     }
 }

@@ -353,11 +353,12 @@ final class TaskifyWatchBridge: NSObject, ObservableObject {
                 throw TaskifyWatchBridgeError.invalidCommand
             }
 
-            let finalTasks = try await finalizedVoiceTasks(
+            let result = try await finalizedVoiceTasks(
                 transcript: transcript,
                 boardID: boardID,
                 using: model
             )
+            let finalTasks = result.tasks
             guard self.model === model, model.identityPublicKey == accountPublicKey else {
                 throw TaskifyWatchBridgeError.receiptMismatch
             }
@@ -382,16 +383,17 @@ final class TaskifyWatchBridge: NSObject, ObservableObject {
     ) async throws -> TaskifyWatchVoicePreview {
         guard let model else { throw TaskifyWatchBridgeError.modelUnavailable }
         let transcript = request.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalTasks = try await finalizedVoiceTasks(
+        let result = try await finalizedVoiceTasks(
             transcript: transcript,
             boardID: request.boardID,
-            using: model
+            using: model,
+            allowsLocalRecovery: true
         )
-        guard !finalTasks.isEmpty else { throw TaskifyWatchBridgeError.invalidCommand }
+        guard !result.tasks.isEmpty else { throw TaskifyWatchBridgeError.invalidCommand }
         return TaskifyWatchVoicePreview(
             requestID: request.id,
             transcript: transcript,
-            tasks: finalTasks.enumerated().map { index, task in
+            tasks: result.tasks.enumerated().map { index, task in
                 TaskifyWatchVoiceDraft(
                     id: "\(request.id)-\(index)",
                     title: task.title,
@@ -405,16 +407,25 @@ final class TaskifyWatchBridge: NSObject, ObservableObject {
                     columnId: task.columnId,
                     recurrence: task.recurrence
                 )
-            }
+            },
+            recoveryNotice: result.recoveryNotice
         )
     }
 
+    private struct BridgeVoiceResult {
+        let tasks: [VoiceFinalTask]
+        let recoveryNotice: String?
+    }
+
+    /// The legacy auto-save command has no approval screen, so it never accepts unverified
+    /// local recovery drafts. The review path can show those undated suggestions explicitly.
     @MainActor
     private func finalizedVoiceTasks(
         transcript: String,
         boardID: String,
-        using model: AppModel
-    ) async throws -> [VoiceFinalTask] {
+        using model: AppModel,
+        allowsLocalRecovery: Bool = false
+    ) async throws -> BridgeVoiceResult {
         guard !transcript.isEmpty,
               let identity = try? KeychainIdentityStore().load() else {
             throw TaskifyWatchBridgeError.invalidCommand
@@ -429,18 +440,31 @@ final class TaskifyWatchBridge: NSObject, ObservableObject {
                 transcript.split(whereSeparator: { $0.isWhitespace }).count / 2
             )
         )
+        guard !(extraction.quotaExhausted && extraction.operations.isEmpty) else {
+            throw VoiceDictationError.quotaExceeded
+        }
         var voiceSession = VoiceSessionState()
         voiceSession.commitTranscript(transcript)
         voiceSession.apply(extraction.operations)
-        let candidates = voiceSession.confirmedCandidates.isEmpty
-            ? [VoiceTaskCandidate(title: transcript)]
-            : voiceSession.confirmedCandidates
-        return await client.finalize(
+        let candidates = voiceSession.confirmedCandidates
+        if candidates.isEmpty {
+            guard allowsLocalRecovery else {
+                throw TaskifyWatchBridgeError.invalidCommand
+            }
+            let titles = TaskifyVoiceRecovery.taskTitles(from: transcript)
+            guard !titles.isEmpty else { throw VoiceDictationError.invalidResponse }
+            return BridgeVoiceResult(
+                tasks: titles.map { VoiceFinalTask(title: $0, boardId: boardID) },
+                recoveryNotice: "On-device preview only. Dates, reminders and destinations were not interpreted."
+            )
+        }
+        let finalTasks = try await client.finalizeForPreview(
             identity: identity,
             candidates: candidates,
             boardID: boardID,
             boards: model.voiceBoardContexts()
         )
+        return BridgeVoiceResult(tasks: finalTasks, recoveryNotice: nil)
     }
 
     private func recordAcknowledgement(_ commandID: String) {

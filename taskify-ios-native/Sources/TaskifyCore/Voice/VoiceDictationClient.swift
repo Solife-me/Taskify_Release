@@ -210,6 +210,7 @@ public struct VoiceDictationClient: Sendable {
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else { return [] }
         return (envelope.tasks ?? []).filter {
             !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && $0.dueISO?.isEmpty != true
         }
     }
 
