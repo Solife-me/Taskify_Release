@@ -120,6 +120,42 @@ public enum NostrProfileContract {
     }
 }
 
+/// The last verified kind:0 event for this account. Keeping the signed event preserves fields
+/// written by other Nostr clients and lets My Card render before the next relay lookup finishes.
+public enum NostrOwnProfileStore {
+    private static func key(_ publicKey: String) -> String {
+        "taskify.profile.event.v1.\(publicKey.lowercased())"
+    }
+
+    public static func load(
+        publicKey: String,
+        defaults: UserDefaults = .standard
+    ) -> (event: NostrEvent, profile: NostrContactProfile)? {
+        let account = publicKey.lowercased()
+        guard let data = defaults.data(forKey: key(account)),
+              let event = try? JSONDecoder().decode(NostrEvent.self, from: data),
+              event.kind == NostrProfileContract.eventKind,
+              event.publicKey.lowercased() == account,
+              let profile = NostrContactProfile.decode(event: event) else { return nil }
+        return (event, profile)
+    }
+
+    public static func save(
+        _ event: NostrEvent,
+        for publicKey: String,
+        defaults: UserDefaults = .standard
+    ) throws {
+        let account = publicKey.lowercased()
+        guard event.kind == NostrProfileContract.eventKind,
+              event.publicKey.lowercased() == account,
+              NostrContactProfile.decode(event: event) != nil else { return }
+        if let current = load(publicKey: account, defaults: defaults)?.event,
+           (event.createdAt, event.id) < (current.createdAt, current.id) { return }
+        let data = try JSONEncoder().encode(event)
+        defaults.set(data, forKey: key(account))
+    }
+}
+
 public enum NostrProfileError: LocalizedError, Equatable {
     case invalidContent
     case invalidPayload

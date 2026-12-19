@@ -130,6 +130,45 @@ final class NostrSyncAuditTests: XCTestCase {
         await fulfillment(of: [delivered], timeout: 2)
     }
 
+    func testColdBoardHistoryRecoveryIncludesCalendarEvents() async throws {
+        let board = Board(id: "audit-board", name: "Audit", relayURLs: [relayURL])
+        let (engine, relay) = await setupEngine(board: board)
+        let subValue = await relay.lastBoardFilter()
+        let sub = try XCTUnwrap(subValue)
+        let calendarEvent = TaskifyEvent(
+            id: "calendar-event", boardID: board.id, title: "Shared event", schedule: .time,
+            startISO: "2026-07-27T14:00:00.000Z", endISO: "2026-07-27T15:00:00.000Z",
+            canonicalAddress: "", viewAddress: "",
+            eventKey: Data(repeating: 6, count: 32).base64EncodedString(), inviteToken: "",
+            rsvpStatus: .accepted
+        )
+        let pair = try TaskifyCalendarEventCodec.eventPair(
+            event: calendarEvent, board: board, createdAt: 1_700_000_000
+        )
+        let taskEvent = try TaskEventCodec.taskEvent(
+            task: TaskItem(id: "task", boardID: board.id, title: "Task"),
+            board: board, createdAt: 1_700_000_001
+        )
+        await relay.seedTaskHistory([pair.canonical, taskEvent])
+        let delivered = expectation(description: "backfill includes the calendar event")
+        let listener = Task {
+            for await update in engine.updates() {
+                if case .batch(_, let events) = update,
+                   events.contains(where: { $0.event.id == calendarEvent.id }) {
+                    delivered.fulfill()
+                    return
+                }
+            }
+        }
+        defer { listener.cancel() }
+
+        await engine.handle(.endOfStoredEvents(subscriptionID: sub.id), from: relayURL)
+        await fulfillment(of: [delivered], timeout: 2)
+        let filterValue = await relay.lastRequestFilter()
+        let filter = try XCTUnwrap(filterValue)
+        XCTAssertTrue(filter.kinds.contains(TaskifyCalendarEventCodec.canonicalEventKind))
+    }
+
     func testMissingEOSEDoesNotHoldBoardUpdatesIndefinitely() async throws {
         let board = Board(id: "audit-board", name: "Audit", relayURLs: [relayURL])
         let (engine, relay) = await setupEngine(board: board)

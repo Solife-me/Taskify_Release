@@ -123,6 +123,40 @@ final class NostrProfileTests: XCTestCase {
         XCTAssertEqual(event.content, "")
     }
 
+    func testVerifiedOwnProfileSurvivesStoreReload() throws {
+        let suiteName = "NostrProfileTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let identity = try identity()
+        let event = try NostrProfileContract.event(
+            draft: NostrProfileDraft(username: "brother", displayName: "Brother"),
+            previousContent: nil,
+            identity: identity,
+            createdAt: 100
+        )
+
+        try NostrOwnProfileStore.save(event, for: identity.publicKeyHex, defaults: defaults)
+        let restored = try XCTUnwrap(NostrOwnProfileStore.load(
+            publicKey: identity.publicKeyHex,
+            defaults: defaults
+        ))
+
+        XCTAssertEqual(restored.event.id, event.id)
+        XCTAssertEqual(restored.profile.displayName, "Brother")
+        XCTAssertNil(NostrOwnProfileStore.load(
+            publicKey: String(repeating: "f", count: 64),
+            defaults: defaults
+        ))
+
+        var tampered = event
+        tampered.content = #"{"name":"someone-else"}"#
+        try NostrOwnProfileStore.save(tampered, for: identity.publicKeyHex, defaults: defaults)
+        XCTAssertEqual(NostrOwnProfileStore.load(
+            publicKey: identity.publicKeyHex,
+            defaults: defaults
+        )?.event.id, event.id, "An invalid cached event cannot replace the verified profile")
+    }
+
     func testDecodeNprofileExtractsKeyAndRelayHints() throws {
         let key = try identity().publicKey
         let relays = ["wss://relay.example.com", "wss://other.example.org"]

@@ -80,6 +80,72 @@ final class BoardSubscriptionGroupingTests: XCTestCase {
         }
     }
 
+    func testManualBoardResyncClearsOnlyThatBoardsHistoryCursor() async throws {
+        let all = boards(2)
+        let (engine, relay) = await setupEngine(boards: all)
+        let initial = await relay.subscriptions
+        let group = try XCTUnwrap(initial.first)
+        for (index, board) in all.enumerated() {
+            let event = try TaskEventCodec.taskEvent(
+                task: TaskItem(id: "task-\(index)", boardID: board.id, title: "Task"),
+                board: board,
+                createdAt: Int(Date().timeIntervalSince1970) - index
+            )
+            await engine.handle(.event(subscriptionID: group.id, event: event), from: relayURL)
+        }
+        await engine.handle(.endOfStoredEvents(subscriptionID: group.id), from: relayURL)
+
+        await relay.reset()
+        await engine.retryNow()
+        let resumedRequests = await relay.subscriptions
+        let resumed = try XCTUnwrap(resumedRequests.first)
+        XCTAssertTrue(resumed.boards.allSatisfy { $0.since != nil })
+
+        await relay.reset()
+        await engine.resyncBoardHistory(all[0])
+
+        let replayRequests = await relay.subscriptions
+        let replay = try XCTUnwrap(replayRequests.first)
+        let selectedTag = BoardCrypto.boardTag(for: all[0].effectiveNostrBoardID)
+        let otherTag = BoardCrypto.boardTag(for: all[1].effectiveNostrBoardID)
+        XCTAssertNil(replay.boards.first { $0.boardTag == selectedTag }?.since)
+        XCTAssertNotNil(replay.boards.first { $0.boardTag == otherTag }?.since)
+    }
+
+    func testManualBoardResyncReprocessesPreviouslyDecodedBoardEvents() async throws {
+        let board = boards(1)[0]
+        let (engine, relay) = await setupEngine(boards: [board])
+        let initial = await relay.subscriptions
+        let firstRequest = try XCTUnwrap(initial.first)
+        let event = try TaskEventCodec.taskEvent(
+            task: TaskItem(id: "repair-me", boardID: board.id, title: "Recovered"),
+            board: board,
+            createdAt: Int(Date().timeIntervalSince1970)
+        )
+        let delivered = expectation(description: "manual replay repairs an already-seen event")
+        delivered.expectedFulfillmentCount = 2
+        let listener = Task {
+            for await update in engine.updates() {
+                if case .batch(let tasks, _) = update,
+                   tasks.contains(where: { $0.task.id == "repair-me" }) {
+                    delivered.fulfill()
+                }
+            }
+        }
+        defer { listener.cancel() }
+        await engine.handle(.event(subscriptionID: firstRequest.id, event: event), from: relayURL)
+        await engine.handle(.endOfStoredEvents(subscriptionID: firstRequest.id), from: relayURL)
+
+        await relay.reset()
+        await engine.resyncBoardHistory(board)
+        let replayRequests = await relay.subscriptions
+        let replay = try XCTUnwrap(replayRequests.first)
+        await engine.handle(.event(subscriptionID: replay.id, event: event), from: relayURL)
+        await engine.handle(.endOfStoredEvents(subscriptionID: replay.id), from: relayURL)
+
+        await fulfillment(of: [delivered], timeout: 1)
+    }
+
     func testAnEventOnAnotherGroupsSubscriptionIsIgnored() async throws {
         let all = boards(12)
         let (engine, relay) = await setupEngine(boards: all)

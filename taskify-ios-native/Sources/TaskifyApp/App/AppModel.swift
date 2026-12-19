@@ -567,6 +567,7 @@ final class AppModel {
         reconfigureSync()
         restartContactsAfterRelayChange()
         restartAppStateSyncAfterRelayChange()
+        loadOwnProfileIfNeeded()
         scheduleAccountBackupPublish(immediate: true)
     }
 
@@ -3216,7 +3217,12 @@ final class AppModel {
         }
         let account = identityPublicKey
         guard !account.isEmpty else { return }
-        let relays = TaskifyRelayURL.normalizedList(contactsSyncRelayURLs + appRelayURLs)
+        let relays = TaskifyRelayURL.normalizedList(
+            contactsSyncRelayURLs
+                + (accountBackupLocalEdits.previousAppRelays ?? [])
+                + snapshot.boards.flatMap(\.syncRelayURLs)
+                + TaskifyRelayDefaults.urls
+        )
         guard !relays.isEmpty else { return }
         let previousEventID = ownProfileEventID
         isLoadingOwnProfile = true
@@ -3237,6 +3243,7 @@ final class AppModel {
             ownProfile = profile
             ownProfileEventID = event.id
             ownProfileEventContent = event.content
+            try? NostrOwnProfileStore.save(event, for: account, defaults: accountDefaults)
         }
         ownProfileLoadTask = task
         await task.value
@@ -3293,6 +3300,7 @@ final class AppModel {
         }
         ownProfileEventID = event.id
         ownProfileEventContent = event.content
+        try? NostrOwnProfileStore.save(event, for: identity.publicKeyHex, defaults: accountDefaults)
         ownProfile = NostrContactProfile(
             name: draft.username,
             displayName: draft.displayName,
@@ -4218,13 +4226,13 @@ final class AppModel {
         let respondingRelayCount: Int
     }
 
-    /// Forces fresh subscriptions. Native subscriptions intentionally request the full board
-    /// history, so unlike the PWA there is no persisted cursor to clear first.
+    /// Replays one board from retained history, resetting its in-memory cursor and allowing
+    /// already-decoded events to repair the local snapshot.
     func resyncBoardHistory(boardID: String) async throws {
-        guard snapshot.boards.contains(where: { $0.id == boardID }) else {
+        guard let board = snapshot.boards.first(where: { $0.id == boardID }) else {
             throw CocoaError(.fileNoSuchFile)
         }
-        await syncEngine.retryNow()
+        await syncEngine.resyncBoardHistory(board)
     }
 
     /// Rebuilds one coherent board snapshot and enqueues it as a single outbox batch. The relay
@@ -5180,9 +5188,7 @@ final class AppModel {
                 self.refreshContactsIfNeeded()
                 self.refreshAppStateSyncIfNeeded()
             }
-            if self.ownProfile == nil {
-                self.loadOwnProfileIfNeeded()
-            }
+            self.loadOwnProfileIfNeeded()
             if self.nip17InboxRelayURLs.isEmpty {
                 await self.ensureNIP17InboxRelayPreference()
             }
@@ -5986,6 +5992,14 @@ final class AppModel {
             pendingTaskCreatorProfileKeys.removeAll()
             taskCreatorProfileRequestedAt.removeAll()
             taskCreatorProfiles.removeAll()
+        }
+        if let cached = NostrOwnProfileStore.load(
+            publicKey: identity.publicKeyHex,
+            defaults: accountDefaults
+        ) {
+            ownProfile = cached.profile
+            ownProfileEventID = cached.event.id
+            ownProfileEventContent = cached.event.content
         }
         cachedIdentity = identity
         identityPublicKey = identity.publicKeyHex

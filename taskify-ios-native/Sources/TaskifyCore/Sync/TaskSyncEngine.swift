@@ -724,6 +724,7 @@ public actor TaskSyncEngine {
     // to the app and merged again — N times the work for one change.
     private var deliveredEventIDs: Set<String> = []
     private var deliveredEventIDOrder: [String] = []
+    private var boardTagByDeliveredEventID: [String: String] = [:]
     private var configurationFingerprint: TaskSyncConfigurationFingerprint?
     // Device-local relays the user removed from the sync list. The engine never connects to,
     // publishes to, or waits on them; board relay lists are untouched.
@@ -921,6 +922,7 @@ public actor TaskSyncEngine {
             deliveredSharedInboxEventIDOrder.removeAll()
             deliveredEventIDs.removeAll()
             deliveredEventIDOrder.removeAll()
+            boardTagByDeliveredEventID.removeAll()
         }
         self.inboxPublicKey = normalizedInboxPublicKey
         guard !subscriptionsAreUnchanged else { return }
@@ -1161,6 +1163,32 @@ public actor TaskSyncEngine {
         pendingAuthResubscriptions.removeAll()
         configurationFingerprint = nil
         await emitStatus(state: .stopped)
+    }
+
+    /// Explicit user-requested repair: replay the selected board from its retained beginning.
+    /// Other boards keep their cursors, while this board's decoded-event cache is cleared so a
+    /// replay can repair a snapshot that was saved incompletely.
+    public func resyncBoardHistory(_ board: Board) async {
+        guard let configured = boards.first(where: {
+            $0.id == board.id && $0.effectiveNostrBoardID == board.effectiveNostrBoardID
+        }) else { return }
+        let tag = BoardCrypto.boardTag(for: configured.effectiveNostrBoardID)
+        for relayURL in configured.syncRelayURLs where wantedRelayURLs?.contains(relayURL) == true {
+            let key = boardCursorKey(relayURL: relayURL, boardTag: tag)
+            newestEventCreatedAtBySubscription.removeValue(forKey: key)
+            incompleteHistoryNewest.removeValue(forKey: key)
+            taskHistoryCompletedAt[relayURL]?.removeValue(forKey: TaskHistoryBoard(configured))
+        }
+        let replayIDs = Set(boardTagByDeliveredEventID.compactMap { eventID, boardTag in
+            boardTag == tag ? eventID : nil
+        })
+        deliveredEventIDs.subtract(replayIDs)
+        deliveredEventIDOrder.removeAll { replayIDs.contains($0) }
+        boardTagByDeliveredEventID = boardTagByDeliveredEventID.filter { !replayIDs.contains($0.key) }
+        for eventID in replayIDs { verifiedEventCreatedAt.removeValue(forKey: eventID) }
+        resetTaskHistoryRecovery()
+        flushStartupBatches()
+        await retryNow()
     }
 
     public func retryNow() async {
@@ -2085,6 +2113,9 @@ public actor TaskSyncEngine {
         let eventID = event.id
         guard deliveredEventIDs.insert(eventID).inserted else { return false }
         verifiedEventCreatedAt[eventID] = event.createdAt
+        if let boardTag = event.firstTagValue(named: "b") {
+            boardTagByDeliveredEventID[eventID] = boardTag
+        }
         deliveredEventIDOrder.append(eventID)
         let maximumRememberedEventCount = 5_000
         if deliveredEventIDOrder.count > maximumRememberedEventCount {
@@ -2092,6 +2123,7 @@ public actor TaskSyncEngine {
             for expiredID in deliveredEventIDOrder.prefix(overflow) {
                 deliveredEventIDs.remove(expiredID)
                 verifiedEventCreatedAt.removeValue(forKey: expiredID)
+                boardTagByDeliveredEventID.removeValue(forKey: expiredID)
             }
             deliveredEventIDOrder.removeFirst(overflow)
         }
@@ -2713,8 +2745,13 @@ public actor TaskSyncEngine {
         var upperBound = until
         var limit = pageSize
         while upperBound >= since, !Task.isCancelled {
+            let historyKinds = [
+                TaskEventCodec.boardEventKind,
+                TaskEventCodec.taskEventKind,
+                TaskifyCalendarEventCodec.canonicalEventKind,
+            ]
             let filter = NostrRelayFilter(
-                kinds: [TaskEventCodec.taskEventKind], authors: [author], limit: limit,
+                kinds: historyKinds, authors: [author], limit: limit,
                 since: since, until: upperBound, bTags: [tag]
             )
             guard let result = await requestOnce(
@@ -2725,17 +2762,36 @@ public actor TaskSyncEngine {
                 }) else { return false }
 
             let events = result.events.filter {
-                $0.kind == TaskEventCodec.taskEventKind && $0.publicKey == author &&
+                historyKinds.contains($0.kind) && $0.publicKey == author &&
                     $0.firstTagValue(named: "b") == tag && (since...upperBound).contains($0.createdAt)
             }
             var batch = TaskRelayStartupBatch()
             for event in events where verifiedEventCreatedAt[event.id] == nil {
+                if event.kind == TaskEventCodec.boardEventKind {
+                    guard let boardIndex = boards.firstIndex(where: { $0.id == currentBoard.id }),
+                          let record = try? TaskEventCodec.decodeBoardEvent(event, board: currentBoard),
+                          event.createdAt > (currentBoard.nostrUpdatedAt ?? 0),
+                          recordEventIfNew(event) else { continue }
+                    boards[boardIndex] = record.board
+                    updateContinuation.yield(.board(record))
+                    continue
+                }
+                if event.kind == TaskifyCalendarEventCodec.canonicalEventKind {
+                    guard let record = try? TaskifyCalendarEventCodec.decodeCanonicalEvent(
+                        event, board: currentBoard
+                    ), recordEventIfNew(event) else { continue }
+                    batch.insert(record)
+                    continue
+                }
                 guard let record = try? TaskEventCodec.decodeTaskEvent(event, board: currentBoard),
                       recordEventIfNew(event) else { continue }
                 batch.insert(record)
             }
             let records = batch.drain()
-            if !records.isEmpty { updateContinuation.yield(.batch(tasks: records, calendarEvents: [])) }
+            let calendarRecords = batch.drainCalendarEvents()
+            if !records.isEmpty || !calendarRecords.isEmpty {
+                updateContinuation.yield(.batch(tasks: records, calendarEvents: calendarRecords))
+            }
             guard result.completed else { return false }
             guard let oldest = events.map(\.createdAt).min() else { return true }
             if oldest < upperBound {
