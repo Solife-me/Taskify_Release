@@ -460,3 +460,10 @@ reported crash cause; these transport regressions do not replace that verificati
   and tap Stop immediately. Check the opening and closing tasks in the preview. Retry an
   interrupted extraction and confirm that only the selected cards are saved. Production Worker
   deployment and authenticated real-device model calls also need verification.
+
+### iOS background saves
+
+- Store tests probe the former file lock during a transaction and race independent writers
+  against one revision. The app, widget and intents coordinate on the same parent directory.
+- On a device, background Taskify while chat is syncing, complete a task in the widget,
+  then reopen the app. Verify both changes persist and check for new `0xdead10cc` reports.

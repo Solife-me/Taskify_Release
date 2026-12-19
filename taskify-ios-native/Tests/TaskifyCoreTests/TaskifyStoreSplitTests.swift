@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import TaskifyCore
@@ -60,6 +61,48 @@ final class TaskifyStoreSplitTests: XCTestCase {
             let recovered = try await store.loadForApp()
             XCTAssertEqual(recovered.snapshot, original)
         }
+    }
+
+    func testStoreTransactionDoesNotHoldSuspensionUnsafeFileLock() async throws {
+        // Probe inside the shared transaction, while restore is still staging its files.
+        // An existing installation may still have the old lock file on disk.
+        let lockURL = directory.appendingPathComponent(".taskify-store.lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return XCTFail("Could not open test lock") }
+        defer { close(fd) }
+        let store = JSONTaskStore(fileURL: legacyURL)
+        try await store.restore(populated()) {
+            XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0, "A held file lock risks 0xdead10cc at suspension")
+            flock(fd, LOCK_UN)
+        }
+    }
+
+    func testSimultaneousWritersCommitOnlyOneEditToSameRevision() async throws {
+        let url = legacyURL
+        try await JSONTaskStore(fileURL: url).save(populated())
+        let writers = (0..<8).map { _ in JSONTaskStore(fileURL: url) }
+        for writer in writers { _ = try await writer.load() }
+        let winners = try await withThrowingTaskGroup(of: String?.self) { group in
+            for (index, writer) in writers.enumerated() {
+                var edit = populated()
+                edit.tasks[0].title = "Edit \(index)"
+                group.addTask { [edit] in
+                    do {
+                        try await writer.save(edit)
+                        return edit.tasks[0].title
+                    } catch JSONTaskStore.StoreError.changedExternally {
+                        return nil
+                    }
+                }
+            }
+            var titles = [String]()
+            for try await title in group {
+                if let title { titles.append(title) }
+            }
+            return titles
+        }
+        let saved = try await JSONTaskStore(fileURL: url).load()
+        XCTAssertEqual(winners, [saved.tasks[0].title])
     }
 
     func testWidgetRaceRejectsStaleWriteAndMergesOneRevision() async throws {

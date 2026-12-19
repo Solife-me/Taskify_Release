@@ -88,17 +88,21 @@ public actor JSONTaskStore {
         } catch CocoaError.fileReadNoSuchFile where !isSplit { return nil }
     }
 
-    // Use a stable sibling lock across atomic file replacements and directory swaps.
-    // No suspension points while the lock is held.
+    // Every writer, including widgets and intents, claims the same stable parent across
+    // atomic file replacements and directory swaps. A granted file coordination request
+    // gives iOS time to finish the synchronous transaction. Holding flock during JSON
+    // encoding or decoding instead can cause a 0xdead10cc termination at suspension.
     private func coordinated<T>(_ body: () throws -> T) throws -> T {
         let parent = directory.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        let fd = open(parent.appendingPathComponent(".taskify-store.lock").path, O_CREAT | O_RDWR, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { flock(fd, LOCK_UN) }
-        return try body()
+        var error: NSError?
+        var result: Result<T, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: parent, options: [], error: &error) { _ in
+            result = Result(catching: body)
+        }
+        if let error { throw error }
+        guard let result else { throw CocoaError(.fileWriteUnknown) }
+        return try result.get()
     }
 
     public func externalChanges() throws -> TaskifySnapshot? {
