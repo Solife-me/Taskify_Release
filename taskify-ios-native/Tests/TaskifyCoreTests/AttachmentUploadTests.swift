@@ -5,6 +5,19 @@ import XCTest
 final class AttachmentUploadTests: XCTestCase {
     private let identity = Data(repeating: 1, count: 32) // synthetic, never a user identity
 
+    func testUnsupportedEncryptedUploadExplainsTheTransportAndNextStep() {
+        let error = AttachmentUploadError.server(
+            server: "blossom.solife.me",
+            status: 415,
+            message: "Server does not accept application/octet-stream blobs"
+        )
+
+        XCTAssertEqual(
+            error.errorDescription,
+            "blossom.solife.me does not accept application/octet-stream uploads, which Taskify uses for encrypted files (415). Choose another file server or ask its operator to allow them."
+        )
+    }
+
     private func endpoint(_ path: String) throws -> URL {
         guard let base = ProcessInfo.processInfo.environment["TASKIFY_UPLOAD_TEST_BASE_URL"],
               let url = URL(string: base + path), url.host == "127.0.0.1" else {

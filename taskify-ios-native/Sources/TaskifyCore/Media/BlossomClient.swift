@@ -133,9 +133,11 @@ public enum BlossomClient {
         guard let http = response as? HTTPURLResponse else { throw BlossomError.invalidResponse }
         let payload = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
         guard (200..<300).contains(http.statusCode) else {
+            let reason = http.value(forHTTPHeaderField: "X-Reason")?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             throw BlossomError.requestFailed(
                 status: http.statusCode,
-                message: payload?["message"] as? String
+                message: reason.flatMap { $0.isEmpty ? nil : $0 } ?? payload?["message"] as? String
             )
         }
         guard let urlString = payload?["url"] as? String,

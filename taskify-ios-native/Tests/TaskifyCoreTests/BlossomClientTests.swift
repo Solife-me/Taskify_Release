@@ -109,6 +109,26 @@ final class BlossomClientTests: XCTestCase {
         XCTAssertNotNil(Data(base64Encoded: padded))
     }
 
+    func testJPEGUploadReportsBlossomRejectionReason() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RejectedBlossomUpload.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        do {
+            _ = try await BlossomClient.upload(
+                Data([0xFF, 0xD8, 0xFF, 0xD9]),
+                privateKey: testPrivateKey,
+                server: try XCTUnwrap(URL(string: "https://blossom.example")),
+                contentType: "image/jpeg",
+                session: session
+            )
+            XCTFail("Expected the upload to be rejected")
+        } catch let error as BlossomError {
+            XCTAssertEqual(error, .requestFailed(status: 413, message: "File too large"))
+        }
+    }
+
     func testFileServerTypeIsInferredFromHostname() {
         XCTAssertEqual(TaskifyFileServerType.inferred(for: "https://blossom.band"), .blossom)
         XCTAssertEqual(TaskifyFileServerType.inferred(for: "https://cdn.blossom.example.com"), .blossom)
@@ -187,5 +207,30 @@ final class BlossomClientTests: XCTestCase {
         while padded.count % 4 != 0 { padded += "=" }
         let data = try XCTUnwrap(Data(base64Encoded: padded))
         return try JSONDecoder().decode(NostrEvent.self, from: data)
+    }
+}
+
+private final class RejectedBlossomUpload: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        XCTAssertEqual(request.url?.path, "/upload")
+        XCTAssertEqual(request.httpMethod, "PUT")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "image/jpeg")
+
+        guard let url = request.url, let response = HTTPURLResponse(
+            url: url,
+            statusCode: 413,
+            httpVersion: nil,
+            headerFields: ["x-reason": "File too large", "Content-Type": "text/plain"]
+        ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("File too large".utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

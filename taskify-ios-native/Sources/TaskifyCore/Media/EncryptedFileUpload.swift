@@ -156,7 +156,9 @@ public enum AttachmentUploadError: LocalizedError {
         switch self {
         case let .server(server, status, message):
             if status == 413 { return "\(server) rejected this file because its upload limit is smaller than the file (413)." }
-            if status == 415 { return "\(server) does not accept encrypted file uploads of this type (415)." }
+            if status == 415 {
+                return "\(server) does not accept application/octet-stream uploads, which Taskify uses for encrypted files (415). Choose another file server or ask its operator to allow them."
+            }
             let detail = message?.trimmingCharacters(in: .whitespacesAndNewlines)
             return "\(server) rejected the upload (\(status))." + (detail.flatMap { $0.isEmpty ? nil : " \(String($0.prefix(300)))" } ?? "")
         }
