@@ -58,7 +58,9 @@ export function createBoardRepository(context: RuntimeContext) {
       ["name", board.name],
       ...(board.sortMode ? [["sort", board.sortMode, board.sortDirection ?? "asc"]] : []),
     ];
-    await session.publishSigned(event, signer, board.relays?.length ? board.relays : config.relays);
+    // Wait for the relay's acknowledgement, so a board exists before the command that created it
+    // exits. A replaceable publish returns just `created_at` unless asked for the event.
+    await session.publishSigned(event, signer, board.relays?.length ? board.relays : config.relays, { returnEvent: true });
     board.definitionAt = event.created_at;
   }
 

@@ -6,7 +6,7 @@ Core commands are non-interactive and emit one JSON envelope by default. Add `--
 
 ## Install
 
-Requirements: Node.js 22.12 or newer.
+Requirements: Node.js 22.23.5 or newer (and below 23), matching the package's `engines` field and CI.
 
 ```bash
 npm install --global taskify-nostr
@@ -24,13 +24,25 @@ taskify --help
 
 ## One-time setup
 
-Use the same Nostr identity as the Taskify iOS/PWA account whose boards should be available:
+For agents and scripts, `setup` runs without a prompt. It never prints the private key:
+
+```bash
+taskify setup --generate          # fresh identity; prints the npub only
+taskify setup --generate --json   # {"profile":"default","npub":"npub1...",...}
+printf '%s\n' "$nsec" | taskify setup --import -   # import an existing key from stdin
+```
+
+To use the same Nostr identity as the Taskify iOS/PWA account whose boards should be available:
 
 ```bash
 taskify config set nsec          # prompts without echoing; or pipe it in with: ... | taskify config set nsec -
 # Or provide the key without storing it (read -s keeps it out of shell history):
 read -rs TASKIFY_NSEC && export TASKIFY_NSEC
 ```
+
+A wizard runs when `setup` is given no flags and standard input is a terminal. If input ends
+before the first question (`taskify setup </dev/null`), it exits `1` with the non-interactive
+commands above instead of hanging or failing with a Node warning.
 
 Then discover the account catalog and verify connectivity:
 
@@ -39,6 +51,10 @@ taskify sync
 taskify context
 taskify doctor
 ```
+
+`taskify context` includes `data.next`, the exact command for the profile's current state: a missing
+identity → `taskify setup --generate`, no board → `taskify sync`, an ambiguous list → set one with
+`taskify config set default-list`, and a ready profile → `taskify add`.
 
 `sync` reads Taskify's encrypted account backup (kind `30078`, `d=taskify-app-backup`), imports its canonical Nostr board IDs and relay settings, and refreshes board/list metadata. If no backup exists, it also checks the identity's encrypted NIP-17 board-share inbox. It does not import wallet seed material or expose the private key.
 
@@ -102,7 +118,7 @@ The CLI never silently picks among multiple boards or lists. Compound boards can
 | `context` | Return identity, hierarchy, defaults, board/list paths, and capabilities | `--human` |
 | `sync` | Discover the encrypted account catalog and refresh board/list metadata | `--catalog-only`, `--human` |
 | `doctor` | Check identity, catalog, default resolution, relays, and queued writes | `--human` |
-| `list` | List tasks at a deterministic location | `--in`, `--status open\|done\|any`, `--mine`, `--all`, `--refresh` |
+| `list` | List tasks at a deterministic location | `--in`, `--status open\|done\|any`, `--column`, `--mine`, `--all-columns` (alias `--all`), `--refresh` |
 | `add <title>` | Create a task | `--in`, `--due`, `--priority`, `--note`, `--assign-me`, `--assignee`, `--idempotency-key` |
 | `show <taskId>` | Fetch one task; scans configured boards if no location is supplied | `--in`, `--human` |
 | `search <query>` | Search title/note across boards or within one location | `--in`, `--mine`, `--human` |
@@ -110,6 +126,20 @@ The CLI never silently picks among multiple boards or lists. Compound boards can
 | `done <taskId>` | Mark a task complete; a recurring task opens its next occurrence (returned as `nextOccurrence`) | `--in`, `--title`, `--due` |
 | `reopen <taskId>` | Reopen a task | `--in`, `--title`, `--due` |
 | `delete <taskId>` | Delete a task | `--in`, `--force` |
+
+`list` shows the default list's open tasks. `--status any` includes completed tasks (the default
+is `open`; use `done` for only completed). `--all-columns` shows every list on the board instead of
+only the default one, and `--all` remains a compatibility alias:
+
+```bash
+taskify list --in "Product Launch/Agent Queue"          # open tasks, this list only
+taskify list --in "Product Launch/Agent Queue" --status any   # including completed
+taskify list --in "Product Launch" --all-columns        # every list on the board
+taskify list --in "Product Launch" --all-columns --status done  # completed, across lists
+```
+
+Task records keep `createdAt` fixed at creation; completion and edits update `updatedAt` and, when
+completed, `completedAt`.
 
 Task creation and updates retain the richer Taskify fields used by the apps, including subtasks, recurrence, reminders, assignees, encrypted attachments, due time/time zone, and hidden-until time. Run `taskify <command> --help` for the complete option list.
 
@@ -147,7 +177,9 @@ Exit codes:
 - `1`: deterministic configuration, validation, ambiguity, or not-found failure
 - `75`: temporary transport failure; retry is appropriate
 
-Diagnostics are written to stderr only when requested with `--verbose` or when using human output.
+Diagnostics and progress are written to stderr; stdout carries the one JSON value. This holds for
+empty results (`"tasks": []`, `count: 0`) and for errors. Commands that default to JSON, such as
+`doctor`, `context`, and `sync`, also accept `--json` explicitly, so a script can pass it.
 
 ## Reliable retries and connectivity
 
@@ -204,13 +236,40 @@ Human mode renders readable output and may ask for confirmation where appropriat
 
 ## Profiles and security
 
-Each profile has its own identity, relay catalog, boards, defaults, idempotency namespace, and trust settings:
+Each profile has its own identity, relay catalog, boards, defaults, idempotency namespace, and trust settings.
+
+### Trust labels and inbound shares
+
+`taskify trust add <npub-or-hex>` validates and normalizes the public key, then marks it trusted.
+**Marking a key trusted does not block anyone.** It only changes the label shown for tasks that
+claim this key last edited them: every board member signs with the shared board key, so
+`lastEditedBy` is a claim rather than a verified author.
+
+To restrict who may send this profile Taskify shares over NIP-17, enable the per-profile
+allowlist:
+
+```bash
+taskify trust add npub1...        # keys that may send you shares
+taskify trust allowlist on        # ignore shares from everyone else
+taskify trust allowlist status
+taskify trust allowlist off       # back to accepting shares from anyone
+```
+
+When enabled, the CLI checks the verified sender **before** it displays or applies a share from
+`taskify share inbox`, imports a shared board through `taskify sync`, or resolves an invitation for
+`taskify event rsvp`. An empty allowlist accepts nobody. Profiles that haven't enabled it keep the
+existing behavior and process shares from any sender.
+
+This filters what the CLI processes. It does not stop relay delivery (the gift wraps still arrive
+and count against relay limits), and it does not govern writes on a shared board, where every
+member holds the board key.
 
 ```bash
 taskify profile list
 taskify profile add work
 taskify profile use work
 taskify --profile work context
+taskify trust list --json
 ```
 
 Configuration is stored in `~/.taskify-cli/config.json`. Writes are atomic; the directory is mode `0700` and files are mode `0600` on POSIX systems. Ordinary reads do not change permissions or rewrite legacy configuration. `taskify config show` recursively redacts private keys and API secrets.

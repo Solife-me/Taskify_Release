@@ -113,8 +113,11 @@ export function createTaskRepository(context: RuntimeContext) {
       ["col", colId],
       ["status", status],
     ];
-    await session.publishSigned(event, signer, boardRelays(boardId));
-    return event;
+    // Wait for the relay's acknowledgement instead of the debounced background write. The
+    // replaceable-task publish returns only `created_at` by default, which let a short-lived
+    // command exit before the event reached a relay.
+    const result = await session.publishSigned(event, signer, boardRelays(boardId), { returnEvent: true });
+    return typeof result === "number" ? event : session.createEvent(result.event);
   }
 
   async function readBoardTasks(
@@ -145,8 +148,8 @@ export function createTaskRepository(context: RuntimeContext) {
       maxCreatedAt = Math.max(maxCreatedAt, event.created_at ?? 0);
       const existing = byId.get(record.id);
       if (!existing || compareReplaceableEvents(
-        { created_at: record.createdAt, id: record.nostrEventId },
-        { created_at: existing.createdAt, id: existing.nostrEventId },
+        { created_at: record.versionCreatedAt ?? record.createdAt, id: record.nostrEventId },
+        { created_at: existing.versionCreatedAt ?? existing.createdAt, id: existing.nostrEventId },
       ) > 0) {
         byId.set(record.id, record);
       }
@@ -298,7 +301,8 @@ export function createTaskRepository(context: RuntimeContext) {
         hiddenUntilISO: input.hiddenUntilISO ?? undefined,
         priority: input.priority,
         completed: false,
-        createdAt: published.created_at ?? Math.floor(now / 1000),
+        createdAt: Math.floor(now / 1000),
+        versionCreatedAt: published.created_at ?? Math.floor(now / 1000),
         updatedAt: published.created_at ? new Date(published.created_at * 1000).toISOString() : undefined,
         nostrEventId: published.id,
         createdBy: userPubkey,
@@ -380,7 +384,8 @@ export function createTaskRepository(context: RuntimeContext) {
         dueTimeZone: (merged.dueTimeZone as string | null | undefined) ?? existing.dueTimeZone,
         hiddenUntilISO: (merged.hiddenUntilISO as string | null | undefined) ?? existing.hiddenUntilISO,
         lastEditedBy: merged.lastEditedBy,
-        createdAt: published.created_at ?? existing.createdAt,
+        createdAt: existing.createdAt,
+        versionCreatedAt: published.created_at ?? existing.versionCreatedAt,
         updatedAt: published.created_at ? new Date(published.created_at * 1000).toISOString() : existing.updatedAt,
         nostrEventId: published.id,
       };
@@ -427,7 +432,9 @@ export function createTaskRepository(context: RuntimeContext) {
         ...existing,
         completed,
         completedAt: merged.completedAt ?? undefined,
-        createdAt: published.created_at ?? existing.createdAt,
+        // Completing a task changes its status, not when it was created.
+        createdAt: existing.createdAt,
+        versionCreatedAt: published.created_at ?? existing.versionCreatedAt,
         updatedAt: published.created_at ? new Date(published.created_at * 1000).toISOString() : existing.updatedAt,
         nostrEventId: published.id,
       };
@@ -538,7 +545,8 @@ export function createTaskRepository(context: RuntimeContext) {
       return {
         ...existing,
         subtasks,
-        createdAt: published.created_at ?? existing.createdAt,
+        createdAt: existing.createdAt,
+        versionCreatedAt: published.created_at ?? existing.versionCreatedAt,
         updatedAt: published.created_at ? new Date(published.created_at * 1000).toISOString() : existing.updatedAt,
         nostrEventId: published.id,
       };
@@ -590,7 +598,8 @@ export function createTaskRepository(context: RuntimeContext) {
         return {
           ...existing,
           assignees: assignees as TaskAssignee[],
-          createdAt: published.created_at ?? existing.createdAt,
+          createdAt: existing.createdAt,
+          versionCreatedAt: published.created_at ?? existing.versionCreatedAt,
           updatedAt: published.created_at ? new Date(published.created_at * 1000).toISOString() : existing.updatedAt,
           nostrEventId: published.id,
         };

@@ -18,6 +18,7 @@ type CalendarRsvpStatus
 import { encryptCalendarRsvpForBoard } from "../calendarCrypto.js";
 import { renderJson } from "../render.js";
 import { buildCalendarEventDraft } from "../shared/eventDraft.js";
+import { inboundSharePolicy } from "../shared/sharePolicy.js";
 import { rethrowReportedError, type CommandContext } from "./context.js";
 
 export function registerEventsCommands(program: Command, context: Pick<CommandContext, "loadConfig" | "parseJsonOption" | "parseReminderOption" | "normalizeAssigneeArgs" | "initRuntime" | "resolveBoardId" | "mergeAttachmentDocuments" | "resolveAttachmentDocuments" | "resolveColumnOrExit" | "npubOrHexToHex" | "nsecToHexOrThrow" | "now" | "shareTransport" | "withStandaloneSession">) {
@@ -353,7 +354,9 @@ export function registerEventsCommands(program: Command, context: Pick<CommandCo
 
   /** The newest invitation to `eventRef` (an id or its prefix) among the shares in the inbox. */
   async function invitationRsvpTarget(eventRef: string, secretHex: string, config: Awaited<ReturnType<typeof loadConfig>>): Promise<RsvpTarget> {
-    const inbox = await shareTransport.fetchInbox({ recipientSecretHex: secretHex, relays: config.relays, limit: 100 });
+    const policy = inboundSharePolicy(config);
+    const inbox = (await shareTransport.fetchInbox({ recipientSecretHex: secretHex, relays: config.relays, limit: 100 }))
+      .filter((share) => policy.allowed(share.senderPubkey));
     const invitations = inbox.flatMap((share) => (share.envelope.item.type === "event" ? [{ ...share.envelope.item, id: share.envelope.item.eventId }] : []));
     const invitation = resolveIdentifierReference(invitations, eventRef);
     if (!invitation) {

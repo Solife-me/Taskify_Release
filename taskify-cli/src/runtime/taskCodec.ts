@@ -24,7 +24,10 @@ export type FullTaskRecord = {
   completed: boolean;
   completedAt?: string;
   completedBy?: string;
+  /** When the task was created, from its payload. It never changes on edit or completion. */
   createdAt?: number;      // Unix seconds (for render compat)
+  /** When this version was published; the relay event's `created_at`, for version ordering. */
+  versionCreatedAt?: number;
   updatedAt?: string;
   createdBy?: string;      // hex pubkey
   lastEditedBy?: string;   // hex pubkey
@@ -76,7 +79,8 @@ export function recordToCache(r: FullTaskRecord): CachedTask {
     boardId: r.boardId,
     boardName: r.boardName,
     status: r.deleted ? "deleted" : r.completed ? "done" : "open",
-    updatedAt: r.createdAt,
+    updatedAt: r.versionCreatedAt
+      ?? (r.updatedAt ? Math.floor(Date.parse(r.updatedAt) / 1000) : r.createdAt),
     note: r.note,
     dueISO: r.dueISO,
     dueDateEnabled: r.dueDateEnabled,
@@ -125,6 +129,7 @@ export function cacheToRecord(t: CachedTask, boardName?: string): FullTaskRecord
     completedAt: t.completedAt,
     completedBy: t.completedBy,
     createdAt: t.createdAt,
+    versionCreatedAt: t.updatedAt,
     updatedAt: t.updatedAt
       ? new Date(t.updatedAt * 1000).toISOString()
       : undefined,
@@ -146,6 +151,12 @@ export function cacheToRecord(t: CachedTask, boardName?: string): FullTaskRecord
     nostrEventId: t.nostrEventId,
     deleted: t.status === "deleted",
   });
+}
+
+/** A payload creation time as unix seconds; the apps write milliseconds, older events seconds. */
+function taskCreatedAtSeconds(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+  return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value);
 }
 
 export async function decryptTaskEventPayload(event: NDKEvent, boardId: string): Promise<DecryptedPayload> {
@@ -190,12 +201,12 @@ async function parseDecryptedEventUnsafe(
       priority: payload.priority ?? undefined,
       completed,
       completedAt: payload.completedAt ?? undefined,
-      // payload.createdAt is ms; convert to seconds for render compat
-      // Use relay event timestamp for merge ordering/version selection.
-      // payload.createdAt is the original task creation time and does NOT change
-      // on edits/completions, so using it causes stale open versions to beat
-      // newer done/updated versions during incremental sync merges.
-      createdAt: event.created_at ?? (payload.createdAt ? Math.floor(payload.createdAt / 1000) : undefined),
+      // The payload's creation time is the task's, in milliseconds, and never changes; the
+      // relay event's own time belongs to this version and orders replacement (see
+      // `versionCreatedAt`). Reporting the version time as `createdAt` made completing a task
+      // look like it had been created at completion time.
+      createdAt: taskCreatedAtSeconds(payload.createdAt) ?? event.created_at,
+      versionCreatedAt: event.created_at,
       updatedAt: event.created_at
         ? new Date(event.created_at * 1000).toISOString()
         : undefined,

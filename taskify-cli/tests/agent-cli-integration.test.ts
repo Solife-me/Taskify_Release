@@ -132,3 +132,59 @@ test("core command startup errors still use the JSON failure contract", async ()
   assert.equal(envelope.command, "taskify");
   assert.equal(envelope.error.code, "CONFIG_INVALID");
 });
+
+test("context names the exact next command for a missing identity, board, or writable list", async () => {
+  const key = (await import("nostr-tools")).nip19.nsecEncode(Uint8Array.from({ length: 32 }, () => 1));
+  const states = [
+    { name: "no identity", profile: { ...baseProfile }, expected: "taskify setup --generate" },
+    { name: "no board", profile: { ...baseProfile, nsec: key, boards: [] }, expected: "taskify sync" },
+    {
+      name: "no default list",
+      profile: {
+        ...baseProfile,
+        nsec: key,
+        boards: [{ id: "board-a", name: "Personal", kind: "lists", columns: [{ id: "todo", name: "Todo" }, { id: "later", name: "Later" }] }],
+      },
+      expected: 'taskify config set default-list "Personal" "<list name>"',
+    },
+    {
+      name: "single list",
+      profile: {
+        ...baseProfile,
+        nsec: key,
+        boards: [{ id: "board-a", name: "Personal", kind: "lists", columns: [{ id: "todo", name: "Todo" }] }],
+      },
+      expected: 'taskify add "Task title" --idempotency-key <stable-key>',
+    },
+    {
+      name: "no lists",
+      profile: {
+        ...baseProfile,
+        nsec: key,
+        boards: [{ id: "board-a", name: "Personal", kind: "lists", columns: [] }],
+      },
+      expected: 'taskify board column-add "Personal" "<list name>"',
+    },
+    {
+      name: "ready",
+      profile: {
+        ...baseProfile,
+        nsec: key,
+        defaultLocation: { boardId: "board-a", listId: "todo" },
+        boards: [{ id: "board-a", name: "Personal", kind: "lists", columns: [{ id: "todo", name: "Todo" }] }],
+      },
+      expected: 'taskify add "Task title" --idempotency-key <stable-key>',
+    },
+  ];
+  for (const state of states) {
+    const home = await fixtureHome(state.profile);
+    try {
+      const result = await runCli(home, ["context"]);
+      assert.equal(result.code, 0, `${state.name}: ${result.stderr}`);
+      assert.equal(JSON.parse(result.stdout).data.next, state.expected, state.name);
+    } finally {
+      const { rm } = await import("node:fs/promises");
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+});

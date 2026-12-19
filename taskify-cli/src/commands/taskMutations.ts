@@ -179,7 +179,13 @@ export function registerTaskMutationsCommands(program: Command, context: Pick<Co
           const reservation = await idempotencyStore.reserve(idempotencyKey, randomUUID());
           reservedTaskId = reservation.taskId;
           if (!reservation.created) {
-            const existing = await runtime.getTask(reservation.taskId, boardId);
+            // A retry may race the first command's relay acknowledgement. Give the event a short
+            // window to become readable before falling back to publishing this same reserved id.
+            let existing = await runtime.getTask(reservation.taskId, boardId);
+            for (let attempt = 0; !existing && attempt < 5; attempt += 1) {
+              await new Promise((resolve) => setTimeout(resolve, 400));
+              existing = await runtime.getTask(reservation.taskId, boardId);
+            }
             if (existing) {
               if (!human) {
                 writeAgentJson(agentSuccess("task.create", {

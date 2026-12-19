@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import type { FullTaskRecord } from "./nostrRuntime.js";
 import { nip19 } from "nostr-tools";
+import { pubkeysMatch } from "./shared/pubkeys.js";
 import { TASK_PRIORITY_MARKS } from "./shared/taskTypes.js";
 import type { ReminderPreset } from "./shared/taskTypes.js";
 
@@ -18,26 +19,15 @@ function truncateNpub(raw: string | undefined): string {
   return npub.slice(0, 12) + "...";
 }
 
-function npubToHex(npubOrHex: string): string {
-  if (npubOrHex.startsWith("npub1")) {
-    try {
-      const decoded = nip19.decode(npubOrHex);
-      if (decoded.type === "npub") return decoded.data as string;
-    } catch { /* fall through */ }
-  }
-  return npubOrHex;
-}
-
 /**
- * Whether the task says it was last edited by a trusted npub. Every board member signs with the
- * shared board key and `lastEditedBy` is a field inside the task, so any member can write any npub
- * there: this is a claim, not a verified author, and the label says so.
+ * Whether the task says it was last edited by a key marked trusted. Every board member signs with
+ * the shared board key and `lastEditedBy` is a field inside the task, so any member can write any
+ * pubkey there: this is a claim, not a verified author, and the label says so. Marking a key
+ * trusted only changes this label; it never blocks a sender (see `trust allowlist`).
  */
 export function trustLabel(lastEditedBy: string | undefined, trustedNpubs: string[]): string {
   if (!lastEditedBy) return chalk.yellow("? unknown");
-  // Normalize all trusted entries to raw hex for comparison
-  const trustedHexSet = new Set(trustedNpubs.map(npubToHex));
-  if (trustedHexSet.has(lastEditedBy)) return chalk.yellow("~ claims trusted");
+  if (pubkeysMatch(trustedNpubs, lastEditedBy)) return chalk.yellow("~ claims trusted");
   return chalk.red("✗ untrusted");
 }
 

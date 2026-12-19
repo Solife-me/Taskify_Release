@@ -56,9 +56,14 @@ export type ProfileConfig = {
   defaultList?: string;
   /** Canonical default used by non-interactive clients. */
   defaultLocation?: { boardId: string; listId?: string };
+  /** Display labels only: these keys are marked "claims trusted" on tasks they last edited.
+   * Marking a key here does not block anyone. See `inboundShareAllowlistOnly`. */
   trustedNpubs: string[];
   securityMode: "moderate" | "strict" | "off";
   securityEnabled: boolean;
+  /** When true, only senders in `trustedNpubs` may send this profile Taskify shares over NIP-17.
+   * Off by default, so existing profiles keep accepting shares from anyone. */
+  inboundShareAllowlistOnly?: boolean;
   boards: BoardEntry[];
   taskReminders: Record<string, ReminderPreset[]>;
   processedInboxRumorIds?: string[];
@@ -117,6 +122,7 @@ function profileDefaults(partial: Partial<ProfileConfig>): ProfileConfig {
     taskReminders: partial.taskReminders ?? {},
     processedInboxRumorIds: partial.processedInboxRumorIds ?? [],
     trustedNpubs: partial.trustedNpubs ?? [],
+    inboundShareAllowlistOnly: partial.inboundShareAllowlistOnly === true,
     boards,
     defaultColumn: partial.defaultColumn,
     defaultList: partial.defaultList,
@@ -316,6 +322,7 @@ export async function saveConfig(cfg: TaskifyConfig): Promise<void> {
     defaultList: cfg.defaultList,
     defaultLocation: cfg.defaultLocation,
     trustedNpubs: cfg.trustedNpubs,
+    inboundShareAllowlistOnly: cfg.inboundShareAllowlistOnly === true ? true : undefined,
     securityMode: cfg.securityMode,
     securityEnabled: cfg.securityEnabled,
     boards: cfg.boards,

@@ -5,7 +5,7 @@ import { captureConsole, harnessDependencies, harnessPubkey, recordingRuntime } 
 
 /** C12-2 stage 4: list, upcoming, show and search run through the real command tree. */
 
-type Envelope = { ok: boolean; command: string; data: Record<string, unknown>; error?: { code: string } };
+type Envelope = { ok: boolean; command: string; data: Record<string, unknown>; meta?: Record<string, unknown>; error?: { code: string } };
 
 function task(id: string, fields: Record<string, unknown> = {}) {
   return { id, boardId: "board-1", title: `Task ${id}`, column: "todo", completed: false, ...fields };
@@ -45,6 +45,72 @@ test("list forwards --status, --all, --refresh and --no-cache to the runtime", a
   assert.deepEqual(calls[0], [
     "listTasks", { boardId: "board-1", status: "any", columnId: undefined, refresh: true, noCache: true },
   ]);
+});
+
+test("list filters by column and status independently, and together", async () => {
+  const run = async (extra: string[]) => {
+    const { runtime, calls } = recordingRuntime({ listTasks: async () => [] });
+    const { dependencies, output } = harnessDependencies(runtime);
+    // `--column` cannot be combined with `--in`; use the board flag, as the CLI documents.
+    const result = await captureConsole(() => runCli([
+      "node", "taskify", "list", "--board", "Harness Board 7f06", ...extra,
+    ], dependencies));
+    assert.equal(result.status, 0, result.stderr.join("\n"));
+    return { calls, envelope: output[0] as Envelope };
+  };
+
+  // The column filter alone uses the default list's column.
+  const columnOnly = await run(["--column", "Later"]);
+  assert.deepEqual(columnOnly.calls[0], [
+    "listTasks", { boardId: "board-1", status: "open", columnId: "later", refresh: false, noCache: false },
+  ]);
+
+  // The status filter alone keeps the default list.
+  const statusOnlyRuntime = recordingRuntime({ listTasks: async () => [] });
+  const statusOnlyHarness = harnessDependencies(statusOnlyRuntime.runtime);
+  const statusOnlyResult = await captureConsole(() => runCli(
+    ["node", "taskify", "list", "--status", "any"],
+    statusOnlyHarness.dependencies,
+  ));
+  assert.equal(statusOnlyResult.status, 0, statusOnlyResult.stderr.join("\n"));
+  assert.deepEqual(statusOnlyRuntime.calls[0], [
+    "listTasks", { boardId: "board-1", status: "any", columnId: "todo", refresh: false, noCache: false },
+  ]);
+  const statusOnly = { envelope: statusOnlyHarness.output[0] as Envelope };
+  assert.equal((statusOnly.envelope.meta as { filters: { status: string } }).filters.status, "any");
+
+  // Together, status is forwarded and the column is still the explicit one.
+  const together = await run(["--column", "Later", "--status", "done"]);
+  assert.deepEqual(together.calls[0], [
+    "listTasks", { boardId: "board-1", status: "done", columnId: "later", refresh: false, noCache: false },
+  ]);
+  assert.equal((together.envelope.meta as { filters: { status: string } }).filters.status, "done");
+});
+
+test("--all-columns is the descriptive spelling of --all and both clear the column", async () => {
+  const run = async (flag: string) => {
+    const { runtime, calls } = recordingRuntime({ listTasks: async () => [] });
+    const { dependencies, output } = harnessDependencies(runtime);
+    const result = await captureConsole(() => runCli([
+      "node", "taskify", "list", "--in", "Harness Board 7f06/Todo", flag, "--status", "any",
+    ], dependencies));
+    assert.equal(result.status, 0, result.stderr.join("\n"));
+    return { calls, envelope: output[0] as Envelope };
+  };
+
+  const allColumns = await run("--all-columns");
+  const allAlias = await run("--all");
+  const expected = { boardId: "board-1", status: "any", columnId: undefined, refresh: false, noCache: false };
+  assert.deepEqual(allColumns.calls[0], ["listTasks", expected]);
+  assert.deepEqual(allAlias.calls[0], ["listTasks", expected]);
+  assert.deepEqual(
+    (allColumns.envelope.data as { tasks: unknown[] }).tasks,
+    (allAlias.envelope.data as { tasks: unknown[] }).tasks,
+  );
+  assert.equal(
+    (allColumns.envelope.meta as { filters: { allColumns: boolean } }).filters.allColumns,
+    true,
+  );
 });
 
 test("list --mine keeps only tasks assigned to the active profile", async () => {

@@ -294,7 +294,8 @@ test("the task cache keeps every field and deleted tasks, so a read from it matc
     const [run] = fromRelay;
     assert.equal(run.completed, true);
     assert.equal(run.column, "later");
-    assert.equal(run.createdAt, seconds(START) - 120, "the relay's time, not the payload's");
+    assert.equal(run.createdAt, seconds(START - 86_400_000), "the payload's creation time, not the relay version's");
+    assert.equal(run.versionCreatedAt, seconds(START) - 120, "the relay's time orders versions");
     assert.equal(run.streak, 4);
     assert.equal(run.seriesId, "series-1");
     assert.equal(run.dueTimeZone, "Europe/London");
@@ -305,6 +306,60 @@ test("the task cache keeps every field and deleted tasks, so a read from it matc
     h.relay.events.length = 0;
     const fromCache = await h.runtime.listTasks({ boardId: BOARD, status: "any" });
     assert.deepEqual(plain(fromCache), plain(fromRelay));
+  } finally {
+    await h.close();
+  }
+});
+
+test("completing a task keeps its creation time and records the completion separately", async () => {
+  const h = await runtimeHarness();
+  try {
+    const created = await h.runtime.createTaskFull({ boardId: BOARD, title: "Milk" });
+    assert.equal(created.createdAt, seconds(START));
+    assert.equal(created.versionCreatedAt, seconds(START));
+
+    h.advance(3_600_000);
+    const completed = await h.runtime.setTaskStatus(created.id, "done", BOARD);
+    assert.equal(completed?.completed, true);
+    assert.equal(completed?.completedAt, new Date(START + 3_600_000).toISOString());
+    assert.equal(completed?.createdAt, seconds(START), "the creation time is not the completion's");
+    assert.equal(completed?.updatedAt, new Date(START + 3_600_000).toISOString());
+
+    // Read it back from the relay, as a later command would, rather than trusting the response.
+    const readBack = await h.runtime.getTask(created.id, BOARD);
+    assert.equal(readBack?.completed, true);
+    assert.equal(readBack?.completedAt, new Date(START + 3_600_000).toISOString());
+    assert.equal(readBack?.createdAt, seconds(START), "read back with the original creation time");
+    assert.equal(readBack?.updatedAt, new Date(START + 3_600_000).toISOString());
+
+    // And from a cold cache, through the listing path.
+    const listed = await h.runtime.listTasks({ boardId: BOARD, status: "done", refresh: true, noCache: true });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].createdAt, seconds(START));
+    assert.equal(listed[0].completedAt, new Date(START + 3_600_000).toISOString());
+    assert.equal(h.cache().boards[BOARD].tasks.find((task) => task.id === created.id)?.createdAt, seconds(START));
+
+    // Editing after completion still keeps the original creation time.
+    h.advance(60_000);
+    const edited = await h.runtime.updateTask(created.id, BOARD, { note: "Done at the corner shop" });
+    assert.equal(edited?.createdAt, seconds(START));
+    assert.equal((await h.runtime.getTask(created.id, BOARD))?.createdAt, seconds(START));
+  } finally {
+    await h.close();
+  }
+});
+
+test("a task created elsewhere keeps the creation time in its payload", async () => {
+  const h = await runtimeHarness();
+  try {
+    const original = START - 30 * 86_400_000;
+    h.relay.events.push(await taskEvent(BOARD, {
+      id: "imported-1", status: "open", column: "todo",
+      payload: { title: "Imported", createdAt: original }, createdAt: seconds(START),
+    }));
+    const [task] = await h.runtime.listTasks({ boardId: BOARD, status: "any" });
+    assert.equal(task.createdAt, seconds(original));
+    assert.equal(task.versionCreatedAt, seconds(START));
   } finally {
     await h.close();
   }

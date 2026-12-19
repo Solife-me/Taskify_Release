@@ -1,26 +1,66 @@
 import { MAX_CONCURRENT_BOARD_FETCHES, mapWithConcurrency } from "../shared/concurrency.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import type { Command } from "commander";
-import { getPublicKey } from "nostr-tools";
-import { loadConfig,saveConfig } from "../config.js";
+import { getPublicKey, nip19 } from "nostr-tools";
 import { findAccountCatalogBackup } from "../shared/accountBackup.js";
-import { agentSuccess,writeAgentJson } from "../shared/agentOutput.js";
+import { agentSuccess } from "../shared/agentOutput.js";
 import { applyAccountCatalogBackup,mergeBoardsFromShareInbox } from "../shared/backupSync.js";
+import { inboundSharePolicy } from "../shared/sharePolicy.js";
 import { resolveCliLocation } from "../shared/cliLocation.js";
 import {
-createCliNostrSession,
-FileNostrOutboxStore
+createCliNostrSession,FileNostrOutboxStore,type CliNostrSession
 } from "../shared/nodeRuntimeSession.js";
 import { cliProofOfWorkSettings, cliRelayInfoCache } from "../shared/relaySettings.js";
 import type { CommandContext,CoreErrorDetails } from "./context.js";
 
-export function registerDiscoveryCommands(program: Command, context: Pick<CommandContext, "initRuntime" | "useHumanOutput" | "CliCommandError" | "commandErrorDetails" | "writeCoreFailure" | "profilePubkey" | "shareTransport">) {
-  const { initRuntime, useHumanOutput, CliCommandError, commandErrorDetails, writeCoreFailure, profilePubkey, shareTransport } = context;
+
+/**
+ * The next command for a profile's state, so an agent that has just started never has to guess:
+ * an identity before anything can be written, a board before a list can be chosen, a list before
+ * work can be added, and `context` again once the profile is ready.
+ */
+export function nextCommand(
+  config: Awaited<ReturnType<CommandContext["loadConfig"]>>,
+  effectiveLocation: ReturnType<typeof resolveCliLocation> | null,
+  effectiveLocationError: CoreErrorDetails | null,
+): string {
+  const hasIdentity = (() => {
+    try {
+      return Boolean(config.nsec) && nip19.decode(config.nsec!).type === "nsec";
+    } catch {
+      return false;
+    }
+  })();
+  if (!hasIdentity) return "taskify setup --generate";
+  const writable = config.boards.filter((board) => board.kind !== "compound" && !board.archived && !board.hidden);
+  if (config.boards.length === 0) {
+    return "taskify sync";
+  }
+  if (writable.length === 0) {
+    return "taskify sync";
+  }
+  if (!effectiveLocation || effectiveLocationError) {
+    const board = writable[0];
+    // One visible writable list is the implicit destination, so record it. More than one needs
+    // an explicit path; a board with no lists is read-only until one is added.
+    if (!board.columns?.length) return `taskify board column-add "${board.name}" "<list name>"`;
+    const onlyList = board.columns.length === 1 ? board.columns[0].name : null;
+    return onlyList
+      ? `taskify config set default-list "${board.name}" "${onlyList}"`
+      : `taskify config set default-list "${board.name}" "<list name>"`;
+  }
+  return "taskify add \"Task title\" --idempotency-key <stable-key>";
+}
+
+export function registerDiscoveryCommands(program: Command, context: Pick<CommandContext, "loadConfig" | "saveConfig" | "writeAgentJson" | "initRuntime" | "useHumanOutput" | "CliCommandError" | "commandErrorDetails" | "writeCoreFailure" | "profilePubkey" | "shareTransport" | "createCliNostrSession">) {
+  const { loadConfig, saveConfig, writeAgentJson, initRuntime, useHumanOutput, CliCommandError, commandErrorDetails, writeCoreFailure, profilePubkey, shareTransport } = context;
+  const openSession = context.createCliNostrSession;
   // ---- agent-first discovery and diagnostics ----
   program
     .command("context")
     .description("Describe the active profile, boards, lists, defaults, and core agent commands")
     .option("--human", "Render readable text instead of JSON")
+    .option("--json", "Output one JSON envelope (the default; accepted for scripts that pass it)")
     .action(async (opts: { human?: boolean }) => {
       const config = await loadConfig(program.opts().profile as string | undefined);
       const identity = profilePubkey(config);
@@ -84,6 +124,8 @@ export function registerDiscoveryCommands(program: Command, context: Pick<Comman
           done: "taskify done <task-id>",
           doctor: "taskify doctor",
         },
+        // The one command to run next for the state this profile is actually in.
+        next: nextCommand(config, effectiveLocation, effectiveLocationError),
       };
 
       if (!useHumanOutput(opts)) {
@@ -96,6 +138,7 @@ export function registerDiscoveryCommands(program: Command, context: Pick<Comman
         console.log(`${board.writable ? "" : "[read-only] "}${board.name}  ${board.id}`);
         for (const list of board.lists) console.log(`  ${list.name}  ${list.id}`);
       }
+      console.log(`Next: ${data.next}`);
     });
 
   program
@@ -103,12 +146,13 @@ export function registerDiscoveryCommands(program: Command, context: Pick<Comman
     .description("Discover the account board catalog and refresh board/list metadata")
     .option("--catalog-only", "Skip per-board metadata refresh")
     .option("--human", "Render readable text instead of JSON")
+    .option("--json", "Output one JSON envelope (the default; accepted for scripts that pass it)")
     .action(async (opts: { catalogOnly?: boolean; human?: boolean }) => {
       const command = "sync";
       const config = await loadConfig(program.opts().profile as string | undefined);
-      let session: ReturnType<typeof createCliNostrSession>["session"] | null = null;
+      let session: CliNostrSession | null = null;
       try {
-        const transport = createCliNostrSession(config, {
+        const transport = openSession(config, {
           verbose: Boolean(program.opts().verbose),
           relayInfoCache: cliRelayInfoCache(),
           proofOfWork: cliProofOfWorkSettings(),
@@ -138,11 +182,12 @@ export function registerDiscoveryCommands(program: Command, context: Pick<Comman
             };
         let boardShares = { sharesScanned: 0, boardSharesFound: 0, boardsAdded: 0 };
         if (!backup) {
-          const inbox = await shareTransport.fetchInbox({
+          const policy = inboundSharePolicy(config);
+          const inbox = (await shareTransport.fetchInbox({
             recipientSecretHex: transport.secretKeyHex,
             relays: transport.relays,
             limit: 100,
-          });
+          })).filter((item) => policy.allowed(item.senderPubkey));
           boardShares = mergeBoardsFromShareInbox(config, inbox);
         }
         if (backup || boardShares.boardsAdded > 0) await saveConfig(config);
@@ -211,10 +256,11 @@ export function registerDiscoveryCommands(program: Command, context: Pick<Comman
     .command("doctor")
     .description("Check identity, defaults, relay connectivity, and queued writes")
     .option("--human", "Render readable text instead of JSON")
+    .option("--json", "Output one JSON envelope (the default; accepted for scripts that pass it)")
     .action(async (opts: { human?: boolean }) => {
       const command = "doctor";
       const config = await loadConfig(program.opts().profile as string | undefined);
-      let session: ReturnType<typeof createCliNostrSession>["session"] | null = null;
+      let session: CliNostrSession | null = null;
       try {
         const identity = profilePubkey(config);
         let defaultCheck: { ok: boolean; message: string };
@@ -225,7 +271,7 @@ export function registerDiscoveryCommands(program: Command, context: Pick<Comman
           defaultCheck = { ok: false, message: error instanceof Error ? error.message : String(error) };
         }
 
-        const transport = createCliNostrSession(config, {
+        const transport = openSession(config, {
           verbose: Boolean(program.opts().verbose),
           relayInfoCache: cliRelayInfoCache(),
           proofOfWork: cliProofOfWorkSettings(),

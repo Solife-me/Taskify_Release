@@ -19,17 +19,18 @@ export function registerTaskQueriesCommands(program: Command, context: Pick<Comm
   // ---- list ----
   program
     .command("list")
-    .description("List tasks (use --all to see full board)")
+    .description("List tasks at a location; --all-columns shows every list on the board")
     .option("--in <Board/List>", "Board or Board/List path")
     .option("--board <id|name>", "Filter by board (UUID or name)")
-    .option("--status <status>", "Filter: open (default), done, or any", "open")
+    .option("--status <status>", "Filter: open (default), done, or any (any includes completed tasks)", "open")
     .option("--column <id|name>", "Filter by column id or name (use day names for week boards)")
     .option("--refresh", "Bypass cache and fetch live from relay")
     .option("--no-cache", "Do not fall back to stale cache if relay returns empty")
     .option("--json", "Output as JSON")
     .option("--human", "Render a table instead of JSON")
     .option("--mine", "Only tasks assigned to the active profile")
-    .option("--all", "Show all columns on the board")
+    .option("--all-columns", "Show every list on the board instead of only the default list")
+    .option("--all", "Alias of --all-columns (kept for existing scripts)")
     .action(async (opts) => {
       const config = await loadConfig(program.opts().profile as string | undefined);
       const runtime = initRuntime(config);
@@ -49,12 +50,12 @@ export function registerTaskQueriesCommands(program: Command, context: Pick<Comm
             board: opts.board,
             list: opts.column,
             intent: "read",
-            ignoreDefaultList: Boolean(opts.all),
+            ignoreDefaultList: Boolean(opts.all || opts.allColumns),
           });
           let tasks = await runtime.listTasks({
             boardId: location.boardId,
             status: opts.status as "open" | "done" | "any",
-            columnId: opts.all ? undefined : location.listId,
+            columnId: opts.all || opts.allColumns ? undefined : location.listId,
             refresh: Boolean(opts.refresh),
             noCache: !opts.cache,
           });
@@ -69,7 +70,7 @@ export function registerTaskQueriesCommands(program: Command, context: Pick<Comm
               tasks,
               count: tasks.length,
               location,
-            }, { profile: config.selectedProfile, filters: { status: opts.status, mine: Boolean(opts.mine) } }));
+            }, { profile: config.selectedProfile, filters: { status: opts.status, mine: Boolean(opts.mine), allColumns: Boolean(opts.all || opts.allColumns) } }));
           } else if (tasks.length === 0) {
             console.log(chalk.dim("No tasks found."));
           } else {
@@ -113,8 +114,8 @@ export function registerTaskQueriesCommands(program: Command, context: Pick<Comm
           const resolved = resolveColumnOrExit(be, opts.column);
           columnId = resolved.id;
           columnName = resolved.name;
-        } else if (opts.all) {
-          // Option B: --all flag → no column filter
+        } else if (opts.all || opts.allColumns) {
+          // Option B: --all-columns (or its --all alias) → no column filter
           // resolvedBoardId stays as-is, no columnId set
         } else if (config.defaultList) {
           // Option C: use defaultList from profile config

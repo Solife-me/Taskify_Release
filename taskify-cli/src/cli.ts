@@ -51,6 +51,8 @@ export type CliDependencies = {
   shareTransport?: ShareTransport;
   /** One-off relay sessions (profiles, contacts, bot command lists). */
   withStandaloneSession?: CommandContextDependencies["withStandaloneSession"];
+  /** The CLI's relay session, for commands that drive one directly. */
+  createCliNostrSession?: CommandContextDependencies["createCliNostrSession"];
   version?: string;
 };
 
@@ -76,6 +78,7 @@ function composeProgram(dependencies: CliDependencies = {}) {
     prompt: dependencies.prompt,
     shareTransport: dependencies.shareTransport,
     withStandaloneSession: dependencies.withStandaloneSession,
+    createCliNostrSession: dependencies.createCliNostrSession,
   });
   const initRuntime = context.initRuntime;
   const relayCheck = dependencies.checkRelay ?? checkRelay;

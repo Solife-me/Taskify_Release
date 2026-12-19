@@ -9,6 +9,7 @@ import { DEFAULT_PUBLIC_FILE_STORAGE_SERVER, DEFAULT_RELAYS, saveProfiles, type 
 import { uploadBlobToBlossom } from "../blossomUpload.js";
 import { mimeTypeFromPath, uploadImageToNip96 } from "../nip96Upload.js";
 import { fetchLatestProfileEvent,publishProfile } from "../profileMeta.js";
+import { agentFailure,agentSuccess,writeAgentJson } from "../shared/agentOutput.js";
 import type { CommandContext } from "./context.js";
 
 export function registerProfileCommands(program: Command, context: Pick<CommandContext, "loadConfig" | "withStandaloneSession">): void {
@@ -414,33 +415,48 @@ export function registerProfileCommands(program: Command, context: Pick<CommandC
   profileCmd
     .command("fetch-meta [name]")
     .description("Fetch and display current Nostr profile metadata from relays (defaults to active profile)")
-    .option("--json", "Output raw kind:0 event as JSON")
+    .option("--json", "Output one JSON envelope (the default; accepted for scripts that pass it)")
     .action(async (name: string | undefined, opts: { json?: boolean }) => {
+      const command = "profile.fetch-meta";
+      const fail = (message: string, code = "COMMAND_FAILED"): void => {
+        if (opts.json) {
+          writeAgentJson(agentFailure(command, code, message));
+        } else {
+          console.error(chalk.red(message));
+        }
+        process.exitCode = 1;
+      };
       const config = await loadConfig(program.opts().profile as string | undefined);
       const profileName = name ?? config.activeProfile;
       const profile = config.profiles[profileName];
       if (!profile) {
-        console.error(chalk.red(`Profile not found: "${profileName}"`));
-        process.exitCode = 1; return;
+        fail(`Profile not found: "${profileName}". Available: ${Object.keys(config.profiles).join(", ")}`, "CONFIG_INVALID");
+        return;
       }
       if (!profile.nsec) {
-        console.error(chalk.red("No nsec configured for this profile."));
-        process.exitCode = 1; return;
+        fail("No nsec configured for this profile.", "CONFIG_INVALID");
+        return;
       }
       const decoded = nip19.decode(profile.nsec);
-      if (decoded.type !== "nsec") { console.error(chalk.red("Invalid nsec")); process.exitCode = 1; return; }
+      if (decoded.type !== "nsec") { fail("Invalid nsec", "CONFIG_INVALID"); return; }
       const pubkeyHex = getPublicKey(decoded.data as Uint8Array);
 
-      console.log(chalk.dim("  Fetching profile metadata from relays..."));
+      // Progress is a diagnostic: keep stdout to the one machine-readable value.
+      process.stderr.write(chalk.dim("  Fetching profile metadata from relays...\n"));
       const { event, metadata } = await fetchLatestProfileEvent(pubkeyHex, profile.relays ?? [], { withSession: withStandaloneSession });
 
       if (!event) {
-        console.log(chalk.yellow("No kind:0 profile event found on relays."));
+        if (opts.json) {
+          // Still one JSON value on stdout for an empty result.
+          writeAgentJson(agentSuccess(command, { event: null, metadata: {}, profile: profileName, npub: nip19.npubEncode(pubkeyHex) }, { profile: config.selectedProfile }));
+        } else {
+          console.log(chalk.yellow("No kind:0 profile event found on relays."));
+        }
         return;
       }
 
       if (opts.json) {
-        console.log(JSON.stringify(event, null, 2));
+        writeAgentJson(agentSuccess(command, { event, metadata, profile: profileName, npub: nip19.npubEncode(pubkeyHex) }, { profile: config.selectedProfile }));
       } else {
         const npub = nip19.npubEncode(pubkeyHex);
         console.log(chalk.bold(`Profile: ${profileName}`));

@@ -9,6 +9,7 @@ buildTaskShareEnvelope,
 resolveBoardReference
 } from "taskify-core";
 import { renderJson } from "../render.js";
+import { inboundSharePolicy } from "../shared/sharePolicy.js";
 import { rethrowReportedError, type CommandContext } from "./context.js";
 import { eventInviteAction } from "./events.js";
 
@@ -116,7 +117,12 @@ export function registerSharingCommands(program: Command, context: Pick<CommandC
       let exitCode = 0;
       try {
         const senderHex = nsecToHexOrThrow(config.nsec);
-        const inbox = await shareTransport.fetchInbox({ recipientSecretHex: senderHex, relays: config.relays, limit: 100 });
+        const policy = inboundSharePolicy(config);
+        const inbox = (await shareTransport.fetchInbox({ recipientSecretHex: senderHex, relays: config.relays, limit: 100 }))
+          .filter((item) => policy.allowed(item.senderPubkey));
+        if (policy.allowlistOnly) {
+          process.stderr.write(`Inbound shares: allowlist-only; ${config.trustedNpubs.length} key(s) allowed.\n`);
+        }
         if (opts.apply) {
           const processed = new Set(config.processedInboxRumorIds ?? []);
           for (const item of inbox) {

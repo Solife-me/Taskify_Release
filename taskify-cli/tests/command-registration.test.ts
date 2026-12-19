@@ -89,10 +89,15 @@ test("trust, relay, and cache actions preserve local state and exit codes", () =
   const run = (...args: string[]) => spawnSync(process.execPath, ["--import", pathToFileURL(loader).href, cli, "-P", "work", ...args], { env, encoding: "utf8", timeout: 10000 });
   const config = () => JSON.parse(readFileSync(configPath, "utf8"));
   try {
-    for (let i = 0; i < 2; i++) assert.equal(run("trust", "add", "npub-test").status, 0);
-    assert.deepEqual(config().profiles.work.trustedNpubs, ["npub-test"]);
-    assert.match(run("trust", "list").stdout, /npub-test/);
-    assert.equal(run("trust", "remove", "npub-test").status, 0);
+    // Public test keys only. `trust add` now rejects anything that is not an npub or 64 hex chars.
+    const trustedHex = "ab".repeat(32);
+    const trustedNpub = nip19.npubEncode(trustedHex);
+    assert.equal(run("trust", "add", "npub-test").status, 1);
+    assert.deepEqual(config().profiles.work.trustedNpubs ?? [], [], "a rejected key writes nothing");
+    for (let i = 0; i < 2; i++) assert.equal(run("trust", "add", trustedHex).status, 0);
+    assert.deepEqual(config().profiles.work.trustedNpubs, [trustedNpub]);
+    assert.match(run("trust", "list").stdout, new RegExp(trustedNpub));
+    assert.equal(run("trust", "remove", trustedHex).status, 0);
     assert.deepEqual(config().profiles.work.trustedNpubs, []);
     const originalRelays = config().profiles.work.relays;
     const relay = "wss://relay.example.test";

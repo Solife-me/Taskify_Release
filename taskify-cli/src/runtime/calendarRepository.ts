@@ -122,7 +122,7 @@ export function createCalendarRepository(context: RuntimeContext) {
       ["entity", "event"],
     ];
     try {
-      await session.publishSigned(event, boardKeys.signer, boardRelays(boardId));
+      await session.publishSigned(event, boardKeys.signer, boardRelays(boardId), { returnEvent: true });
       const viewEvent = session.createEvent();
       viewEvent.kind = TASKIFY_CALENDAR_VIEW_KIND;
       viewEvent.created_at = event.created_at;
@@ -131,7 +131,7 @@ export function createCalendarRepository(context: RuntimeContext) {
         ["d", calEventId],
         ["a", calendarAddress(TASKIFY_CALENDAR_EVENT_KIND, boardKeys.pk, calEventId)],
       ];
-      await session.publishSigned(viewEvent, boardKeys.signer, boardRelays(boardId));
+      await session.publishSigned(viewEvent, boardKeys.signer, boardRelays(boardId), { returnEvent: true });
     } catch (err) {
       throw err;
     }
