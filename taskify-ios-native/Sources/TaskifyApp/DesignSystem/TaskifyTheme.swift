@@ -384,11 +384,28 @@ struct TaskifyAppBackground: View {
     @AppStorage(TaskifyAppearanceSettings.revisionKey) private var revision = ""
 
     var body: some View {
+        TaskifyWallpaper()
+            .id(revision)
+    }
+}
+
+private struct TaskifyWallpaper: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var image: UIImage?
+
+    // A notification can create Chat while complete file protection blocks reads.
+    // Keep successful loads for this appearance revision and retry missed reads.
+    private func loadIfNeeded() {
+        guard image == nil, TaskifyAppearanceSettings.hasBackgroundImage else { return }
+        image = TaskifyAppearanceSettings.backgroundImage
+    }
+
+    var body: some View {
         GeometryReader { proxy in
             ZStack {
                 Color.black
 
-                if let image = TaskifyAppearanceSettings.backgroundImage {
+                if let image {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
@@ -412,7 +429,13 @@ struct TaskifyAppBackground: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .id(revision)
+        .onAppear(perform: loadIfNeeded)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { loadIfNeeded() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            loadIfNeeded()
+        }
     }
 }
 
