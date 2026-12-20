@@ -1,0 +1,55 @@
+# Taskify bot calls
+
+A caller opens a one-to-one bot chat on iOS, macOS or the PWA, taps the phone and checks the displayed service domain before starting the microphone. The call runs in the foreground. Keep the conversation open. Hang up before switching accounts. The microphone stays live during playback unless muted.
+
+The phone appears after a fresh verified bot catalog grants voice to the current account. Hermes permits owners and family members. It rechecks roles at connection, during the call and on dispatch. A friend, group or unknown account cannot call. One bot accepts one call at a time. Calls last at most an hour. A caller can make one attempt every five seconds.
+
+## Operator setup
+
+1. Build the push relay 0.6.0 image and follow [the two-stage StartOS release](../../taskify-push-relay/UPDATING.md). The old production pin keeps the voice action and interface hidden. Push and voice run in distinct subcontainers in the same package. A package restart can interrupt both.
+2. In **Configure voice calls**, enter `wss://voice.solife.me/v1`, the bot’s 64-character lowercase hex public key and the ICE settings below. Use a comma between entries. An empty bot list disables the daemon. Starting the daemon needs no inbound port on Hermes.
+3. Route only the **Voice signaling** interface to `voice.solife.me` with TLS and WebSocket upgrades. The daemon listens on 8081 internally. Keep push on its existing interface. Check for HTTP 200 at `https://voice.solife.me/healthz`. The existing HTTP tunnel can carry signaling. Make coturn reachable separately on its listener and configured relay ports.
+4. Build the plugin with `python3 scripts/package-hermes-voice.py /tmp/nostr-dm-platform-voice.zip` from the repository root. Install the directory inside the archive through the Hermes plugin manager so it resolves the optional Python wheels. Use a voice-capable gateway with the profile media API. Set `NOSTR_DM_VOICE_URL=wss://voice.solife.me/v1` in that bot’s profile, enable transcription and choose the STT and TTS providers. Restart the gateway, then reopen the DM to refresh discovery. The bot connects outbound over WSS. Keep its admin/control interface private.
+5. Place a call on Wi-Fi and interrupt a long reply. Verify that the bot stops speaking and responds to the new request. Repeat from cellular with **Relay only** selected to test coturn. Check that a normal typed DM and a push wake still work after hangup. Use a test account with harmless tools.
+
+### Coturn
+
+Use the existing external service with TURN REST shared-secret authentication. Check compatibility with its current users before changing authentication. The following example assumes that all three listeners are enabled.
+
+```
+stun:turn.example.org:3478,turn:turn.example.org:3478?transport=udp,turns:turn.example.org:5349?transport=tcp
+```
+
+Use the matching server secret in the masked StartOS field. Never put it in the client or plugin. The relay generates independent temporary credentials for the two peers after bot acceptance. They expire after 65 minutes. They may still work after a hangup until expiry. Apply bandwidth and allocation quotas and appropriate peer address restrictions on coturn. The Python endpoint uses the first supported TURN entry. Test the transport order on the Hermes network.
+
+Leaving the ICE list empty allows direct communication on suitable networks only. Relay-only calling fails closed without TURN. Relay-only mode limits the caller’s ICE candidates to TURN relays. The TURN operator and signaling infrastructure still see connection metadata. Direct mode can disclose peer network addresses. The relay sees SDP and public keys and keeps call state in memory. Keep bodies, credentials and WebSocket payloads out of proxy logs. Apply connection and request limits at the gateway.
+
+### Standalone signaling
+
+For staging, run `node src/voice-main.js` from `push-relay` with `VOICE_CONFIG_PATH` pointing to a mode-0600 JSON file readable by the service user. The Docker image uses the same command with working directory `/app`. Set `PORT` to override 8081. A direct-only example follows. Replace the example key with the real bot public key.
+
+```json
+{
+  "endpoint": "wss://voice.solife.me/v1",
+  "bots": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+  "urls": [],
+  "secret": ""
+}
+```
+
+## Wire protocol
+
+The existing encrypted grant in the bot's kind-30078 catalog can include an optional `voice` string with the WSS endpoint. The catalog shape, command mask and public tags stay compatible. Credentials never appear in discovery.
+
+- Each /v1 socket receives a random challenge. Clients return signed Nostr-format kind-20078 envelopes on this socket only. Their JSON content includes the endpoint, challenge and operation. These signals never go to Nostr relays. The relay rejects signatures older than 60 seconds or more than 60 seconds ahead.
+- The bot signs `register`. The caller signs `call` with the bot key, random 256-bit call ID and transcript preference. The bot verifies the signed request and signs `accept` or `end`. Both peers receive temporary ICE settings after acceptance.
+- The caller signs a complete non-trickle SDP offer and the bot signs the corresponding answer. Both include the recipient, call ID and the signed acceptance event ID. The receiver verifies the expected key, target, endpoint, session and signature before using the SDP. This binds WebRTC fingerprints to the Nostr identities. Opus audio uses DTLS-SRTP directly between endpoints or through TURN.
+- Hangup closes the caller socket. Disconnect, timeout or revocation releases the call. Signaling loss ends the call. The bot reconnects for new calls.
+
+## Speech and retention
+
+Hermes detects speech in 20 ms frames, buffers a short pre-roll and ends an utterance after roughly 440 ms of silence or 30 seconds. A new speech onset clears queued PCM and invalidates the previous response. Interrupting audio does not undo tools that already ran. The profile transcriber receives a temporary WAV. The transcript enters the same DM session with slash-command parsing disabled and normal tool permissions. Streaming TTS uses the gateway's PCM adapter when available. Otherwise the plugin uses the profile's PCM or file synthesis once text arrives. Latency depends on the configured providers. Provider processing and Hermes session retention still apply. Choose local providers if audio must stay on Hermes.
+
+**Save transcript in this DM** is off by default. When checked, a normal completed call delivers a single encrypted DM containing up to 12,000 characters of recognized requests and generated replies. It can include text that was interrupted before playback finished. A lost bot connection can prevent delivery. Approvals, attachments and fallback text if synthesis fails can still appear in the DM independently.
+
+The clients share a bundled call view. The Apple apps use WebKit with native Nostr signing, and the PWA uses its current identity. Incoming calls, background CallKit integration, native speech-to-speech models and human or group calling are outside this version.

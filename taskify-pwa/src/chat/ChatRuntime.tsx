@@ -706,6 +706,7 @@ persistBlockedPeers,
   const [botCommandCatalog, setBotCommandCatalog] = useState<{
     key: string;
     commands: BotCommand[];
+    voice?: import("./BotCall").VoiceGrant;
   } | null>(null);
   const activeBotPeer = !activeThread?.groupId ? activeThread?.peerPubkey?.toLowerCase() : undefined;
   const botCommandIdentity = nostrIdentityInfo.identity;
@@ -734,8 +735,11 @@ persistBlockedPeers,
         if (!event) return;
         const entry = saveCachedBotCommands(activeBotPeer, commands, event);
         if (activeBotKeyRef.current !== activeBotKey) return;
-        setBotCommandCatalog({ key: activeBotKey,
-          commands: visibleBotCommands(activeBotPeer, botCommandIdentity, entry) });
+        let voice: import("./BotCall").VoiceGrant | undefined;
+        const visible = visibleBotCommands(activeBotPeer, botCommandIdentity, entry, grant => {
+          if (entry.published?.id === event.id) voice = grant;
+        });
+        setBotCommandCatalog({ key: activeBotKey, commands: visible, voice });
       } catch {
         // Offline or unreachable — cached commands (if any) still stand.
       } finally {
@@ -1417,6 +1421,7 @@ persistBlockedPeers,
   const value = {
     chatAttachTrayHeight,
     activeBotCommands,
+    activeVoice: botCommandCatalog?.key === activeBotKey ? botCommandCatalog?.voice : undefined,
     activeContact,
     activeContactId,
     activeGroupAvatarMembers,

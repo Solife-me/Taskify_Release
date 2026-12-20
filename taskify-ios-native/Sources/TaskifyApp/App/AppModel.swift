@@ -922,6 +922,15 @@ final class AppModel {
         return botCommandsCache.commands(for: publicKey) != nil
     }
 
+    private var voiceGrants: [String: (String, Date)] = [:]
+
+    @ViewBuilder func botCallButton(peer: String) -> some View {
+        if let (endpoint, expiry) = voiceGrants["\(identityPublicKey):\(peer)"],
+           expiry > Date(), let identity = try? activeIdentity(), identity.publicKeyHex == identityPublicKey {
+            BotCallButton(endpoint: endpoint, bot: peer, identity: identity).id(identityPublicKey + peer)
+        }
+    }
+
     func refreshBotCommands(publicKey: String, force: Bool = false) async {
         let account = identityPublicKey
         guard let parsed = NostrPublicKey.parse(publicKey)?.hexString else { return }
@@ -942,7 +951,8 @@ final class AppModel {
             relayURLs: TaskifyRelayURL.normalizedList(relays + appRelays),
             identity: identity
         ), acceptsAccountActivity(account) else { return }
-        botCommandsCache.save(catalog, for: parsed)
+        guard botCommandsCache.save(catalog, for: parsed) else { return }
+        voiceGrants[key] = catalog.voiceEndpoint.map { ($0, catalog.voiceExpiry) }
         botCommandsVersion += 1
     }
 

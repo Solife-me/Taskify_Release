@@ -17,6 +17,7 @@ through nostr-sdk 0.45.x (pinned >=0.45.2).
 """
 
 import asyncio
+from contextlib import contextmanager
 import base64
 import json
 import logging
@@ -503,7 +504,11 @@ class NostrDmAdapter(BasePlatformAdapter):
     _EA_CMD_BUDGET = MAX_MESSAGE_LENGTH
     reports_partial_delivery = False
 
-    def __init__(self, config: PlatformConfig):
+    _voice = None
+    _voice_module = None
+
+    def __init__(self, config: PlatformConfig, media=None):
+        self._voice_media = media
         extra = getattr(config, "extra", {}) or {}
         self.extra = extra
         self._secret = _get_scoped_secret("NOSTR_DM_NSEC") or extra.get("nsec") or ""
@@ -716,6 +721,21 @@ class NostrDmAdapter(BasePlatformAdapter):
             asyncio.create_task(self._attachment_janitor()),
             asyncio.create_task(self._retry_pending_deliveries()),
         ]
+        self._voice = None
+        endpoint = _get_scoped_secret("NOSTR_DM_VOICE_URL")
+        if endpoint and self._voice_media is not None:
+            try:
+                if __package__:
+                    from . import voice
+                else:
+                    voice = _load_sibling("voice")
+                self._voice_module = voice
+                self._voice = voice.VoiceService(
+                    endpoint, self._keys, self._voice_media, self._voice_allowed, self._voice_dispatch, self.send,
+                )
+                self._tasks.append(asyncio.create_task(self._voice.run()))
+            except Exception as exc:
+                log.warning("Voice disabled (%s). Check the endpoint and optional dependencies.", type(exc).__name__)
         # group state needs the bot pubkey — available now
         if _groups_mod is not None and self._groups is None:
             try:
@@ -866,7 +886,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             tags.append(_taskify.command_grants_tag(
                 tags, peers, lambda peer, name: self._gateway_command_allowed(peer.to_hex(), name),
                 self._encrypt_command_grant,
-                family_commands, COMMAND_REGISTRY,
+                family_commands, COMMAND_REGISTRY, voice=self._voice.endpoint if self._voice else None,
             ))
             # Two quick role changes can publish within one Nostr timestamp second.
             created_at = max(int(time.time()), self._command_catalog_created_at + 1)
@@ -1442,6 +1462,83 @@ class NostrDmAdapter(BasePlatformAdapter):
         await self._dispatch_as_sender(event, sender)
         return tuple(file.rumor_id for file in files)
 
+    def _voice_allowed(self, peer):
+        return self._sender_role(peer) in ("owner", "family")
+
+    async def _voice_dispatch(self, peer, text):
+        if not self._voice_allowed(peer) or not self._check_loop_guard(peer, peer, is_group=False):
+            return
+        rid = "voice-" + os.urandom(16).hex()
+        source = self.build_source(chat_id=peer, chat_name=f"nostr {peer[:8]}…",
+                                   chat_type="dm", user_id=peer, message_id=rid)
+        if self._sender_role(peer) == "family":
+            self._remember_family_prompt(peer, peer, rid, text)
+        # Hermes gates clause-by-clause PCM on voice input. This transcript
+        # already has text and intentionally carries no attachment.
+        event = MessageEvent(text=text, message_type=MessageType.VOICE, user_id=peer,
+                             user_name=f"npub…{peer[-8:]}", source=source, raw_message=self._voice_turn(peer),
+                             message_id=rid, media_urls=[], media_types=[])
+        event.allow_gateway_control = False
+        event.channel_prompt = "Live voice call. Give a concise spoken answer."
+        await self._dispatch_as_sender(event, peer)
+
+    def _voice_turn(self, chat_id):
+        turn = self._voice_module.current.get() if self._voice_module else None
+        if turn and turn.call.service is self._voice and turn.call.peer == chat_id:
+            return turn
+        return None
+
+    @contextmanager
+    def claim_admission_turn(self, event, raw):
+        # Hermes can drain several queued DM rows on one task. Bind the
+        # in-memory call only for its own row, even across an interruption.
+        module = self._voice_module
+        if module is None:
+            yield
+            return
+        turn = raw if isinstance(raw, module.Turn) and raw.call.service is self._voice else None
+        token = module.current.set(turn)
+        try:
+            yield
+        finally:
+            module.current.reset(token)
+
+    def _should_auto_tts_for_chat(self, chat_id):
+        if self._voice_turn(chat_id):
+            return True
+        return super()._should_auto_tts_for_chat(chat_id)
+
+    def _wants_auto_tts(self, event, *args, **kwargs):
+        # The call owns fallback synthesis. Never also generate a Blossom voice message.
+        if self._voice_turn(event.source.chat_id):
+            return False
+        return super()._wants_auto_tts(event, *args, **kwargs)
+
+    def supports_streaming_tts(self, chat_id, audio_format):
+        turn = self._voice_turn(chat_id)
+        return bool(turn and turn.active() and audio_format.channels == 1 and audio_format.sample_width == 2)
+
+    async def begin_streaming_tts(self, chat_id, audio_format, metadata=None):
+        if not self.supports_streaming_tts(chat_id, audio_format):
+            return None
+        turn = self._voice_turn(chat_id)
+        turn.audio_format = audio_format
+        turn.chat_id = chat_id
+        return turn
+
+    async def write_streaming_tts(self, handle, chunk):
+        await handle.write(chunk, handle.audio_format.sample_rate)
+
+    async def finish_streaming_tts(self, handle, *, interrupted=False):
+        if interrupted:
+            await self.abort_streaming_tts(handle)
+        elif handle.active():
+            await handle.push(None)
+
+    async def abort_streaming_tts(self, handle, error=None):
+        if handle.call.turn is handle:
+            handle.call.interrupt()
+
     async def _dispatch_as_sender(self, event, sender):
         token = (_role_policy.set_actor(sender, owner=self._owner_hex(), conversation=event.source.chat_id)
                  if _role_policy is not None else None)
@@ -1920,6 +2017,16 @@ class NostrDmAdapter(BasePlatformAdapter):
                    metadata: Optional[Dict[str, Any]] = None, *, picker=None,
                    link_reply: bool = False, command_approval=None, family_approval_id=None,
                    additional_tags=()) -> SendResult:
+        turn = self._voice_turn(chat_id)
+        if turn and not (picker or command_approval or family_approval_id or additional_tags
+                         or (metadata or {}).get("is_approval_prompt")):
+            try:
+                if turn.active():
+                    turn.call.record("Hermes", content)
+                await turn.speak(content)
+                return SendResult(success=True)
+            except Exception as exc:
+                log.warning("Voice playback failed (%s), delivering text in DM", type(exc).__name__)
         if (metadata or {}).get("is_approval_prompt") and _normalize_pubkey_hex(chat_id) != self._owner_hex():
             return SendResult(success=False, error="Native approval prompts require the configured owner's DM")
         # group room chat_id (64-hex sha256, not a pubkey) -> group fanout
@@ -2298,6 +2405,8 @@ class NostrDmAdapter(BasePlatformAdapter):
         converge here: ``play_tts()`` defaults to ``send_voice()`` (voice input), and the
         runner's ``_deliver_voice_reply()`` calls it directly (``/voice all``).
         """
+        if self._voice_turn(chat_id) and not (metadata or {}).get("_nostr_model_media"):
+            return SendResult(success=True)
         # expire_after_ttl: TTS voice replies are the ONLY uploads that get swept. Everything
         # else (photos, documents, audio sent as a file) keeps the server's own retention.
         return await self._send_file_msg(chat_id, audio_path, caption, reply_to,
@@ -2427,7 +2536,7 @@ def register(ctx) -> None:
     ctx.register_platform(
         name=PLATFORM_NAME,
         label="Nostr (NIP-17 DM)",
-        adapter_factory=lambda cfg: NostrDmAdapter(cfg),
+        adapter_factory=lambda cfg: NostrDmAdapter(cfg, getattr(ctx, "media", None)),
         check_fn=check_requirements,
         required_env=["NOSTR_DM_NSEC", "NOSTR_DM_OWNER_NPUB"],
         install_hint="Install 'nostr-sdk>=0.45.2,<0.46' through the Hermes package manager",

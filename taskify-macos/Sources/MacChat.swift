@@ -808,6 +808,7 @@ private struct MacChatComposer: View {
             } else {
                 HStack(alignment: .bottom, spacing: 8) {
                     if let botCommands, !botCommands.isEmpty {
+                        model.botCallButton(peer: peer)
                         Button {
                             commandMenuOverride = visibleBotCommands == nil
                         } label: {

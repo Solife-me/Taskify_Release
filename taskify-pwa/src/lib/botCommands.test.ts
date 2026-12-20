@@ -5,7 +5,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from "nostr-too
 import type { SessionPool } from "../nostr/SessionPool";
 import { LS_BOT_COMMANDS_CACHE } from "../localStorageKeys";
 import {
-  fetchBotCommands, parseBotCommands, loadCachedBotCommands,
+  fetchBotCommands, visibleBotCommands, parseBotCommands, loadCachedBotCommands,
   saveCachedBotCommands, shouldRefreshCachedBotCommands, loadVisibleBotCommands,
   commandsForReceipt, loadCommandPermissionReceipt, saveCommandPermissionReceipt,
   type BotCommand,
@@ -54,6 +54,29 @@ describe("bot commands", () => {
     saveCommandPermissionReceipt(bot, identity, { role: "family", commands: ["status"] });
     expect(loadCommandPermissionReceipt(bot, identity)?.commands).toEqual(["status"]);
     expect(loadCommandPermissionReceipt(bot, "c".repeat(64))).toBeNull();
+  });
+
+  it("only offers voice from a fresh, private owner or family grant", () => {
+    const botKey = generateSecretKey();
+    const caller = generateSecretKey();
+    const identity = { secret: bytesToHex(caller), pubkey: getPublicKey(caller) };
+    const key = nip44.v2.utils.getConversationKey(botKey, identity.pubkey);
+    const offer = vi.fn();
+    function check(role: string, voice: string, age = 0) {
+      const payload = nip44.v2.encrypt(JSON.stringify({ role, mask: "1", voice }), key);
+      visibleBotCommands(getPublicKey(botKey), identity, {
+        commands: [{ name: "help", description: "Help", roles: ["family", "owner", "friend"] }],
+        published: { id: "catalog", createdAt: Math.floor(Date.now()/1000) - age,
+          grantTags: [["taskify-bot-command-grants", "v1", payload]] },
+      }, offer);
+    }
+    const url = "wss://voice.example/v1";
+    check("friend", url);
+    check("family", url, 3601);
+    check("owner", "ws://insecure.example/v1");
+    expect(offer).not.toHaveBeenCalled();
+    check("family", url);
+    expect(offer).toHaveBeenCalledWith(expect.objectContaining({ account: identity.pubkey, endpoint: url }));
   });
 
   it("reads published grants without a receipt and keeps a newer revocation", async () => {

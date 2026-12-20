@@ -103,7 +103,7 @@ def permission_tags(role, commands):
     )]
 
 
-def command_grants_tag(tags, peers, allowed, encrypt, family_commands, registry):
+def command_grants_tag(tags, peers, allowed, encrypt, family_commands, registry, voice=None):
     """Put the private per-peer grants in the same signed event as their catalog."""
     catalog = [tag[1] for tag in tags if tag[0] == "command"]
     grants = [COMMAND_GRANTS_TAG, VERSION]
@@ -112,7 +112,10 @@ def command_grants_tag(tags, peers, allowed, encrypt, family_commands, registry)
             role, lambda name: allowed(peer, name), family_commands, registry,
         )
         mask = "".join("1" if name in permitted else "0" for name in catalog)
-        ciphertext = encrypt(peer, json.dumps({"role": role, "mask": mask}, separators=(",", ":")))
+        grant = {"role": role, "mask": mask}
+        if voice and role in ("owner", "family"):
+            grant["voice"] = voice
+        ciphertext = encrypt(peer, json.dumps(grant, separators=(",", ":")))
         if ciphertext:
             grants.append(ciphertext)
     return grants

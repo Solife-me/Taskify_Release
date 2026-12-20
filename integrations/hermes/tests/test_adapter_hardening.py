@@ -65,6 +65,41 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             scoped.start()
             self.addCleanup(scoped.stop)
 
+    async def test_voice_dispatch_uses_dm_identity_and_disables_control(self):
+        await self.app._voice_dispatch(self.peer, "hello")
+        self.app.handle_message.assert_not_awaited()
+        await self.app._voice_dispatch(self.owner, "/reset")
+        event = self.app.handle_message.await_args.args[0]
+        self.assertEqual(event.message_type, adapter.MessageType.VOICE)
+        self.assertFalse(event.allow_gateway_control)
+        self.assertEqual(event.source.user_id, self.owner)
+        self.assertEqual(event.source.chat_id, self.owner)
+        self.assertFalse(event.media_urls)
+
+    async def test_voice_stream_only_belongs_to_its_call_row(self):
+        try:
+            import voice
+        except ImportError:
+            self.skipTest("Install voice dependencies")
+        self.app._voice_module = voice
+        self.app._voice = SimpleNamespace(allowed=self.app._voice_allowed)
+        call = voice.Call(self.app._voice, self.owner, "call")
+        call.turn = voice.Turn(call)
+        fmt = SimpleNamespace(sample_rate=24000, channels=1, sample_width=2)
+        with self.app.claim_admission_turn(None, call.turn):
+            self.assertTrue(self.app._should_auto_tts_for_chat(self.owner))
+            self.assertFalse(self.app.supports_streaming_tts(self.peer, fmt))
+            handle = await self.app.begin_streaming_tts(self.owner, fmt)
+            await self.app.write_streaming_tts(handle, bytes(2400))
+            self.assertTrue(handle.audible)
+            with self.app.claim_admission_turn(None, None):
+                self.assertFalse(self.app.supports_streaming_tts(self.owner, fmt))
+            await self.app.abort_streaming_tts(handle)
+            await self.app.write_streaming_tts(handle, bytes(2400))
+            self.assertTrue(call.out.queue.empty())
+        self.assertIsNone(self.app._voice_turn(self.owner))
+        await call.close()
+
     async def test_unconfigured_owner_does_not_admit_first_sender_or_connect(self):
         self.app._configured_owner = ""
         self.app._secret = self.bot.secret_key().to_hex()

@@ -2042,6 +2042,7 @@ struct DirectMessageConversationView: View {
                 .accessibilityLabel(isSendingAttachment ? "Preparing attachment" : "Add attachment")
 
                 if offersBotCommands {
+                    model.botCallButton(peer: peerPublicKey)
                     Button {
                         botCommandMenuOverride = visibleBotCommands == nil
                     } label: {

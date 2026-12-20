@@ -13,5 +13,5 @@ COPY src ./src
 # by it; StartOS mounts the volume root-owned, and the package's `chown` step hands it over.
 RUN mkdir -p /data && chown node:node /data
 USER node
-EXPOSE 8080
+EXPOSE 8080 8081
 CMD ["node", "src/main.js"]

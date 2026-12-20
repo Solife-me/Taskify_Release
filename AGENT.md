@@ -52,7 +52,7 @@ Taskify_Release/
 │   ├── Tests/           # Mac presentation and runtime-configuration regression tests
 │   └── UITests/         # Isolated app-host smoke tests; never use a production identity/store
 │
-├── push-relay/           # Dedicated NIP-17 inbox relay and APNs/FCM/Web Push bridge
+├── push-relay/           # NIP-17 inbox, APNs/FCM/Web Push and optional WebRTC signaling
 │   ├── src/              # Relay, NIP-42/NIP-98 auth, store, APNs provider
 │   └── test/             # Protocol, persistence, APNs, and WebSocket integration tests
 ├── taskify-push-relay/   # StartOS package pinned to the published multi-architecture relay image
@@ -84,6 +84,7 @@ Taskify is a **privacy-first, local-first task manager** with Nostr-based sync a
 | **Native iOS app** | SwiftUI, TaskifyCore | Native task/chat/wallet client, NIP-17 inbox, local notification classification |
 | **Native macOS app** | SwiftUI/AppKit, shared native services | Desktop boards, agenda, chat and settings (no wallet; it does not link `TaskifyWallet`); see taskify-macos/README.md for parity gaps |
 | **Taskify Push Relay** | Node.js, Nostr, APNs, Web Push, StartOS | Encrypted kind-1059 retention, opaque-token APNs rich-preview delivery, and generic Web Push chat alerts for the PWA |
+| **Bot calls** | WebRTC, coturn, signed WebSocket signaling | [Setup and protocol](docs/reference/bot-voice.md). The clients share TaskifyCore/CallAssets. Hermes opts in with `NOSTR_DM_VOICE_URL`. The separate signaling daemon uses `VOICE_CONFIG_PATH` and `PORT`. |
 | **Hermes chat integration** | Python, Hermes Agent, NIP-17 | Publishes command menus and dispatches encrypted chat with role and delivery policy |
 | **Nostr relay network** | NDK, nostr-tools | Decentralized event transport and persistence |
 
@@ -135,6 +136,7 @@ Backups
 |---|---|---|
 | **NIP-01** | Core Nostr event structure | `nostr/`, `domains/nostr/` |
 | **NIP-11 / NIP-56 / BUD-09** | Signed kind 1984 reports to the selected relay serving an encrypted event, operator contact discovery, and blob reports to the file host | `taskify-ios-native/Sources/TaskifyCore/Nostr/PrivateChatReport.swift` |
+| **Bot voice** | Private grant and socket-only signed kind 20078 envelopes | `push-relay/src/voice.js`, `integrations/hermes/voice.py` |
 | **NIP-17** | Private DMs, kind-10050 inbox relay preferences, sender/recipient delivery copies | `taskify-ios-native/Sources/TaskifyCore/Nostr/NostrSharedInbox.swift`, `taskify-ios-native/Sources/TaskifyCore/Nostr/NIP17InboxRelayResolver.swift` |
 | **NIP-59** | Gift-wrapped Nostr events with randomized timestamps and ephemeral outer keys | `taskify-ios-native/Sources/TaskifyCore/Nostr/NostrSharedInbox.swift` |
 | **NIP-42** | Relay authentication | `nostr/RelayAuth.ts`, `taskify-ios-native/Sources/TaskifyCore/Sync/TaskSyncEngine.swift`, `push-relay/src/server.js` |
@@ -482,3 +484,9 @@ and `relay-auth.test.ts` cover cooperative/cancellable mining and duplicate AUTH
 challenges. Native `NostrProofOfWorkTests` and `NostrRelayAuthenticationTests` cover
 signed work across native/Watch and acknowledgement-gated replay. Keep the original
 event immutable and save each relay-specific signed variant before submitting it.
+
+
+Bot call coverage includes relay signaling and TURN credentials in `push-relay/test/voice.test.js`,
+optional WebRTC loopback and interruption tests in `integrations/hermes/tests/test_voice.py`,
+and grant tests in BotCommandsTests and botCommands.test.ts. Keep cellular TURN and physical
+device microphone checks on the release checklist.

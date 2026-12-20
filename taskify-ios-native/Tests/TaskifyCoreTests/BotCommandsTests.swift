@@ -268,7 +268,7 @@ struct BotCommandsTests {
             BotCommand(name: "status", description: "Status", roles: [.owner, .family]),
         ]
         let ciphertext = try NIP44V2.encrypt(
-            Data(#"{"role":"family","mask":"01"}"#.utf8),
+            Data(#"{"role":"family","mask":"01","voice":"wss://voice.example/v1"}"#.utf8),
             privateKey: identity.privateKey, publicKey: family.publicKey
         )
         func event(grants: [String], at createdAt: Int) throws -> NostrEvent {
@@ -286,6 +286,8 @@ struct BotCommandsTests {
         let original = try event(grants: [ciphertext], at: now)
         let expired = try event(grants: [ciphertext], at: now - 3601)
         let usable = BotCommandCatalog(event: original, commands: commands, identity: family)
+        #expect(usable.voiceEndpoint == "wss://voice.example/v1")
+        #expect(BotCommandCatalog(event: original, commands: commands, identity: other).voiceEndpoint == nil)
         cache.save(BotCommandCatalog(event: expired, commands: commands, identity: family), for: bot)
         #expect(cache.authorizedCommands(for: bot, identityPublicKey: family.publicKeyHex) == [])
         cache.save(usable, for: bot)

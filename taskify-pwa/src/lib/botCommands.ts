@@ -1,5 +1,5 @@
 import { hexToBytes } from "@noble/hashes/utils.js";
-import { nip44, verifyEvent, type Event as NostrEvent } from "nostr-tools";
+import { finalizeEvent, nip44, verifyEvent, type Event as NostrEvent } from "nostr-tools";
 
 import type { SessionPool } from "../nostr/SessionPool";
 import { LS_BOT_COMMANDS_CACHE } from "../localStorageKeys";
@@ -145,6 +145,7 @@ export function visibleBotCommands(
   peerHex: string,
   identity: { pubkey: string; secret: string } | null,
   { commands, published }: Pick<CachedBotCommandsEntry, "commands" | "published">,
+  onVoice?: (grant: import("../chat/BotCall").VoiceGrant) => void,
 ): BotCommand[] {
   const grantTags = published?.grantTags;
   if (!grantTags?.length) {
@@ -157,9 +158,17 @@ export function visibleBotCommands(
     for (const payload of grantTags[0].slice(2)) {
       if (payload.length > 512) continue;
       try {
-        const { role, mask } = JSON.parse(nip44.v2.decrypt(payload, key));
+        const { role, mask, voice } = JSON.parse(nip44.v2.decrypt(payload, key));
         if ((role !== "owner" && role !== "family" && role !== "friend") ||
             typeof mask !== "string" || mask.length !== commands.length || /[^01]/.test(mask)) continue;
+        if (role !== "friend" && identity.pubkey !== peerHex && typeof voice === "string" &&
+            voice.length <= 96 && /^wss:\/\/[a-z0-9.-]+(?::[0-9]{1,5})?\/v1$/.test(voice) &&
+            published.createdAt <= Date.now()/1000 + 60 && new URL(voice).host) {
+          onVoice?.({ endpoint: voice, account: identity.pubkey, bot: peerHex,
+            expires: (published.createdAt + COMMAND_GRANTS_TTL_SECONDS) * 1000,
+            sign: content => finalizeEvent({ kind: 20078, content, tags: [],
+              created_at: Math.floor(Date.now()/1000) }, hexToBytes(identity.secret)) });
+        }
         return commands.filter((command, index) => mask[index] === "1" && command.roles?.includes(role));
       } catch {
         // The catalog can contain ciphertext for other accounts.

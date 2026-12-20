@@ -248,6 +248,8 @@ public struct BotCommandCatalog: Sendable {
     let createdAt: Int
     let identityPublicKey: String?
     let grantedNames: Set<String>?
+    public let voiceEndpoint: String?
+    public var voiceExpiry: Date { Date(timeIntervalSince1970: Double(createdAt) + Self.grantLifetime) }
 
     init(event: NostrEvent, commands: [BotCommand], identity: NostrIdentity?) {
         self.commands = commands
@@ -255,34 +257,41 @@ public struct BotCommandCatalog: Sendable {
         createdAt = event.createdAt
         identityPublicKey = identity?.publicKeyHex
         let grantTags = event.tags.filter { $0.first == Self.grantTag }
-        grantedNames = grantTags.isEmpty ? nil : Self.grantedNames(
+        let grant = Self.grantedNames(
             tags: grantTags, commands: commands, bot: event.publicKey, identity: identity
         )
+        grantedNames = grantTags.isEmpty ? nil : grant.names
+        voiceEndpoint = event.createdAt <= Int(Date().timeIntervalSince1970) + 60 ? grant.endpoint : nil
     }
 
     private struct Grant: Decodable {
+        let voice: String?
         let role: BotCommandRole
         let mask: String
     }
 
     private static func grantedNames(
         tags: [[String]], commands: [BotCommand], bot: String, identity: NostrIdentity?
-    ) -> Set<String> {
+    ) -> (names: Set<String>, endpoint: String?) {
         guard tags.count == 1, tags[0].dropFirst().first == "v1", let identity,
               let peer = NostrPublicKey.parse(bot),
               let key = try? NIP44V2.conversationKey(privateKey: identity.privateKey, publicKey: peer)
-        else { return [] }
+        else { return ([], nil) }
         for payload in tags[0].dropFirst(2) where payload.utf8.count <= 512 {
             guard let data = try? NIP44V2.decrypt(payload, conversationKey: key),
                   let grant = try? JSONDecoder().decode(Grant.self, from: data),
                   grant.mask.utf8.count == commands.count,
                   grant.mask.utf8.allSatisfy({ $0 == 48 || $0 == 49 })
             else { continue }
-            return Set(zip(commands, grant.mask).compactMap { command, bit in
+            let names = Set(zip(commands, grant.mask).compactMap { command, bit in
                 bit == "1" && command.roles?.contains(grant.role) == true ? command.name : nil
             })
+            guard grant.role != .friend, let voice = grant.voice, voice.utf8.count <= 96,
+                  voice.range(of: #"^wss://[a-z0-9.-]+(:[0-9]{1,5})?/v1$"#, options: .regularExpression) != nil,
+                  URL(string: voice)?.host != nil else { return (names, nil) }
+            return (names, voice)
         }
-        return []
+        return ([], nil)
     }
 }
 
@@ -464,14 +473,14 @@ public struct BotCommandsCache {
         persist(all)
     }
 
-    public func save(_ catalog: BotCommandCatalog, for publicKey: String) {
+    @discardableResult public func save(_ catalog: BotCommandCatalog, for publicKey: String) -> Bool {
         let key = publicKey.lowercased()
         var all = entries()
         let previous = all[key]
         if let publishedAt = previous?.publishedAt, let eventID = previous?.eventID,
            (catalog.createdAt < publishedAt ||
             (catalog.createdAt == publishedAt && catalog.eventID > eventID)) {
-            return
+            return false
         }
         var grants: [String: Set<String>]?
         if let grantedNames = catalog.grantedNames {
@@ -483,6 +492,7 @@ public struct BotCommandsCache {
         all[key] = Entry(commands: catalog.commands, fetchedAt: Date(), eventID: catalog.eventID,
                          publishedAt: catalog.createdAt, publishedGrants: grants)
         persist(all)
+        return true
     }
 
     private func persist(_ all: [String: Entry]) {

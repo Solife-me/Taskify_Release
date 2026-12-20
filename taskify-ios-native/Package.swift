@@ -29,7 +29,7 @@ let package = Package(
                 "TaskifyFileCipher",
                 .product(name: "P256K", package: "swift-secp256k1"),
             ],
-            path: "Sources/TaskifyCore"
+            path: "Sources/TaskifyCore", resources: [.copy("CallAssets")]
         ),
         .target(
             name: "TaskifyWatchShared",

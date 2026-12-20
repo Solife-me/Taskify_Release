@@ -9,6 +9,15 @@ fallback) over operator-approved routes, with configurable fallback relays.
 Each gateway boot publishes the bot's signed kind-10050 inbox list for
 `NOSTR_DM_RELAYS`, including NIP-13 proof of work required by those relays.
 
+## Optional WebRTC calls
+
+Install the voice ZIP built with `scripts/package-hermes-voice.py` to include the dependencies in
+`requirements-voice.txt` in the plugin manager manifest. For a source install, add those requirements
+to the gateway environment. Set `NOSTR_DM_VOICE_URL=wss://voice.solife.me/v1` and enable STT and TTS in
+the same profile. Provide the bot hex public key to the relay operator. Restart Hermes. Calls use
+the existing DM tool policy for the owner and family. The bot dials out to the signaling service.
+Keep the control socket private. See [deployment and privacy](../../docs/reference/bot-voice.md).
+
 ## Layout
 
 | File | Purpose |
@@ -252,11 +261,11 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.1.9
+version=0.2.0
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \
-  "${ref}:integrations/hermes" -- README.md plugin.yaml .env.example ':(glob)*.py'
+  "${ref}:integrations/hermes" -- README.md plugin.yaml .env.example requirements-voice.txt ':(glob)*.py'
 ```
 
 The ZIP has one `nostr-dm-platform/` directory ready to extract to `~/.hermes/plugins/`.

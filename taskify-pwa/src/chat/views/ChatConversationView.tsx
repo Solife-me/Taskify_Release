@@ -1,3 +1,4 @@
+import { BotCall } from "../BotCall";
 import type { BotCommand } from "taskify-core";
 import type { EventSigner } from "taskify-runtime-nostr";
 import React from "react";
@@ -43,6 +44,7 @@ import { projectHermesBotUi } from "../hermesModelPickerState";
 export function ChatConversationView() {
   const {
     activeBotCommands,
+    activeVoice,
     activeGroupAvatarMembers,
     activeGroupChat,
     activeGroupLeft,
@@ -301,6 +303,8 @@ export function ChatConversationView() {
                     </button>
                   );
                 })()}
+                {commands?.length && activeVoice && !activeThread.isStranger
+                  ? <BotCall key={activeVoice.account + activeVoice.bot} grant={activeVoice} /> : null}
                 <div className="chat-conversation__header-spacer" />
               </div>
 

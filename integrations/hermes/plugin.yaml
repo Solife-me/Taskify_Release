@@ -1,7 +1,7 @@
 name: nostr-dm-platform
 label: Nostr DM
 kind: platform
-version: 0.1.11
+version: 0.2.0
 description: >
   NIP-17 Nostr DM adapter for Hermes Agent. Subscribes to kind-1059
   gift wraps addressed to the bot key over Nostr relays, decrypts
@@ -27,6 +27,9 @@ requires_env:
     prompt: "Owner Nostr public key"
     password: false
 optional_env:
+  - name: NOSTR_DM_VOICE_URL
+    description: "Optional WebRTC signaling URL (wss://voice.solife.me/v1). Install requirements-voice.txt in the gateway environment first."
+    password: false
   - name: NOSTR_DM_RELAYS
     description: "Comma-separated fallback relays (wss://...)"
     prompt: "Fallback relays (comma-separated wss URLs)"
