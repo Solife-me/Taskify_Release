@@ -10,11 +10,11 @@ export const manifest = setupManifest({
   marketingUrl: 'https://solife.me',
   donationUrl: null,
   description: { short, long },
-  volumes: ['main'],
+  volumes: ['main', 'voice'],
   images: {
     main: {
       source: {
-        dockerTag: 'ghcr.io/solife-me/taskify-push-relay:0.5.4',
+        dockerTag: 'ghcr.io/solife-me/taskify-push-relay:0.6.0',
       },
       arch: ['x86_64', 'aarch64'],
     },

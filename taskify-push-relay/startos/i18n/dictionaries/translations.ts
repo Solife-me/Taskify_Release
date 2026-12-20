@@ -37,6 +37,21 @@ const english = {
   33: 'A mailto: or https:// contact for push services, usually the Worker VAPID_SUBJECT.',
   34: 'Mac App Bundle ID',
   35: 'The Mac APNs topic. It must match the signed Taskify Mac app bundle identifier.',
+  36: 'Signaling endpoint',
+  37: 'Enter the public WSS URL ending in /v1.',
+  38: 'Allowed bot keys',
+  39: 'Comma-separated hex public keys. Leave empty to disable calls.',
+  40: 'ICE servers',
+  41: 'Comma-separated STUN and TURN URLs.',
+  42: 'TURN REST secret',
+  43: 'Shared with coturn. Required when TURN is configured.',
+  44: 'Configure voice calls',
+  45: 'Allow selected bots to handle WebRTC calls.',
+  46: 'Keep the TURN secret and backups private.',
+  47: 'Voice signaling',
+  48: 'WebRTC signaling for authorized bot calls.',
+  49: 'Voice signaling is listening',
+  50: 'Waiting for voice signaling',
 } satisfies LangDict
 
 export default {

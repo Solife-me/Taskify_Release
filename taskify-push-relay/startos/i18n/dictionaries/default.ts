@@ -37,6 +37,21 @@ const dict = {
   'A mailto: or https:// contact for push services, usually the Worker VAPID_SUBJECT.': 33,
   'Mac App Bundle ID': 34,
   'The Mac APNs topic. It must match the signed Taskify Mac app bundle identifier.': 35,
+  'Signaling endpoint': 36,
+  'Enter the public WSS URL ending in /v1.': 37,
+  'Allowed bot keys': 38,
+  'Comma-separated hex public keys. Leave empty to disable calls.': 39,
+  'ICE servers': 40,
+  'Comma-separated STUN and TURN URLs.': 41,
+  'TURN REST secret': 42,
+  'Shared with coturn. Required when TURN is configured.': 43,
+  'Configure voice calls': 44,
+  'Allow selected bots to handle WebRTC calls.': 45,
+  'Keep the TURN secret and backups private.': 46,
+  'Voice signaling': 47,
+  'WebRTC signaling for authorized bot calls.': 48,
+  'Voice signaling is listening': 49,
+  'Waiting for voice signaling': 50,
 } as const
 
 export type I18nKey = keyof typeof dict

@@ -29,3 +29,16 @@ image before changing the pin; see [`UPDATING.md`](UPDATING.md) for the required
   volume before it starts.
 
 Package updates from releases before 0.5.0 cannot be downgraded after the SQLite import.
+
+## Optional voice signaling
+
+The **Configure voice calls** action saves allowed bot keys, the public WSS endpoint,
+ICE URLs and an optional masked coturn REST shared secret in the separate `voice` volume.
+Both volumes are backed up. Keep backups private. The `taskify-voice` subcontainer runs
+only with a nonempty bot list. It listens on HTTP port 8081 with WebSocket upgrades at
+`/v1` and HTTP 200 at `/healthz`. It has no access to the push volume. The second interface
+can use a separate domain. A package restart affects both daemons.
+
+No local coturn package is required. With no TURN settings, only direct connections are
+available. Test a relay-only call to diagnose TURN connectivity. Check the configured URL
+and bot key if signaling fails. See [the call guide](../docs/reference/bot-voice.md).

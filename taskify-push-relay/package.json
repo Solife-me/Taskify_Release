@@ -14,14 +14,16 @@
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {
-    "@start9labs/start-sdk": "4.1.0",
+    "@start9labs/start-sdk": "5.0.1",
     "@types/node": "^26.6.6",
     "@vercel/ncc": "^0.45.0",
     "prettier": "^3.10.1",
     "typescript": "^6.0.3"
   },
   "overrides": {
-    "@start9labs/start-sdk": "$@start9labs/start-sdk"
+    "@start9labs/start-sdk": "$@start9labs/start-sdk",
+    "cross-spawn": "7.1.2",
+    "minimatch@11": "11.0.19"
   },
   "prettier": {
     "trailingComma": "all",

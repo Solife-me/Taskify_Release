@@ -1,13 +1,13 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.5.4:0',
+  version: '0.6.0:0',
   releaseNotes: {
-    en_US: `**Role-aware bot command catalogs**
+    en_US: `**Optional WebRTC calls with bots**
 
-- Accepts authenticated kind 30078 \`taskify-bot-commands\` catalogs and serves them to explicit author queries.
-- Keeps only the newest replaceable catalog and rejects mismatched authors or malformed catalogs.
-- Lets Taskify retrieve the published role-aware command list through this relay.`,
+- Adds a Voice signaling interface and a separate process for signed call setup.
+- Use Configure voice calls to allow bot public keys and connect an existing coturn service. The relay issues temporary TURN credentials after the bot accepts.
+- Calls remain disabled until configured. Existing push settings and message data are preserved.`,
   },
   migrations: {
     up: async () => {},

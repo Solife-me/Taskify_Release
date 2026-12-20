@@ -1,6 +1,7 @@
+import { voiceConfig } from './actions/configureVoice'
 import { i18n } from './i18n'
 import { sdk } from './sdk'
-import { apnsConfigPath, dataDirectory, relayPort } from './utils'
+import { apnsConfigPath, dataDirectory, relayPort, voicePort } from './utils'
 
 export const main = sdk.setupMain(async ({ effects }) => {
   console.info(i18n('Starting Taskify Push Relay'))
@@ -8,7 +9,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
     effects,
     { imageId: 'main' },
     sdk.Mounts.of().mountVolume({
-      volumeId: 'main',
+      volume: sdk.volumes.main,
       subpath: null,
       mountpoint: dataDirectory,
       readonly: false,
@@ -17,7 +18,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
   )
 
   // StartOS mounts the volume root-owned on every start; the relay runs as the image's `node` user.
-  return sdk.Daemons.of(effects)
+  const push = sdk.Daemons.of(effects)
     .addOneshot('chown', {
       subcontainer,
       exec: {
@@ -54,5 +55,46 @@ export const main = sdk.setupMain(async ({ effects }) => {
         gracePeriod: 15_000,
       },
       requires: ['chown'],
+    })
+
+  if (!(await voiceConfig.read().const(effects))?.bots.length) return push
+  const voice = await sdk.SubContainer.of(
+    effects,
+    { imageId: 'main' },
+    sdk.Mounts.of().mountVolume({
+      volume: sdk.volumes.voice,
+      subpath: null,
+      mountpoint: '/voice',
+      readonly: false,
+    }),
+    'taskify-voice',
+  )
+  return push
+    .addOneshot('voice-owner', {
+      subcontainer: voice,
+      exec: {
+        command: ['chown', 'node:node', '/voice/config.json'],
+        user: 'root',
+      },
+      requires: [],
+    })
+    .addDaemon('voice', {
+      subcontainer: voice,
+      exec: {
+        command: ['node', 'src/voice-main.js'],
+        cwd: '/app',
+        env: { PORT: String(voicePort) },
+        sigtermTimeout: 5000,
+      },
+      ready: {
+        display: i18n('Voice signaling'),
+        fn: () =>
+          sdk.healthCheck.checkPortListening(effects, voicePort, {
+            successMessage: i18n('Voice signaling is listening'),
+            errorMessage: i18n('Waiting for voice signaling'),
+          }),
+        gracePeriod: 15000,
+      },
+      requires: ['voice-owner'],
     })
 })

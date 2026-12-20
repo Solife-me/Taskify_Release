@@ -6,7 +6,7 @@ The phone appears after a fresh verified bot catalog grants voice to the current
 
 ## Operator setup
 
-1. Build the push relay 0.6.0 image and follow [the two-stage StartOS release](../../taskify-push-relay/UPDATING.md). The old production pin keeps the voice action and interface hidden. Push and voice run in distinct subcontainers in the same package. A package restart can interrupt both.
+1. Install Taskify Push Relay 0.6.0 or newer from the Solife registry. Push and voice run in distinct subcontainers in the same package. A package restart can interrupt both.
 2. In **Configure voice calls**, enter `wss://voice.solife.me/v1`, the bot’s 64-character lowercase hex public key and the ICE settings below. Use a comma between entries. An empty bot list disables the daemon. Starting the daemon needs no inbound port on Hermes.
 3. Route only the **Voice signaling** interface to `voice.solife.me` with TLS and WebSocket upgrades. The daemon listens on 8081 internally. Keep push on its existing interface. Check for HTTP 200 at `https://voice.solife.me/healthz`. The existing HTTP tunnel can carry signaling. Make coturn reachable separately on its listener and configured relay ports.
 4. Build the plugin with `python3 scripts/package-hermes-voice.py /tmp/nostr-dm-platform-voice.zip` from the repository root. Install the directory inside the archive through the Hermes plugin manager so it resolves the optional Python wheels. Use a voice-capable gateway with the profile media API. Set `NOSTR_DM_VOICE_URL=wss://voice.solife.me/v1` in that bot’s profile, enable transcription and choose the STT and TTS providers. Restart the gateway, then reopen the DM to refresh discovery. The bot connects outbound over WSS. Keep its admin/control interface private.
