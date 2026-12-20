@@ -34,7 +34,7 @@ test('StartOS package pins the published multi-architecture relay image', async 
 
   assert.match(
     manifest,
-    /dockerTag:\s*'ghcr\.io\/solife-me\/taskify-push-relay:0\.6\.0'/,
+    /dockerTag:\s*'ghcr\.io\/solife-me\/taskify-push-relay:0\.6\.1'/,
   )
   assert.match(manifest, /arch:\s*\['x86_64',\s*'aarch64'\]/)
   assert.doesNotMatch(manifest, /dockerBuild/)
@@ -49,7 +49,9 @@ test('voice configuration stays out of the main data volume and push interface',
   assert.match(action, /base: sdk.volumes.voice/)
   assert.match(daemon, /volume: sdk\.volumes\.voice/)
   assert.match(daemon, /src\/voice-main.js/)
-  assert.match(daemon, /if \(!\(await voiceConfig\.read\(\)\.const\(effects\)\)\?\.bots\.length\)\s*return push/)
+  assert.match(action, /mode: Value.select/)
+  assert.match(action, /default: 'allowlist'/)
+  assert.match(daemon, /settings.mode !== 'open' && !settings.bots.length/)
   assert.match(interfaces, /MultiHost.of\(effects, 'voice'\)/)
   assert.match(interfaces, /MultiHost.of\(effects, 'relay'\)/)
 })

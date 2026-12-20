@@ -105,9 +105,10 @@ retention limits.
 
 ## Optional bot calls
 
-In **Configure voice calls**, set the public endpoint to `wss://voice.solife.me/v1` and allow the
-bot's hex public key. Add your comma-separated STUN and TURN URLs and the coturn REST shared secret.
+In **Configure voice calls**, set the public endpoint to `wss://voice.solife.me/v1` and choose a registration mode.
+**Allowlist** (default) accepts listed hex keys. **Open** permits any key to register and use TURN bandwidth.
+Both require NIP-42. Update Hermes to voice plugin 0.2.1 or newer first. Add your comma-separated STUN and TURN URLs and the coturn REST shared secret.
 Use the **Voice signaling** interface for `voice.solife.me`. Confirm `/healthz` returns HTTP 200.
 Keep coturn on its own reachable address. Only signaling runs through this interface.
-Set the same endpoint in the Hermes voice plugin's `NOSTR_DM_VOICE_URL`. Leave bot keys empty to
+Set the same endpoint in the Hermes voice plugin's `NOSTR_DM_VOICE_URL`. Select Allowlist and leave bot keys empty to
 disable the voice daemon. Changes can restart the package, including push.

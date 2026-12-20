@@ -4,6 +4,7 @@ import { sdk } from '../sdk'
 import { i18n } from '../i18n'
 
 const config = z.looseObject({
+  mode: z.enum(['allowlist', 'open']).default('allowlist'),
   endpoint: z.string().regex(/^wss:\/\/[a-z0-9.-]+(:[0-9]{1,5})?\/v1$/),
   bots: z.array(z.string().regex(/^[a-f0-9]{64}$/)),
   urls: z
@@ -34,10 +35,18 @@ const fields = InputSpec.of({
     maxLength: 96,
     placeholder: 'wss://voice.solife.me/v1',
   }),
+  mode: Value.select({
+    name: i18n('Bot registration'),
+    description: i18n(
+      'Open permits any NIP-42 authenticated key to register and use TURN bandwidth.',
+    ),
+    default: 'allowlist',
+    values: { allowlist: i18n('Allowlist'), open: i18n('Open') },
+  }),
   bots: Value.text({
     name: i18n('Allowed bot keys'),
     description: i18n(
-      'Comma-separated hex public keys. Leave empty to disable calls.',
+      'Allowlist only. Enter comma-separated hex keys or leave empty to disable calls.',
     ),
     default: null,
     required: false,
@@ -74,7 +83,7 @@ export const configureVoice = sdk.Action.withInput(
   'configure-voice',
   {
     name: i18n('Configure voice calls'),
-    description: i18n('Allow selected bots to handle WebRTC calls.'),
+    description: i18n('Require NIP-42 authentication for bot registration.'),
     warning: i18n('Keep the TURN secret and backups private.'),
     allowedStatuses: 'any',
     group: null,
@@ -93,6 +102,7 @@ export const configureVoice = sdk.Action.withInput(
   },
   async ({ effects, input }) => {
     const value = config.parse({
+      mode: input.mode,
       bots: list(input.bots),
       urls: list(input.urls),
       endpoint: input.endpoint,

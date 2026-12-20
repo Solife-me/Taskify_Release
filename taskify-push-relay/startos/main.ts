@@ -57,7 +57,9 @@ export const main = sdk.setupMain(async ({ effects }) => {
       requires: ['chown'],
     })
 
-  if (!(await voiceConfig.read().const(effects))?.bots.length) return push
+  const settings = await voiceConfig.read().const(effects)
+  if (!settings || (settings.mode !== 'open' && !settings.bots.length))
+    return push
   const voice = await sdk.SubContainer.of(
     effects,
     { imageId: 'main' },
