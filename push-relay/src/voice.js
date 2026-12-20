@@ -8,10 +8,11 @@ const token = () => randomBytes(32).toString('hex')
 const seconds = () => Math.floor(Date.now() / 1000)
 const callSeconds = 3600
 
-export function validateVoiceConfig({ bots, urls = [], secret, endpoint }) {
+export function validateVoiceConfig({ mode = 'allowlist', bots = [], urls = [], secret, endpoint }) {
   const uri = new URL(endpoint)
   if (uri.protocol !== 'wss:' || uri.origin + '/v1' !== endpoint ||
-      !Array.isArray(bots) || !bots.length || !bots.every(key => typeof key === 'string' && hex.test(key))) {
+      !['open', 'allowlist'].includes(mode) ||
+      !Array.isArray(bots) || (mode === 'allowlist' && !bots.length) || !bots.every(key => typeof key === 'string' && hex.test(key))) {
     throw Error('Expected a wss://host/v1 endpoint and bot public keys in hex')
   }
   if (!Array.isArray(urls) || urls.length > 8 || urls.some(url =>
@@ -75,22 +76,49 @@ export function createVoiceServer(config) {
       finish(client.call)
     })
     const challenge = token()
+    let pending
     send(client, { type: 'challenge', challenge })
     client.on('message', (data, binary) => {
       try {
         if (binary || client.readyState !== 1) throw Error()
         const event = JSON.parse(data.toString())
-        if (event.kind !== 20078 || !Number.isSafeInteger(event.created_at) ||
+        if (!client.key && seconds() > client.deadline) throw Error()
+        if (Array.isArray(event) && event[0] === 'AUTH') {
+          const auth = event[1]
+          const matches = (name, value) => {
+            const tags = auth.tags.filter(tag => tag[0] === name)
+            return tags.length === 1 && tags[0][1] === value
+          }
+          let valid = false
+          try {
+            valid = pending && event.length === 2 && auth.kind === 22242 &&
+              auth.pubkey === pending.key && auth.content === '' &&
+              Number.isSafeInteger(auth.created_at) && Math.abs(seconds() - auth.created_at) <= 60 &&
+              verifyEvent(auth) && matches('relay', config.endpoint) &&
+              matches('challenge', pending.nonce) && !bots.has(pending.key) &&
+              (config.mode === 'open' || config.bots.includes(pending.key))
+          } catch { valid = false }
+          if (!valid) {
+            send(client, ['OK', typeof auth?.id === 'string' ? auth.id : '', false, 'restricted: registration denied'])
+            throw Error()
+          }
+          client.key = pending.key
+          pending = null
+          bots.set(client.key, client)
+          send(client, ['OK', auth.id, true, ''])
+          return send(client, { type: 'registered' })
+        }
+        if (pending || event.kind !== 20078 || !Number.isSafeInteger(event.created_at) ||
             Math.abs(seconds() - event.created_at) > 60 || !verifyEvent(event)) throw Error()
         const msg = JSON.parse(event.content)
         const key = event.pubkey
         if (msg.endpoint !== config.endpoint || msg.challenge !== challenge) throw Error()
         if (!client.key) {
-          client.key = key
-          if (msg.op === 'register' && config.bots.includes(key) && !bots.has(key)) {
-            bots.set(key, client)
-            return send(client, { type: 'registered' })
+          if (msg.op === 'register') {
+            pending = { key, nonce: token() }
+            return send(client, ['AUTH', pending.nonce])
           }
+          client.key = key
           const bot = bots.get(msg.to)
           if (msg.op !== 'call' || typeof msg.id !== 'string' || !hex.test(msg.id) ||
               !bot || bot.call || key === msg.to || limits.has(key) || limits.size >= 4096) throw Error()

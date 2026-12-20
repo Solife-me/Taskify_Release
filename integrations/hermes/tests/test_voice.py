@@ -44,6 +44,12 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         await call.close()
 
     async def test_webrtc(self):
+        await self.loopback("allowlist")
+
+    async def test_open_webrtc(self):
+        await self.loopback("open")
+
+    async def loopback(self, mode):
         """Real loopback signaling, Opus, VAD and reply PCM. Only the models are simulated."""
         bot, user = ns.Keys.generate(), ns.Keys.generate()
         botkey, account = bot.public_key().to_hex(), user.public_key().to_hex()
@@ -52,9 +58,12 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             self.skipTest("Install push-relay dependencies")
         relay = await asyncio.create_subprocess_exec("node", "--input-type=module", "-e", """
           import { createVoiceServer } from './src/voice.js'
-          const server = createVoiceServer({bots:[process.argv[1]],endpoint:process.argv[2]})
+          const server = createVoiceServer({
+            mode: process.argv[3], bots: process.argv[3] === 'open' ? [] : [process.argv[1]],
+            endpoint: process.argv[2]
+          })
           server.listen(0,'127.0.0.1',()=>console.log(server.address().port))
-        """, botkey, URL, cwd=folder, stdout=asyncio.subprocess.PIPE)
+        """, botkey, URL, mode, cwd=folder, stdout=asyncio.subprocess.PIPE)
         self.addAsyncCleanup(relay.wait)
         self.addCleanup(relay.terminate)
         local = f"ws://127.0.0.1:{int(await relay.stdout.readline())}/v1"
@@ -92,7 +101,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
 
                 async def recv(self):
                     data = await botws.recv()
-                    if json.loads(data)["type"] == "registered":
+                    if json.loads(data) == {"type": "registered"}:
                         ready.set()
                     return data
 

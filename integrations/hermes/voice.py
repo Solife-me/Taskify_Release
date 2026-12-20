@@ -23,6 +23,10 @@ HEX = re.compile("[0-9a-f]{64}")
 
 def signed(keys, content):
     builder = ns.EventBuilder(ns.Kind(20078), json.dumps(content, separators=(",", ":")))
+    return sign_builder(keys, builder)
+
+
+def sign_builder(keys, builder):
     if hasattr(builder, "finalize_unsigned"):
         event = builder.finalize_unsigned(keys.public_key()).sign(keys)
     else:
@@ -266,6 +270,21 @@ class VoiceService:
             return json.loads(event)["id"]
 
         await send("register")
+        request = json.loads(await asyncio.wait_for(socket.recv(), 10))
+        if isinstance(request, list) and len(request) == 2 and request[0] == "AUTH":
+            if not isinstance(request[1], str) or not HEX.fullmatch(request[1]):
+                raise ValueError("invalid AUTH challenge")
+            builder = ns.EventBuilder(ns.Kind(22242), "").tags([
+                ns.Tag.parse(["relay", self.endpoint]), ns.Tag.parse(["challenge", request[1]])])
+            auth = json.loads(sign_builder(self.keys, builder))
+            await socket.send(json.dumps(["AUTH", auth]))
+            ack = json.loads(await asyncio.wait_for(socket.recv(), 10))
+            if not isinstance(ack, list) or len(ack) != 4 or ack[:2] != ["OK", auth["id"]] or ack[2] is not True:
+                raise ValueError("bot authentication denied")
+            request = json.loads(await asyncio.wait_for(socket.recv(), 10))
+        # Version 0.6.0 responds directly to the signed registration.
+        if request != {"type": "registered"}:
+            raise ValueError("bot registration failed")
         call = None
         try:
             while True:

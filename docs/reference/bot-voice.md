@@ -6,8 +6,8 @@ The phone appears after a fresh verified bot catalog grants voice to the current
 
 ## Operator setup
 
-1. Install Taskify Push Relay 0.6.0 or newer from the Solife registry. Push and voice run in distinct subcontainers in the same package. A package restart can interrupt both.
-2. In **Configure voice calls**, enter `wss://voice.solife.me/v1`, the bot’s 64-character lowercase hex public key and the ICE settings below. Use a comma between entries. An empty bot list disables the daemon. Starting the daemon needs no inbound port on Hermes.
+1. Update Hermes to the voice plugin 0.2.1 or newer before installing Taskify Push Relay 0.6.1. Older plugins cannot answer the registration challenge. Push and voice run in distinct subcontainers in the same package. A package restart can interrupt both.
+2. In **Configure voice calls**, enter `wss://voice.solife.me/v1` and the ICE settings below. **Allowlist** (default) requires comma-separated 64-character lowercase hex bot keys. An empty allowlist disables the daemon. **Open** ignores the list and lets any NIP-42 authenticated key register. Anyone can generate keys and consume TURN allocations in this mode. Set coturn quotas before enabling it. Starting the daemon needs no inbound port on Hermes.
 3. Route only the **Voice signaling** interface to `voice.solife.me` with TLS and WebSocket upgrades. The daemon listens on 8081 internally. Keep push on its existing interface. Check for HTTP 200 at `https://voice.solife.me/healthz`. The existing HTTP tunnel can carry signaling. Make coturn reachable separately on its listener and configured relay ports.
 4. Build the plugin with `python3 scripts/package-hermes-voice.py /tmp/nostr-dm-platform-voice.zip` from the repository root. Install the directory inside the archive through the Hermes plugin manager so it resolves the optional Python wheels. Use a voice-capable gateway with the profile media API. Set `NOSTR_DM_VOICE_URL=wss://voice.solife.me/v1` in that bot’s profile, enable transcription and choose the STT and TTS providers. Restart the gateway, then reopen the DM to refresh discovery. The bot connects outbound over WSS. Keep its admin/control interface private.
 5. Place a call on Wi-Fi and interrupt a long reply. Verify that the bot stops speaking and responds to the new request. Repeat from cellular with **Relay only** selected to test coturn. Check that a normal typed DM and a push wake still work after hangup. Use a test account with harmless tools.
@@ -31,6 +31,7 @@ For staging, run `node src/voice-main.js` from `push-relay` with `VOICE_CONFIG_P
 ```json
 {
   "endpoint": "wss://voice.solife.me/v1",
+  "mode": "allowlist",
   "bots": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
   "urls": [],
   "secret": ""
@@ -42,7 +43,7 @@ For staging, run `node src/voice-main.js` from `push-relay` with `VOICE_CONFIG_P
 The existing encrypted grant in the bot's kind-30078 catalog can include an optional `voice` string with the WSS endpoint. The catalog shape, command mask and public tags stay compatible. Credentials never appear in discovery.
 
 - Each /v1 socket receives a random challenge. Clients return signed Nostr-format kind-20078 envelopes on this socket only. Their JSON content includes the endpoint, challenge and operation. These signals never go to Nostr relays. The relay rejects signatures older than 60 seconds or more than 60 seconds ahead.
-- The bot signs `register`. The caller signs `call` with the bot key, random 256-bit call ID and transcript preference. The bot verifies the signed request and signs `accept` or `end`. Both peers receive temporary ICE settings after acceptance.
+- The bot signs `register`. Both modes require a fresh NIP-42 AUTH response (kind 22242) from the same key, bound to the configured WSS endpoint and a separate one-time socket challenge. The relay returns OK before confirming registration. The caller signs `call` with the bot key, random 256-bit call ID and transcript preference. The bot verifies the signed request and signs `accept` or `end`. Both peers receive temporary ICE settings after acceptance.
 - The caller signs a complete non-trickle SDP offer and the bot signs the corresponding answer. Both include the recipient, call ID and the signed acceptance event ID. The receiver verifies the expected key, target, endpoint, session and signature before using the SDP. This binds WebRTC fingerprints to the Nostr identities. Opus audio uses DTLS-SRTP directly between endpoints or through TURN.
 - Hangup closes the caller socket. Disconnect, timeout or revocation releases the call. Signaling loss ends the call. The bot reconnects for new calls.
 
