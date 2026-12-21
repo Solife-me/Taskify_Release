@@ -83,7 +83,7 @@ class SpeechGate:
             return None
         self.frames.append(data)
         self.silence = 0 if talking else self.silence + 1
-        if self.silence < 22 and len(self.frames) < 1500:
+        if self.silence < 30 and len(self.frames) < 1500:
             return None
         clip = self.token, b"".join(self.frames)
         self.frames = []
