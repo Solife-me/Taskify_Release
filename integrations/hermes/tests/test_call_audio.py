@@ -40,7 +40,7 @@ class CallAudioTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(11):
             gate.feed(loud, True)
         self.assertIsNotNone(gate.token)
-        for _ in range(22):
+        for _ in range(30):
             clip = gate.feed(bytes(640), True)
         self.assertIn(loud * 11, clip[1])
 
