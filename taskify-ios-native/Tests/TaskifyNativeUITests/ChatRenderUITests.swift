@@ -107,13 +107,25 @@ extension ChatRenderUITests {
 
         let phone = app.buttons["chat.callBot"].firstMatch
         XCTAssertTrue(phone.waitForExistence(timeout: 5))
+        let menu = app.buttons["Conversation actions"].firstMatch
+        XCTAssertEqual(phone.frame.midY, menu.frame.midY, accuracy: 2)
+        XCTAssertLessThanOrEqual(phone.frame.maxX, menu.frame.minX + 1)
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        capture("chat-header")
         phone.tap()
         XCTAssertTrue(app.webViews.buttons["Start call"].firstMatch.waitForExistence(timeout: 10))
+        capture("call-expanded")
         let option = app.webViews.checkBoxes.firstMatch
         if option.exists { option.tap() }
         app.webViews.buttons["Minimize call"].firstMatch.tap()
         let expand = app.webViews.buttons["Expand call"].firstMatch
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        capture("call-compact")
         app.buttons["Back to chats"].firstMatch.tap()
         let boards = app.buttons["Boards"].firstMatch
         XCTAssertTrue(boards.waitForExistence(timeout: 5))

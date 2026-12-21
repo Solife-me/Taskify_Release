@@ -2024,7 +2024,9 @@ struct HermesModelPickerChatView: View {
             guard let failure, failure.action.kind == .modelSelect,
                   failure.action.modelId == switchRequest?.modelID else { return }
             switchRequest = nil
-            actionError = "Hermes replied in an unexpected format. Its response is shown in the chat."
+            // Expiry is already explained by the visible reply in the conversation.
+            actionError = failure.responseContent == "This picker expired. Send /model to open it again."
+                ? nil : "Hermes replied in an unexpected format. Its response is shown in the chat."
         }
         .task(id: switchRequest?.id) {
             guard let request = switchRequest else { return }

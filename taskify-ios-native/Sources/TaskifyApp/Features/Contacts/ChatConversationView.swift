@@ -232,6 +232,47 @@ final class ChatPasteTextView: UITextView {
     var pasteAttachment: (([NSItemProvider]) -> Bool)?
     private var shouldFocusWhenAttached = false
 
+    private var lastEditorSize: CGSize = .zero
+    private var caretUpdateScheduled = false
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // A paste can rewrap again when SwiftUI sizes the editor or the keyboard settles.
+        // Scrolling only changes the bounds origin and must not pull readers back to the caret.
+        if bounds.size != lastEditorSize {
+            lastEditorSize = bounds.size
+            revealCaretAfterLayout()
+        }
+    }
+
+    func revealCaretAfterLayout() {
+        guard isFirstResponder, !caretUpdateScheduled else { return }
+        caretUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { caretUpdateScheduled = false }
+            guard isFirstResponder, window != nil, !isTracking, !isDragging,
+                  let selection = selectedTextRange, selection.isEmpty else { return }
+            layoutIfNeeded()
+            // Use the insertion point itself, including the empty line after a trailing
+            // newline. Scrolling the preceding character can leave that line offscreen.
+            let caret = caretRect(for: selection.end)
+            guard caret.height > 0, bounds.height > 0 else { return }
+            let top = caret.minY - textContainerInset.top
+            let bottom = caret.maxY + textContainerInset.bottom
+            var target = contentOffset.y
+            if bottom > bounds.maxY {
+                target = bottom - bounds.height
+            } else if top < bounds.minY {
+                target = top
+            }
+            target = max(0, min(target, contentSize.height - bounds.height))
+            if abs(target - contentOffset.y) > 0.5 {
+                setContentOffset(CGPoint(x: contentOffset.x, y: target), animated: false)
+            }
+        }
+    }
+
     @discardableResult
     func requestFocus() -> Bool {
         shouldFocusWhenAttached = true
@@ -337,6 +378,7 @@ struct ChatComposerTextView: UIViewRepresentable {
         // tracks the caret natively.
         view.isScrollEnabled = true
         view.alwaysBounceVertical = false
+        view.contentInsetAdjustmentBehavior = .never
         // Chat messages are multiline drafts. Return should insert a newline; the adjacent
         // send button is the explicit submit action.
         view.returnKeyType = .default
@@ -356,12 +398,15 @@ struct ChatComposerTextView: UIViewRepresentable {
 
     func updateUIView(_ view: ChatPasteTextView, context: Context) {
         context.coordinator.parent = self
-        if view.text != text { view.text = text }
+        if view.text != text {
+            view.text = text
+            view.invalidateIntrinsicContentSize()
+            view.revealCaretAfterLayout()
+        }
         if view.isEditable != isEnabled { view.isEditable = isEnabled }
         if context.coordinator.lastMaximumHeight != maximumHeight {
             context.coordinator.lastMaximumHeight = maximumHeight
             view.invalidateIntrinsicContentSize()
-            context.coordinator.scrollCaretIntoView(view)
         }
         view.accessibilityLabel = accessibilityLabel
         view.pasteAttachment = pasteAttachment
@@ -386,7 +431,7 @@ struct ChatComposerTextView: UIViewRepresentable {
         let lineHeight = uiView.font?.lineHeight ?? 20
         let insetHeight = uiView.textContainerInset.top + uiView.textContainerInset.bottom
         let minimumCap = lineHeight * 2 + insetHeight
-        let maximumHeight = min(lineHeight * 15 + insetHeight, max(minimumCap, self.maximumHeight ?? .infinity))
+        let maximumHeight = min(lineHeight * 11 + insetHeight, max(minimumCap, self.maximumHeight ?? .infinity))
         let height = min(max(fitting.height, 42), maximumHeight)
         return CGSize(width: width, height: height)
     }
@@ -401,54 +446,11 @@ struct ChatComposerTextView: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text
             textView.invalidateIntrinsicContentSize()
-            scrollCaretIntoView(textView)
-        }
-
-        /// Once the draft exceeds the composer's height cap, keep the caret on screen as
-        /// new lines are typed (mirrors the Messages composer). scrollRangeToVisible is a
-        /// no-op while the caret is already visible, so a user scrolling back through the
-        /// draft is only re-anchored on the next keystroke.
-        func scrollCaretIntoView(_ textView: UITextView) {
-            guard textView.isFirstResponder,
-                  !textView.isTracking,
-                  !textView.isDecelerating else { return }
-            DispatchQueue.main.async { [weak textView] in
-                guard let textView, textView.window != nil else { return }
-                // The text may have changed again since this was scheduled; settle layout
-                // so contentSize and the caret geometry are current before scrolling.
-                textView.layoutIfNeeded()
-                let range = textView.selectedRange
-                guard range.location != NSNotFound else { return }
-                // An empty range at end-of-document produces no rect under TextKit 2;
-                // scroll to the last character instead so the caret comes into view.
-                if range.length == 0, range.location > 0 {
-                    textView.scrollRangeToVisible(
-                        NSRange(location: range.location - 1, length: 1)
-                    )
-                } else {
-                    textView.scrollRangeToVisible(range)
-                }
-                // Fallback: if the caret still isn't visible after that, scroll it in by
-                // offset directly.
-                if let end = textView.selectedTextRange?.end {
-                    let caretRect = textView.caretRect(for: end)
-                    if caretRect.height > 0, !textView.bounds.contains(caretRect) {
-                        let target = max(
-                            0,
-                            caretRect.maxY - textView.bounds.height
-                                + textView.textContainerInset.bottom
-                        )
-                        if target > textView.contentOffset.y {
-                            textView.setContentOffset(
-                                CGPoint(x: 0, y: target), animated: false
-                            )
-                        }
-                    }
-                }
-            }
+            (textView as? ChatPasteTextView)?.revealCaretAfterLayout()
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            (textView as? ChatPasteTextView)?.revealCaretAfterLayout()
             parent.onEditingChanged?(true)
             guard !parent.isFocused.wrappedValue else { return }
             DispatchQueue.main.async { self.parent.isFocused.wrappedValue = true }
@@ -501,11 +503,12 @@ struct DirectMessageConversationView: View {
     @State private var showsRecordHint = false
     @State private var isComposerEditing = false
     @State private var recordHintTask: Task<Void, Never>?
-    /// The timeline's visible height and the editor's height, which together size the editor.
     @State private var timelineVisibleHeight: CGFloat = 0
     /// Where the visible timeline ends (the composer's top), in the scroll view's own space.
     @State private var timelineVisibleBottom: CGFloat = 0
-    @State private var composerTextHeight: CGFloat = 0
+    @State private var conversationHeight: CGFloat = 0
+    @State private var composerHeight: CGFloat = 0
+    @State private var editorHeight: CGFloat = 0
     @State private var replyingTo: NostrDirectMessage?
     @State private var showingPhotoPicker = false
     @State private var photoSelections: [PhotosPickerItem] = []
@@ -978,9 +981,6 @@ struct DirectMessageConversationView: View {
             guard scenePhase == .active, group == nil, !isSelfConversation else { return }
             await model.refreshBotCommands(publicKey: peerPublicKey, force: true)
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            conversationHeader
-        }
         .safeAreaInset(edge: .bottom, spacing: 8) {
             Group {
                 if hasLeftGroup {
@@ -1005,8 +1005,14 @@ struct DirectMessageConversationView: View {
                     .padding(.horizontal, 12)
                 } else {
                     composer
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 }
             }
+        }
+        // The proposed height here already excludes the header and keyboard.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { conversationHeight = $0 }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            conversationHeader
         }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
@@ -1112,7 +1118,10 @@ struct DirectMessageConversationView: View {
     }
 
     private var conversationHeader: some View {
-        ZStack {
+        let call = offersBotCommands && activeBotCall.wrappedValue == nil &&
+            !isAudioComposerActive && !isHoldRecording
+            ? model.botCallRequest(peer: peerPublicKey, name: conversationTitle) : nil
+        return ZStack {
             Button {
                 if group != nil {
                     showingGroupDetails = true
@@ -1139,6 +1148,7 @@ struct DirectMessageConversationView: View {
                     }
                 }
                 .frame(maxWidth: 220)
+                .padding(.horizontal, call == nil ? 50 : 100)
             }
             .buttonStyle(.plain)
             .disabled(group == nil && !canShowContactDetails)
@@ -1161,53 +1171,26 @@ struct DirectMessageConversationView: View {
 
                 Spacer()
 
-                Menu {
-                    Button {
-                        toggleConversationSearch()
-                    } label: {
-                        Label(
-                            isSearchingConversation ? "Close Search" : "Search Conversation",
-                            systemImage: "magnifyingglass"
-                        )
-                    }
-                    if group != nil {
+                HStack(spacing: 0) {
+                    if let call {
                         Button {
-                            showingGroupDetails = true
+                            dismissComposerKeyboard()
+                            activeBotCall.wrappedValue = call
                         } label: {
-                            Label("Group Details", systemImage: "person.3")
+                            Image(systemName: "phone.fill")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(TaskifyTheme.primaryText)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
-                    } else if canShowContactDetails {
-                        Button {
-                            showingContactDetails = true
-                        } label: {
-                            Label("Contact Details", systemImage: "person.crop.circle")
-                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Call bot")
+                        .accessibilityIdentifier("chat.callBot")
+                        Divider().frame(height: 20)
                     }
-                    if group == nil, !isSelfConversation {
-                        Button(isBlocked ? "Unblock Sender" : "Block Sender", systemImage: "hand.raised") {
-                            model.setDirectMessagePeerBlocked(peerPublicKey, blocked: !isBlocked)
-                        }
-                    }
-                    Button {
-                        model.archiveDirectMessageThread(peerPublicKey: peerPublicKey)
-                        closeConversation()
-                    } label: {
-                        Label("Archive Conversation", systemImage: "archivebox")
-                    }
-                    Button(role: .destructive) {
-                        confirmingConversationDeletion = true
-                    } label: {
-                        Label("Delete Conversation", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .bold))
-                        .frame(width: 42, height: 42)
-                        .foregroundStyle(TaskifyTheme.primaryText)
-                        .taskifyGlassControl(in: Circle())
+                    conversationMenu
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Conversation actions")
+                .taskifyGlassControl(in: Capsule(), interactive: false)
             }
         }
         .padding(.horizontal, 14)
@@ -1219,6 +1202,56 @@ struct DirectMessageConversationView: View {
                 .fill(Color.white.opacity(0.07))
                 .frame(height: 0.5)
         }
+    }
+
+    private var conversationMenu: some View {
+        Menu {
+            Button {
+                toggleConversationSearch()
+            } label: {
+                Label(
+                    isSearchingConversation ? "Close Search" : "Search Conversation",
+                    systemImage: "magnifyingglass"
+                )
+            }
+            if group != nil {
+                Button {
+                    showingGroupDetails = true
+                } label: {
+                    Label("Group Details", systemImage: "person.3")
+                }
+            } else if canShowContactDetails {
+                Button {
+                    showingContactDetails = true
+                } label: {
+                    Label("Contact Details", systemImage: "person.crop.circle")
+                }
+            }
+            if group == nil, !isSelfConversation {
+                Button(isBlocked ? "Unblock Sender" : "Block Sender", systemImage: "hand.raised") {
+                    model.setDirectMessagePeerBlocked(peerPublicKey, blocked: !isBlocked)
+                }
+            }
+            Button {
+                model.archiveDirectMessageThread(peerPublicKey: peerPublicKey)
+                closeConversation()
+            } label: {
+                Label("Archive Conversation", systemImage: "archivebox")
+            }
+            Button(role: .destructive) {
+                confirmingConversationDeletion = true
+            } label: {
+                Label("Delete Conversation", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .bold))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(TaskifyTheme.primaryText)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Conversation actions")
     }
 
     private var strangerSafetyBar: some View {
@@ -2043,22 +2076,6 @@ struct DirectMessageConversationView: View {
                 .accessibilityLabel(isSendingAttachment ? "Preparing attachment" : "Add attachment")
 
                 if offersBotCommands {
-                    if activeBotCall.wrappedValue == nil,
-                       let call = model.botCallRequest(peer: peerPublicKey, name: conversationTitle) {
-                        Button {
-                            dismissComposerKeyboard()
-                            activeBotCall.wrappedValue = call
-                        } label: {
-                            Image(systemName: "phone.fill")
-                                .font(.system(size: 17, weight: .semibold))
-                                .frame(width: 44, height: 44)
-                                .taskifyGlassControl(in: Circle())
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Call bot")
-                        .accessibilityIdentifier("chat.callBot")
-                    }
                     Button {
                         botCommandMenuOverride = visibleBotCommands == nil
                     } label: {
@@ -2133,9 +2150,7 @@ struct DirectMessageConversationView: View {
                                 onEditingChanged: { isComposerEditing = $0 }
                             )
                             .onChange(of: draft) { _, _ in botCommandMenuOverride = nil }
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                composerTextHeight = height
-                            }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { editorHeight = $0 }
                         }
                         .padding(.leading, 15)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2179,11 +2194,12 @@ struct DirectMessageConversationView: View {
         (audioRecorder.isRecording && !isHoldRecording) || recordedAudio != nil
     }
 
-    /// The editor may grow until the timeline above it is down to a sliver. Timeline and editor
-    /// heights trade off one for one, so their sum is stable and the budget never oscillates.
+    /// Measure the space between header and keyboard independently of the timeline,
+    /// which can collapse to zero during a large paste. Reserve room for messages,
+    /// the attachment strip, reply preview and other controls before sizing the editor.
     private var composerTextBudget: CGFloat? {
-        guard timelineVisibleHeight > 0, composerTextHeight > 0 else { return nil }
-        return timelineVisibleHeight + composerTextHeight - 120
+        guard conversationHeight > 0 else { return nil }
+        return conversationHeight - max(0, composerHeight - editorHeight) - 90
     }
 
     /// Messages' waveform button in the message field. With the keyboard open a tap starts

@@ -138,7 +138,7 @@ final class ChatComposerUITests: XCTestCase {
         XCTAssertTrue(selfRow.waitForExistence(timeout: 5), "Message Yourself row should be offered")
         selfRow.tap()
 
-        // Type enough text to wrap well past the composer's 15-line cap. Distinct markers at
+        // Type enough text to wrap well past the composer's 11-line cap. Distinct markers at
         // each end make the screenshots prove which part of the draft is on screen.
         let composer = app.textViews.firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5), "Composer text view should exist")
@@ -150,10 +150,10 @@ final class ChatComposerUITests: XCTestCase {
 
         attach(app, name: "composer-long-text-after-typing")
 
-        // The composer must not keep growing with the text (capped near 15 lines), and the
+        // The composer must not keep growing with the text (capped near 11 lines), and the
         // full draft must remain in the text view.
         let height = composer.frame.height
-        XCTAssertLessThanOrEqual(height, 360, "Composer should cap its height for long text")
+        XCTAssertLessThanOrEqual(height, 265, "Composer should cap its height for long text")
         let value = (composer.value as? String) ?? ""
         XCTAssertTrue(value.hasSuffix("ENDMARKER"), "Draft should end with the typed text")
 
@@ -334,7 +334,25 @@ final class ChatComposerUITests: XCTestCase {
 
         composer.tap()
         let lines = (1...30).map { "Line \($0) of a long message with an attachment" }
-        composer.typeText(lines.joined(separator: "\n") + " CARETMARKER")
+        UIPasteboard.general.string = lines.joined(separator: "\n")
+        composer.press(forDuration: 1.5)
+        XCTAssertTrue(paste.waitForExistence(timeout: 3))
+        paste.tap()
+        let pasted = NSPredicate(format: "value CONTAINS %@", "Line 30")
+        expectation(for: pasted, evaluatedWith: composer)
+        waitForExpectations(timeout: 5)
+        // Exercise the software keyboard after the paste, including a trailing empty line.
+        let returnKey = app.keyboards.buttons["return"]
+        XCTAssertTrue(returnKey.waitForExistence(timeout: 5))
+        returnKey.tap()
+        XCTAssertTrue((composer.value as? String)?.hasSuffix("attachment\n") == true)
+        composer.typeText("CARETMARKER")
+        let typed = NSPredicate(format: "value ENDSWITH %@", "\nCARETMARKER")
+        expectation(for: typed, evaluatedWith: composer)
+        waitForExpectations(timeout: 5)
+        attach(app, name: "long-paste-with-attachment")
+        XCTAssertTrue(app.buttons["Send attachments"].firstMatch.isHittable,
+            "Sending the draft must remain accessible above the keyboard")
 
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.exists)

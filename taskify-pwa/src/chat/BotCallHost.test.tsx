@@ -17,7 +17,7 @@ test.each(["hang up", "switch accounts"])("one call survives navigation until %s
   const proto = HTMLDialogElement.prototype;
   const original = Object.getOwnPropertyDescriptors(proto);
   const show = function(this: HTMLDialogElement) { this.open = true; };
-  Object.assign(proto, { showModal: show, show, close() { this.open = false; } });
+  Object.assign(proto, { showModal: show, show, close(this: HTMLDialogElement) { this.open = false; } });
   const container = document.createElement("div");
   const root = createRoot(container);
   const grant = { bot: "bot", endpoint: "wss://voice.example/v1", account: "me", expires: Date.now() + 60000, sign: vi.fn() };

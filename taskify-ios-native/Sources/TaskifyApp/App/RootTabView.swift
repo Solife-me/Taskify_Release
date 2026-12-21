@@ -67,7 +67,7 @@ struct RootTabView: View {
 
     var body: some View {
         content
-            .botCallHost(account: model.identityPublicKey)
+            .botCallHost(account: model.identityPublicKey, accent: TaskifyTheme.accent, accentOn: TaskifyTheme.accentOn)
             .sheet(isPresented: $showingBlossomRenewals) {
                 BlossomRenewalReview(account: model.identityPublicKey)
                     .id(model.identityPublicKey)

@@ -32,13 +32,15 @@ public extension EnvironmentValues {
 }
 
 public extension View {
-    func botCallHost(account: String) -> some View {
-        modifier(BotCallHost(account: account))
+    func botCallHost(account: String, accent: Color = .blue, accentOn: Color = .black) -> some View {
+        modifier(BotCallHost(account: account, accent: accent, accentOn: accentOn))
     }
 }
 
 private struct BotCallHost: ViewModifier {
     let account: String
+    let accent: Color
+    let accentOn: Color
     @State private var call: BotCallRequest?
     @State private var compact = false
 
@@ -56,7 +58,7 @@ private struct BotCallHost: ViewModifier {
                                 .onTapGesture { } // Only explicit call controls may hang up.
                         }
                         CallPage(endpoint: request.endpoint, bot: request.bot, identity: request.identity,
-                                 name: request.name, resize: { value in
+                                 name: request.name, accent: accent, accentOn: accentOn, resize: { value in
                             if call?.id == request.id { compact = value }
                         }, dismiss: {
                             guard call?.id == request.id else { return }
@@ -64,7 +66,7 @@ private struct BotCallHost: ViewModifier {
                             compact = false
                         })
                         .id(request.id)
-                        .frame(maxWidth: 440, maxHeight: compact ? 56 : 440)
+                        .frame(maxWidth: 440, maxHeight: compact ? 56 : 396)
                         .clipShape(RoundedRectangle(cornerRadius: compact ? 20 : 28))
                         .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
                         .padding(.horizontal, compact ? 6 : 12)
@@ -106,6 +108,8 @@ private struct CallPage: CallRepresentable {
     let bot: String
     let identity: NostrIdentity
     let name: String
+    let accent: Color
+    let accentOn: Color
     let resize: (Bool) -> Void
     let dismiss: () -> Void
 
@@ -149,11 +153,17 @@ private struct CallPage: CallRepresentable {
                 """, baseURL: nil)
             return view
         }
+        func cssColor(_ color: Color) -> String {
+            let rgb = color.resolve(in: context.environment)
+            return "rgb(\(rgb.red * 255) \(rgb.green * 255) \(rgb.blue * 255))"
+        }
         // Use only bundled script and a nonpersistent, secure origin. Never load a relay page.
         view.loadHTMLString("""
           <meta name="viewport" content="width=device-width,initial-scale=1">
           <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src blob:; connect-src \(endpoint)">
-          <body style="background:#101e30;margin:0"><script>
+          <body style="background:#27272b;margin:0;--accent:\(cssColor(accent));--accent-on:\(cssColor(accentOn))">
+          <style>body > [data-call-panel] { min-height: 100vh }</style>
+          <script>
           \(script.replacingOccurrences(of: "export function mountCall", with: "function mountCall"))
           const bridge = msg => webkit.messageHandlers.call.postMessage(msg);
           window.endCall = mountCall(document.body, {

@@ -58,3 +58,29 @@ test.each([false, true])("the signed call carries the transcript choice %s", asy
   expect(request.transcript).toBe(save ? "yes" : "no");
   socket.onclose({ code: 1008 });
 });
+
+test("minimizing preserves both call options without starting a call", () => {
+  const resize = vi.fn();
+  const sign = vi.fn();
+  const dismiss = vi.fn();
+  const connect = vi.fn();
+  vi.stubGlobal("WebSocket", connect);
+  const dispose = mountCall(document.body, {
+    endpoint: "wss://voice.example/v1", bot: "bot", account: "caller", name: "Hermes",
+    sign, verify: () => true, resize, dismiss,
+  });
+  const panel = document.querySelector("section")!;
+  const options = [...panel.querySelectorAll("input")];
+  expect(options.map(option => option.checked)).toEqual([false, false]);
+  panel.querySelectorAll("label").forEach(row => row.click());
+  panel.querySelector<HTMLButtonElement>('[aria-label="Minimize call"]')!.click();
+  expect(resize).toHaveBeenCalledWith(true);
+  panel.querySelector<HTMLButtonElement>('[aria-label="Expand call"]')!.click();
+  expect(resize).toHaveBeenLastCalledWith(false);
+  expect(options.map(option => option.checked)).toEqual([true, true]);
+  [...panel.querySelectorAll("button")].find(button => button.textContent === "Cancel")!.click();
+  expect(dismiss).toHaveBeenCalledOnce();
+  expect(connect).not.toHaveBeenCalled();
+  expect(sign).not.toHaveBeenCalled();
+  dispose();
+});
