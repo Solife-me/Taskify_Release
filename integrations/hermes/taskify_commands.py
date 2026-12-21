@@ -4,6 +4,7 @@ import json
 import re
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 
 COMMAND_D_TAG = "taskify-bot-commands"
 COMMAND_GRANTS_TAG = "taskify-bot-command-grants"
@@ -210,6 +211,24 @@ class PickerMenus:
         self._menus.move_to_end(key)
         if len(self._menus) > 128:
             self._menus.popitem(last=False)
+
+    @contextmanager
+    def publishing(self, peer, kind, rumor_id, options):
+        # A relay can forward the menu before send_event returns or the client shuts down.
+        # Bind it before publication. A failed send must not undo a newer menu.
+        key = (peer, kind)
+        previous = self._menus.get(key)
+        self.remember(peer, kind, rumor_id, options)
+        pending = self._menus[key]
+        try:
+            yield
+        except BaseException:
+            if self._menus.get(key) is pending:
+                if previous is None:
+                    del self._menus[key]
+                else:
+                    self._menus[key] = previous
+            raise
 
     def offered(self, peer, kind, option):
         menu = self._menus.get((peer, kind))

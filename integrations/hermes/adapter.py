@@ -2107,8 +2107,8 @@ class NostrDmAdapter(BasePlatformAdapter):
             if picker:
                 # Picker state lives in this gateway process. Report immediate delivery so
                 # the gateway can fall back to a readable listing if a menu cannot be sent.
-                await _publish_recipient_wrap(self._signer, rp_hex, unsigned, relays)
-                self._taskify_menus.remember(rp_hex, picker[0], rumor_id, picker[1])
+                with self._taskify_menus.publishing(rp_hex, picker[0], rumor_id, picker[1]):
+                    await _publish_recipient_wrap(self._signer, rp_hex, unsigned, relays)
                 await self._persist_sender_copy(unsigned, rp_hex)
             else:
                 failure = await self._publish_multiple_recipients(unsigned, [rp_hex], {rp_hex: relays})

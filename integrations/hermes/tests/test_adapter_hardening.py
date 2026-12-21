@@ -65,6 +65,35 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
             scoped.start()
             self.addCleanup(scoped.stop)
 
+    async def test_model_selection_can_arrive_before_publish_returns(self):
+        menus = self.app._taskify_menus
+        command = "/model qwen4:latest --provider custom:local"
+        providers = [{"slug": "custom:local", "models": ["qwen4:latest"]}]
+        responses = []
+
+        async def publish(signer, peer, rumor, relays):
+            parent = rumor.id().to_hex()
+            tag = ["taskify-bot-ui", "v1", "model-select", parent, "custom:local", "qwen4:latest"]
+            responses.append(menus.validate(peer, [tag], [parent], command))
+
+        with patch.object(adapter, "_publish_recipient_wrap", publish), patch.object(
+            self.app, "_persist_sender_copy", AsyncMock()
+        ):
+            result = await self.app.send_model_picker(self.owner, providers, "", "", None, None)
+        self.assertTrue(result.success, result.error)
+        self.assertEqual(responses, [None])
+
+    async def test_failed_picker_publish_preserves_previous_menu(self):
+        menus = self.app._taskify_menus
+        menus.remember(self.owner, "model", "a" * 64, {("local", "old")})
+        with patch.object(adapter, "_publish_recipient_wrap", AsyncMock(side_effect=OSError("offline"))):
+            result = await self.app.send_model_picker(
+                self.owner, [{"slug": "local", "models": ["new"]}], "", "", None, None,
+            )
+        self.assertFalse(result.success)
+        self.assertTrue(menus.offered(self.owner, "model", ("local", "old")))
+        self.assertFalse(menus.offered(self.owner, "model", ("local", "new")))
+
     async def test_voice_dispatch_uses_dm_identity_and_disables_control(self):
         await self.app._voice_dispatch(self.peer, "hello")
         self.app.handle_message.assert_not_awaited()

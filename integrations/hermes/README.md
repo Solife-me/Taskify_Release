@@ -9,6 +9,10 @@ fallback) over operator-approved routes, with configurable fallback relays.
 Each gateway boot publishes the bot's signed kind-10050 inbox list for
 `NOSTR_DM_RELAYS`, including NIP-13 proof of work required by those relays.
 
+Version 0.2.6 registers model and session pickers before relay delivery so that
+an immediate selection can be validated while the relay is still acknowledging
+the listing. Install the updated plugin and restart the gateway to apply the fix.
+
 ## Optional WebRTC calls
 
 Install the voice ZIP built with `scripts/package-hermes-voice.py` to include the dependencies in
@@ -320,7 +324,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.2.5
+version=0.2.6
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

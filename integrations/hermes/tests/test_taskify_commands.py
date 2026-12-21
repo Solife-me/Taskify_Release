@@ -109,6 +109,16 @@ class TaskifyCommandTests(unittest.TestCase):
         menus.remember("me", "model", "b" * 64, {("nous", "anthropic/example")})
         self.assertIn("expired", menus.validate("me", [tag], [parent], command))
 
+    def test_late_publish_failure_does_not_replace_newer_picker(self):
+        menus = PickerMenus()
+        with self.assertRaises(OSError):
+            with menus.publishing("me", "model", "a" * 64, {("local", "first")}):
+                with menus.publishing("me", "model", "b" * 64, {("local", "second")}):
+                    pass
+                raise OSError("late failure")
+        self.assertTrue(menus.offered("me", "model", ("local", "second")))
+        self.assertFalse(menus.offered("me", "model", ("local", "first")))
+
     def test_session_action_uses_only_ids_in_the_named_session_list(self):
         session_id = "20261109_013330_790ece03"
         listing = f"📋 **Named Sessions**\n\n1. **Audit** (current) — `{session_id}` — _notes_"
