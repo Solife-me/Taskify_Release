@@ -326,6 +326,35 @@ html.light .glass-panel::after {
   overflow: hidden;
 }
 
+dialog.bot-call {
+  margin: auto;
+  width: min(90vw, 380px);
+  padding: 0;
+  border: 0;
+  border-radius: 22px;
+  background: #101e30;
+  color: white;
+  box-shadow: 0 4px 16px #0005;
+}
+dialog.bot-call::backdrop { background: #0007; }
+dialog.bot-call--compact {
+  position: fixed;
+  inset: calc(env(safe-area-inset-top, 0px) + 4px) 0 auto;
+  margin: 0 auto;
+  width: min(calc(100vw - 12px), 440px);
+  max-width: none;
+  height: 56px;
+  z-index: 100;
+}
+body:has(dialog.bot-call--compact[open]) .app-shell {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 64px);
+}
+
+/* Chat and wallet are fixed overlays outside .app-shell. */
+body:has(dialog.bot-call--compact[open]) .wallet-modal {
+  top: 64px;
+}
+
 /* ================= App shell ================= */
 .app-shell {
   min-height: var(--app-viewport-height);

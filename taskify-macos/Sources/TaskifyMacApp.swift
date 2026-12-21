@@ -772,6 +772,7 @@ struct TaskifyMacApp: App {
             if let runtime = launch.runtime {
                 MacRuntimeContent(runtime: runtime) { runtime in
                     MacWorkspace(initialLink: runtime.configuration.uiTest?.initialLink)
+                        .botCallHost(account: runtime.model.identityPublicKey)
                         .frame(minWidth: 850, minHeight: 560)
                         .task(id: "\(runtime.model.identityPublicKey):\(runtime.model.isLoading)") {
                             delegate.runtime = runtime

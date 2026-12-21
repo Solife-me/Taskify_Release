@@ -1,3 +1,4 @@
+import { BotCallHost } from "./BotCall";
 /**
  * Chat's state and behaviour, independent of the wallet: direct and group messages (NIP-17 / NIP-04),
  * contacts and their sync, the user's profile card, and unread counts. `App` mounts this once and
@@ -141,7 +142,9 @@ export function useChatRuntime(): ChatRuntimeValue {
 
 export function ChatRuntime({ children, ...props }: ChatRuntimeProps) {
   const value = useChatRuntimeValue(props);
-  return <ChatRuntimeContext.Provider value={value}>{children}</ChatRuntimeContext.Provider>;
+  return <ChatRuntimeContext.Provider value={value}>
+    <BotCallHost account={value.callAccount}>{children}</BotCallHost>
+  </ChatRuntimeContext.Provider>;
 }
 
 function useChatRuntimeValue({
@@ -1421,6 +1424,7 @@ persistBlockedPeers,
   const value = {
     chatAttachTrayHeight,
     activeBotCommands,
+    callAccount: botCommandIdentity?.pubkey,
     activeVoice: botCommandCatalog?.key === activeBotKey ? botCommandCatalog?.voice : undefined,
     activeContact,
     activeContactId,

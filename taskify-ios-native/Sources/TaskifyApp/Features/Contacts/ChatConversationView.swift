@@ -469,6 +469,7 @@ struct DirectMessageConversationView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.activeBotCall) private var activeBotCall
     @State private var renderCache = ChatConversationRenderCache()
     @FocusState private var composerFocused: Bool
     @FocusState private var searchFocused: Bool
@@ -2042,7 +2043,22 @@ struct DirectMessageConversationView: View {
                 .accessibilityLabel(isSendingAttachment ? "Preparing attachment" : "Add attachment")
 
                 if offersBotCommands {
-                    model.botCallButton(peer: peerPublicKey)
+                    if activeBotCall.wrappedValue == nil,
+                       let call = model.botCallRequest(peer: peerPublicKey, name: conversationTitle) {
+                        Button {
+                            dismissComposerKeyboard()
+                            activeBotCall.wrappedValue = call
+                        } label: {
+                            Image(systemName: "phone.fill")
+                                .font(.system(size: 17, weight: .semibold))
+                                .frame(width: 44, height: 44)
+                                .taskifyGlassControl(in: Circle())
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Call bot")
+                        .accessibilityIdentifier("chat.callBot")
+                    }
                     Button {
                         botCommandMenuOverride = visibleBotCommands == nil
                     } label: {

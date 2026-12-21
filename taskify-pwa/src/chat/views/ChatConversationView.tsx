@@ -304,7 +304,7 @@ export function ChatConversationView() {
                   );
                 })()}
                 {commands?.length && activeVoice && !activeThread.isStranger
-                  ? <BotCall key={activeVoice.account + activeVoice.bot} grant={activeVoice} /> : null}
+                  ? <BotCall key={activeVoice.account + activeVoice.bot} grant={activeVoice} name={peerLabelFor(activeVoice.bot).label} /> : null}
                 <div className="chat-conversation__header-spacer" />
               </div>
 

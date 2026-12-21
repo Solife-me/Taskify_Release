@@ -694,6 +694,7 @@ private struct MacChatComposer: View {
     let peer: String
     @Binding var composer: String
     let proxy: MacChatComposerProxy
+    @Environment(\.activeBotCall) private var activeBotCall
     @Environment(AppModel.self) private var model
     @StateObject private var attachments = MacAttachmentQueue()
     @State private var audioRecorder = ChatAudioRecorder(
@@ -808,7 +809,11 @@ private struct MacChatComposer: View {
             } else {
                 HStack(alignment: .bottom, spacing: 8) {
                     if let botCommands, !botCommands.isEmpty {
-                        model.botCallButton(peer: peer)
+                        if activeBotCall.wrappedValue == nil,
+                           let call = model.botCallRequest(peer: peer, name: model.nostrContact(publicKey: peer)?.displayName ?? "Bot") {
+                            Button { activeBotCall.wrappedValue = call } label: { Image(systemName: "phone.fill") }
+                                .help("Call bot")
+                        }
                         Button {
                             commandMenuOverride = visibleBotCommands == nil
                         } label: {

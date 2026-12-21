@@ -924,11 +924,11 @@ final class AppModel {
 
     private var voiceGrants: [String: (String, Date)] = [:]
 
-    @ViewBuilder func botCallButton(peer: String) -> some View {
-        if let (endpoint, expiry) = voiceGrants["\(identityPublicKey):\(peer)"],
-           expiry > Date(), let identity = try? activeIdentity(), identity.publicKeyHex == identityPublicKey {
-            BotCallButton(endpoint: endpoint, bot: peer, identity: identity).id(identityPublicKey + peer)
-        }
+    func botCallRequest(peer: String, name: String) -> BotCallRequest? {
+        guard let (endpoint, expiry) = voiceGrants["\(identityPublicKey):\(peer)"],
+              expiry > Date(), let identity = try? activeIdentity(),
+              identity.publicKeyHex == identityPublicKey else { return nil }
+        return BotCallRequest(endpoint: endpoint, bot: peer, identity: identity, name: name)
     }
 
     func refreshBotCommands(publicKey: String, force: Bool = false) async {
@@ -5805,6 +5805,9 @@ final class AppModel {
                 createdAt: fixtureStart + 303
             ),
         ]
+        if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_BOT_CALL"] == "1" {
+            voiceGrants["\(identityPublicKey):\(peerPublicKey)"] = ("wss://voice.example.invalid/v1", Date().addingTimeInterval(600))
+        }
         if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_HERMES_MENU"] == "1" {
             botCommandsCache.save(
                 [

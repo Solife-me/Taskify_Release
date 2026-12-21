@@ -91,6 +91,40 @@ extension ChatRenderUITests {
         }
     }
 
+    func testBotCallOpensConfirmation() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_LOCAL_SENDS"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_HERMES_MENU"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_BOT_CALL"] = "1"
+        app.launch()
+
+        app.buttons["Chat"].firstMatch.tap()
+        let contact = app.staticTexts["UI Test Contact"].firstMatch
+        XCTAssertTrue(contact.waitForExistence(timeout: 10))
+        contact.tap()
+
+        let phone = app.buttons["chat.callBot"].firstMatch
+        XCTAssertTrue(phone.waitForExistence(timeout: 5))
+        phone.tap()
+        XCTAssertTrue(app.webViews.buttons["Start call"].firstMatch.waitForExistence(timeout: 10))
+        let option = app.webViews.checkBoxes.firstMatch
+        if option.exists { option.tap() }
+        app.webViews.buttons["Minimize call"].firstMatch.tap()
+        let expand = app.webViews.buttons["Expand call"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        app.buttons["Back to chats"].firstMatch.tap()
+        let boards = app.buttons["Boards"].firstMatch
+        XCTAssertTrue(boards.waitForExistence(timeout: 5))
+        boards.tap()
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        expand.tap()
+        XCTAssertTrue(app.webViews.buttons["Start call"].firstMatch.waitForExistence(timeout: 5))
+        app.webViews.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout: 5))
+    }
+
     func testHermesModelMenuUsesStockPreviewAndSwitchesModel() throws {
         let app = XCUIApplication()
         app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"

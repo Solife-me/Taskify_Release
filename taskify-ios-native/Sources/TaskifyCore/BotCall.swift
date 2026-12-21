@@ -1,30 +1,82 @@
 #if os(iOS) || os(macOS)
+import AVFoundation
 import SwiftUI
 import WebKit
 
-public struct BotCallButton: View {
+/// The workspace owns a single page for the lifetime of the WebRTC session.
+/// Navigating, popping the conversation or resizing the panel must never reload it.
+public struct BotCallRequest: Identifiable {
+    public let id = UUID()
     let endpoint: String
     let bot: String
     let identity: NostrIdentity
-    @State private var showing = false
+    let name: String
 
-    public init(endpoint: String, bot: String, identity: NostrIdentity) {
+    public init(endpoint: String, bot: String, identity: NostrIdentity, name: String) {
         self.endpoint = endpoint
         self.bot = bot
         self.identity = identity
+        self.name = name
     }
+}
 
-    public var body: some View {
-        Button { showing = true } label: {
-            Image(systemName: "phone.fill").frame(width: 34, height: 40)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Call bot")
-        .sheet(isPresented: $showing) {
-            CallPage(endpoint: endpoint, bot: bot, identity: identity, dismiss: { showing = false })
-                .frame(minWidth: 300, minHeight: 380)
-                .presentationDetents([.medium, .large])
-        }
+private struct ActiveBotCallKey: EnvironmentKey {
+    static let defaultValue: Binding<BotCallRequest?> = .constant(nil)
+}
+
+public extension EnvironmentValues {
+    var activeBotCall: Binding<BotCallRequest?> {
+        get { self[ActiveBotCallKey.self] }
+        set { self[ActiveBotCallKey.self] = newValue }
+    }
+}
+
+public extension View {
+    func botCallHost(account: String) -> some View {
+        modifier(BotCallHost(account: account))
+    }
+}
+
+private struct BotCallHost: ViewModifier {
+    let account: String
+    @State private var call: BotCallRequest?
+    @State private var compact = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.activeBotCall, $call)
+            .accessibilityHidden(call != nil && !compact)
+            // Reserve space outside the tab view, including custom chat headers.
+            .padding(.top, call != nil && compact ? 64 : 0)
+            .overlay {
+                if let request = call, request.identity.publicKeyHex == account {
+                    ZStack {
+                        if !compact {
+                            Color.black.opacity(0.48).ignoresSafeArea()
+                                .onTapGesture { } // Only explicit call controls may hang up.
+                        }
+                        CallPage(endpoint: request.endpoint, bot: request.bot, identity: request.identity,
+                                 name: request.name, resize: { value in
+                            if call?.id == request.id { compact = value }
+                        }, dismiss: {
+                            guard call?.id == request.id else { return }
+                            call = nil
+                            compact = false
+                        })
+                        .id(request.id)
+                        .frame(maxWidth: 440, maxHeight: compact ? 56 : 440)
+                        .clipShape(RoundedRectangle(cornerRadius: compact ? 20 : 28))
+                        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                        .padding(.horizontal, compact ? 6 : 12)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: compact ? .top : .center)
+                    }
+                }
+            }
+            .onChange(of: account) { _, _ in
+                call = nil
+                compact = false
+            }
     }
 }
 
@@ -34,10 +86,27 @@ private typealias CallRepresentable = UIViewRepresentable
 private typealias CallRepresentable = NSViewRepresentable
 #endif
 
+@MainActor
+enum BotCallCapture {
+    static func decide(mainFrame: Bool, type: WKMediaCaptureType, scheme: String, host: String,
+                       port: Int, status: AVAuthorizationStatus,
+                       requestAccess: () async -> Bool) async -> WKPermissionDecision {
+        guard mainFrame, type == .microphone, scheme == "https", host == "voice.taskify.invalid",
+              port == 0 || port == 443 else { return .deny }
+        switch status {
+        case .authorized: return .grant
+        case .notDetermined: return await requestAccess() ? .grant : .deny
+        default: return .deny
+        }
+    }
+}
+
 private struct CallPage: CallRepresentable {
     let endpoint: String
     let bot: String
     let identity: NostrIdentity
+    let name: String
+    let resize: (Bool) -> Void
     let dismiss: () -> Void
 
     func makeCoordinator() -> Bridge { Bridge(page: self) }
@@ -68,11 +137,16 @@ private struct CallPage: CallRepresentable {
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "call")
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
         guard let url = Bundle.module.url(forResource: "call", withExtension: "js", subdirectory: "CallAssets"),
               let script = try? String(contentsOf: url, encoding: .utf8),
-              let params = try? JSONEncoder().encode(["endpoint": endpoint, "bot": bot, "account": identity.publicKeyHex])
+              let params = try? JSONEncoder().encode(["endpoint": endpoint, "bot": bot, "account": identity.publicKeyHex, "name": name])
         else {
-            view.loadHTMLString("Voice calling is unavailable.", baseURL: nil)
+            view.loadHTMLString("""
+                <meta name="viewport" content="width=device-width,initial-scale=1">
+                <p>Voice calling is unavailable.</p>
+                <button onclick="webkit.messageHandlers.call.postMessage({dismiss:true})">Close</button>
+                """, baseURL: nil)
             return view
         }
         // Use only bundled script and a nonpersistent, secure origin. Never load a relay page.
@@ -83,18 +157,33 @@ private struct CallPage: CallRepresentable {
           \(script.replacingOccurrences(of: "export function mountCall", with: "function mountCall"))
           const bridge = msg => webkit.messageHandlers.call.postMessage(msg);
           window.endCall = mountCall(document.body, {
-            ...\(String(decoding: params, as: UTF8.self)),
+            ...\(String(decoding: params, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")),
             sign: content => bridge({content}), verify: event => bridge({event}),
-            dismiss: () => bridge({dismiss:true})
+            resize: compact => bridge({compact}), dismiss: () => bridge({dismiss:true})
           });
           </script></body>
           """, baseURL: URL(string: "https://voice.taskify.invalid/"))
         return view
     }
 
-    @MainActor final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+    @MainActor final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
         let page: CallPage
         init(page: CallPage) { self.page = page }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { page.dismiss() }
+
+        // Use the app's system permission only for the bundled call page. Never
+        // persist a web grant or allow capture by a subframe, relay or camera.
+        func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+                     initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
+            await BotCallCapture.decide(
+                mainFrame: frame.isMainFrame, type: type, scheme: origin.protocol, host: origin.host,
+                port: origin.port, status: AVCaptureDevice.authorizationStatus(for: .audio)
+            ) {
+                let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+                return allowed && webView.window != nil
+            }
+        }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -110,7 +199,10 @@ private struct CallPage: CallRepresentable {
                 return
             }
             do {
-                if body["dismiss"] as? Bool == true {
+                if let compact = body["compact"] as? Bool {
+                    page.resize(compact)
+                    replyHandler(true, nil)
+                } else if body["dismiss"] as? Bool == true {
                     page.dismiss()
                     replyHandler(true, nil)
                 } else if let content = body["content"] as? String, content.utf8.count < 60000,

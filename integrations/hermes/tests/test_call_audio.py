@@ -73,6 +73,58 @@ class CallAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(call.out.queue.empty())
         call.service.dispatch.assert_awaited_once_with("owner", "Stop please")
 
+    async def test_dispatch_failure_does_not_end_audio_or_block_next_request(self):
+        call = self.call(SimpleNamespace(transcribe=lambda _: SimpleNamespace(text="again")))
+        call.service.dispatch.side_effect = [RuntimeError("gateway busy"), None]
+        with self.assertLogs(voice.log, "WARNING"):
+            await call.process(call.turn, "first")
+        self.assertIsNone(call.end_reason())
+        call.clips.append((object(), bytes(640)))
+        await call.recognize()
+        await call.worker
+        call.service.dispatch.assert_awaited_with("owner", "again")
+        self.assertTrue(call.turn.active())
+
+    async def test_multiple_messages_do_not_replay_streamed_pcm_or_silence_followup(self):
+        spoken = []
+        async def stream(text, turn):
+            spoken.append(text)
+            await turn.write(bytes(9600), 24000)
+
+        call = self.call(SimpleNamespace())
+        call.local = SimpleNamespace(stream=stream)
+        await call.turn.speak("An update.")
+        await call.turn.speak("The answer.")
+        await call.turn.speak("The answer.")
+        self.assertEqual(spoken, ["An update.", "The answer."])
+        call.interrupt()
+        call.turn = voice.Turn(call)
+        await call.turn.write(bytes(9600), 24000)
+        await call.turn.speak("Already streamed.")
+        self.assertEqual(len(spoken), 2)
+
+    async def test_transcript_on_local_or_transport_end_is_private_and_once_only(self):
+        for enabled, allowed in [(False, True), (True, False), (True, True)]:
+            async def deliver(peer, text):
+                self.assertIsNone(voice.current.get())
+            service = SimpleNamespace(allowed=lambda _: allowed, deliver=AsyncMock(side_effect=deliver))
+            call = voice.Call(service, "owner", "id", transcript=enabled)
+            call.turn = voice.Turn(call)
+            call.record("You", "hello")
+            call.record("Hermes", "welcome")
+            token = voice.current.set(call.turn)
+            try:
+                await call.close("WebRTC failed")
+                await call.close()
+                self.assertIs(voice.current.get(), call.turn)
+            finally:
+                voice.current.reset(token)
+            if enabled and allowed:
+                service.deliver.assert_awaited_once_with("owner",
+                    "Voice call transcript\n\nYou: hello\n\nHermes: welcome")
+            else:
+                service.deliver.assert_not_awaited()
+
     async def test_file_only_provider_speaks_in_phrases(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "reply.wav")

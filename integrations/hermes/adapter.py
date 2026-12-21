@@ -1509,6 +1509,21 @@ class NostrDmAdapter(BasePlatformAdapter):
         finally:
             module.current.reset(token)
 
+    @staticmethod
+    def _voice_busy_notice(content):
+        # Hermes sends the busy acknowledgement through the same send() as
+        # the answer, before the interrupted turn has even finished draining.
+        try:
+            from agent.i18n import t
+        except ImportError:
+            return content.startswith("⚡ Interrupting current task")
+        for key in ("interrupting", "queued", "steered", "steered_subagents",
+                    "redirected", "subagent_working", "compressing"):
+            head = t(f"gateway.busy.{key}_head")
+            if head and content.startswith(head):
+                return True
+        return False
+
     def _should_auto_tts_for_chat(self, chat_id):
         turn = self._voice_turn(chat_id)
         if turn:
@@ -2028,9 +2043,10 @@ class NostrDmAdapter(BasePlatformAdapter):
         turn = self._voice_turn(chat_id)
         if turn and not (picker or command_approval or family_approval_id or additional_tags
                          or (metadata or {}).get("is_approval_prompt")):
+            if not turn.active() or self._voice_busy_notice(content):
+                return SendResult(success=True)
             try:
-                if turn.active():
-                    turn.call.record("Hermes", content)
+                turn.call.record("Hermes", content)
                 await turn.speak(content)
                 return SendResult(success=True)
             except Exception as exc:

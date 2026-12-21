@@ -269,6 +269,8 @@ class Turn:
         self.aborted = False
         self.stream_task = None
         self.speech_start = None
+        self.playback_lock = asyncio.Lock()
+        self.last_spoken = None
         self.reset_audio()
 
     def reset_audio(self):
@@ -327,8 +329,21 @@ class Turn:
         return receive
 
     async def speak(self, text):
-        if not self.active() or self.audible or self.stream_task:
-            return
+        # Multiple sends can belong to a single gateway row. Only native PCM
+        # already streamed for the answer or a duplicate send should silence it.
+        async with self.playback_lock:
+            if not self.active() or self.last_spoken == text:
+                return
+            if self.last_spoken is None and self.audible:
+                return
+            if self.last_spoken is not None:
+                # The previous message flushed its resampler and tempo filter.
+                self.reset_audio()
+                self.audible = False
+            self.last_spoken = text
+            await self._speak(text)
+
+    async def _speak(self, text):
         self.speech_start = time.monotonic()
         if self.call.warmup:
             try:
@@ -417,6 +432,7 @@ class Call:
         self.recognizer = None
         self.clips = deque(maxlen=2)
         self.closed = False
+        self.started = time.monotonic()
         self.transcript = [] if transcript else None
         self.length = 0
 
@@ -456,8 +472,21 @@ class Call:
                 self.turn.stream_task.cancel()
         self.out.clear()
 
-    async def close(self):
+    def end_reason(self):
+        if not self.allowed():
+            return "access revoked"
+        if self.reader and self.reader.done():
+            error = None if self.reader.cancelled() else self.reader.exception()
+            return "audio input ended" + (f" ({type(error).__name__})" if error else "")
+        if self.pc and self.pc.connectionState in ("failed", "closed"):
+            return "WebRTC " + self.pc.connectionState
+        return None
+
+    async def close(self, reason="session disconnected"):
+        if self.closed:
+            return
         self.closed = True
+        log.info("Voice call ended after %.1fs (%s)", time.monotonic() - self.started, reason)
         self.interrupt()
         self.clips.clear()
         tasks = [task for task in (self.reader, self.recognizer, self.worker, self.warmup) if task]
@@ -465,8 +494,28 @@ class Call:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self.out.stop()
-        if self.pc:
-            await self.pc.close()
+        try:
+            if self.pc:
+                await self.pc.close()
+        finally:
+            await self._deliver_transcript()
+
+    async def _deliver_transcript(self):
+        lines, self.transcript = self.transcript, None
+        deliver = getattr(self.service, "deliver", None)
+        if not lines or not deliver or not self.service.allowed(self.peer):
+            return
+        # A call can end from inside a voice task. Always use ordinary DM
+        # delivery (including its persistent retry queue), never speech.
+        token = current.set(None)
+        try:
+            result = await deliver(self.peer, "Voice call transcript\n\n" + "\n\n".join(lines))
+            if getattr(result, "success", True) is False:
+                log.warning("Voice transcript delivery unconfirmed, check DM delivery queue")
+        except Exception as exc:
+            log.warning("Voice transcript delivery failed (%s)", type(exc).__name__)
+        finally:
+            current.reset(token)
 
     async def answer(self, sdp):
         if self.pc or not self.allowed() or not re.search(r"^a=fingerprint:sha-256 ", sdp, re.M | re.I):
@@ -534,8 +583,9 @@ class Call:
             finally:
                 current.reset(token)
         except Exception as exc:
-            log.warning("Voice turn failed (%s)", type(exc).__name__)
-            self.closed = True
+            # A failed admission or reply affects just this request. Keep the
+            # established audio path available for the next utterance.
+            log.warning("Voice turn failed (%s), keeping call open", type(exc).__name__)
 
 
 class RegistrationError(Exception):
@@ -620,10 +670,11 @@ class VoiceService:
         call = None
         try:
             while True:
-                if call and (not call.allowed() or (call.reader and call.reader.done()) or
-                             (call.pc and call.pc.connectionState in ("failed", "closed"))):
-                    await send("end", to=call.peer, id=call.id)
-                    await call.close()
+                if call and (reason := call.end_reason()):
+                    try:
+                        await send("end", to=call.peer, id=call.id)
+                    finally:
+                        await call.close(reason)
                     call = None
                 try:
                     frame = json.loads(await asyncio.wait_for(socket.recv(), 1))
@@ -634,9 +685,7 @@ class VoiceService:
                 if frame["type"] in ("ended", "ice"):
                     if call and call.id == frame["id"]:
                         if frame["type"] == "ended":
-                            await call.close()
-                            if call.transcript and self.deliver and self.allowed(call.peer):
-                                await self.deliver(call.peer, "Voice call transcript\n\n" + "\n\n".join(call.transcript))
+                            await call.close("peer or relay ended call")
                             call = None
                         else:
                             call.ice = frame["ice"]

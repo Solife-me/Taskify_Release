@@ -20,6 +20,11 @@ The plugin advertises calls only after registration succeeds. Check the gateway 
 `Voice <bot key prefix> registered`. A rejected NIP-42 handshake triggers a retry with backoff.
 Keep the control socket private. See [deployment and privacy](../../docs/reference/bot-voice.md).
 
+Version 0.2.5 keeps gateway interruption notices out of speech and the optional transcript.
+A failed request leaves the call open for the next utterance. On hang-up or connection loss,
+the plugin sends the opted-in transcript through the regular encrypted DM delivery queue
+if the caller still has access. The gateway log includes the call duration and end reason.
+
 ### Call speed and CPU Phonon
 
 Set these values in the calling profile's `.env` and restart the gateway. To adjust speed later,
@@ -315,7 +320,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.2.4
+version=0.2.5
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

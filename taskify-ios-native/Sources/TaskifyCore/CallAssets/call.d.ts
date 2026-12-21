@@ -6,4 +6,6 @@ export function mountCall(root: HTMLElement, options: {
   sign(content: string): Event;
   verify(event: Event): boolean;
   dismiss(): void;
+  name?: string;
+  resize?(compact: boolean): void;
 }): () => void;

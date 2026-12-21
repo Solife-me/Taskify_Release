@@ -94,6 +94,71 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
                 await self.app.send(self.owner, "Hello.")
                 speak.assert_awaited_once_with("Hello.")
 
+    async def test_phonon_speaks_the_answer_after_repeated_busy_interrupts(self):
+        try:
+            import voice
+        except ImportError:
+            self.skipTest("Install voice dependencies")
+        from agent.i18n import t
+        spoken = []
+
+        async def stream(text, turn):
+            spoken.append(text)
+            await turn.write(bytes([1, 2]) * 4800, 24000)
+
+        self.app._voice_module = voice
+        service = self.app._voice = SimpleNamespace(allowed=self.app._voice_allowed,
+            phonon=SimpleNamespace(stream=stream), speed=1.25, deliver=AsyncMock())
+        call = voice.Call(service, self.owner, "call", transcript=True)
+        self.addAsyncCleanup(call.close)
+        call.local = service.phonon
+        old = call.turn = voice.Turn(call)
+        for i in range(6):
+            call.interrupt()
+            call.turn = voice.Turn(call)
+            with self.app.claim_admission_turn(None, call.turn):
+                ack = t("gateway.busy.interrupting_head") + t("gateway.busy.interrupting_tail")
+                await self.app.send(self.owner, ack)
+                self.assertTrue(call.out.queue.empty())
+                with self.app.claim_admission_turn(None, old):
+                    await self.app.send(self.owner, "Stale response.")
+                await self.app.send(self.owner, "Here is the answer.")
+                self.assertFalse(call.out.queue.empty())
+                self.assertTrue(call.turn.audible)
+            old = call.turn
+        self.assertEqual(spoken, ["Here is the answer."] * 6)
+        self.assertEqual(call.transcript, ["Hermes: Here is the answer."] * 6)
+        await call.close()
+        service.deliver.assert_awaited_once()
+
+    async def test_dropped_call_sends_one_encrypted_transcript_to_caller(self):
+        try:
+            import voice
+        except ImportError:
+            self.skipTest("Install voice dependencies")
+        self.app._voice_module = voice
+        service = self.app._voice = SimpleNamespace(allowed=self.app._voice_allowed, deliver=self.app.send)
+        call = voice.Call(service, self.owner, "id", transcript=True)
+        call.turn = voice.Turn(call)
+        call.record("You", "Hello")
+        call.record("Hermes", "Hi")
+        publish = AsyncMock(return_value="accepted")
+        with self.app.claim_admission_turn(None, call.turn), patch.object(adapter, "_send_wrap", publish), \
+             patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
+            await call.close("session disconnected")
+            await call.close()
+            await asyncio.gather(*self.app._sender_copies)
+        publish.assert_awaited_once()
+        wrap = publish.await_args.args[1]
+        signer = adapter._sdk_signer(self.owner_keys)
+        if hasattr(ns, "ReqTarget"):
+            gift = await asyncio.to_thread(ns.UnwrappedGift.from_gift_wrap, signer, wrap)
+        else:
+            gift = await ns.UnwrappedGift.from_gift_wrap(signer, wrap)
+        self.assertEqual(gift.sender().to_hex(), self.app._my_hex)
+        self.assertEqual(gift.rumor().kind().as_u16(), 14)
+        self.assertEqual(gift.rumor().content(), "Voice call transcript\n\nYou: Hello\n\nHermes: Hi")
+
     async def test_voice_stream_only_belongs_to_its_call_row(self):
         try:
             import voice
