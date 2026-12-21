@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import tempfile
+import threading
 import time
 import wave
 
@@ -199,6 +200,68 @@ class LocalSpeech:
                     raise ValueError("Incomplete Ollama audio")
 
 
+def playback_speed(value):
+    if value is None or value == "":
+        return 1.25
+    try:
+        speed = float(value)
+        if 0.75 <= speed <= 2:
+            return speed
+    except (ValueError, TypeError):
+        pass
+    log.warning("Invalid NOSTR_DM_VOICE_SPEED, using 1.25 (range 0.75 to 2.0)")
+    return 1.25
+
+
+def tempo_graph(speed):
+    """Adjust duration without changing pitch or the 48 kHz WebRTC clock."""
+    if speed == 1:
+        return None
+    graph = av.filter.Graph()
+    source = graph.add_abuffer(sample_rate=48000, format="s16", layout="mono",
+                               time_base=Fraction(1, 48000))
+    tempo = graph.add("atempo", str(speed))
+    frames = graph.add("asetnsamples", "n=960:p=1")
+    source.link_to(tempo)
+    tempo.link_to(frames)
+    frames.link_to(graph.add("abuffersink"))
+    graph.configure()
+    return graph
+
+
+class PhononSpeech:
+    """One CPU model per voice service, shared across calls on the profile."""
+    def __init__(self, voice):
+        self.voice = voice or None
+        self.engine = None
+        self.lock = threading.Lock()
+
+    def _load(self):
+        import ptts
+        with self.lock:
+            if self.engine is None:
+                self.engine = ptts.TTS(lang="en", device="cpu")
+
+    async def prime(self):
+        await asyncio.to_thread(self._load)
+
+    async def stream(self, text, turn):
+        receive = turn.pcm_receiver()
+
+        def generate():
+            import numpy as np
+            # The context manager stops the decoder after an interruption.
+            with self.lock:
+                if not turn.active():
+                    return
+                with self.engine.stream(text, voice=self.voice) as chunks:
+                    for samples in chunks:
+                        pcm = np.clip(samples * 32768, -32768, 32767).astype("<i2")
+                        if not receive(pcm.tobytes(), self.engine.sample_rate):
+                            break
+        await asyncio.to_thread(generate)
+
+
 class Turn:
     def __init__(self, call):
         self.call = call
@@ -206,7 +269,11 @@ class Turn:
         self.aborted = False
         self.stream_task = None
         self.speech_start = None
+        self.reset_audio()
+
+    def reset_audio(self):
         self.resampler = av.AudioResampler(format="s16", layout="mono", rate=48000, frame_size=960)
+        self.tempo = tempo_graph(getattr(self.call.service, "speed", 1.0))
         self.pending = b""
 
     def active(self):
@@ -224,8 +291,21 @@ class Turn:
             frame.planes[0].update(chunk[:size * 2])
             await self.push(frame)
 
+    def output_frames(self, frame):
+        converted = self.resampler.resample(frame)
+        if self.tempo is None:
+            yield from converted
+            return
+        for item in chain(converted, (None,) if frame is None else ()):
+            self.tempo.push(item)
+            while True:
+                try:
+                    yield self.tempo.pull()
+                except (av.error.BlockingIOError, av.error.EOFError):
+                    break
+
     async def push(self, frame):
-        for item in self.resampler.resample(frame):
+        for item in self.output_frames(frame):
             while self.active() and self.call.out.queue.full():
                 await asyncio.sleep(.01)
             if not self.active():
@@ -234,6 +314,17 @@ class Turn:
             if not self.audible and self.speech_start is not None:
                 log.info("First call audio queued in %.2fs", time.monotonic() - self.speech_start)
             self.audible = True
+
+    def pcm_receiver(self):
+        loop = asyncio.get_running_loop()
+
+        def receive(chunk, rate):
+            if not self.active():
+                return False
+            asyncio.run_coroutine_threadsafe(self.write(chunk, rate), loop).result(timeout=45)
+            return self.active()
+
+        return receive
 
     async def speak(self, text):
         if not self.active() or self.audible or self.stream_task:
@@ -275,22 +366,17 @@ class Turn:
                 # Never replay a partial answer or splice two sample rates.
                 if not self.active():
                     return
-                if self.audible:
-                    raise  # Let the adapter deliver text without speaking it twice.
-                self.pending = b""
-                self.resampler = av.AudioResampler(format="s16", layout="mono", rate=48000, frame_size=960)
+                if self.audible or isinstance(self.call.local, PhononSpeech):
+                    raise  # Don't replay partial speech or switch away from CPU mode.
+                self.reset_audio()
             finally:
                 self.stream_task = None
 
         # Preserve Hermes's native PCM provider when configured. File-only
         # backends synthesize phrases in order while WebRTC drains the queue.
-        loop = asyncio.get_running_loop()
-
-        def receive(chunk, rate):
-            if not self.active():
-                return False
-            asyncio.run_coroutine_threadsafe(self.write(chunk, rate), loop).result(timeout=45)
-            return self.active()
+        if getattr(self.call.service, "phonon", None):
+            raise RuntimeError("Phonon CPU unavailable")
+        receive = self.pcm_receiver()
 
         def synthesize():
             media = self.call.service.media
@@ -336,14 +422,21 @@ class Call:
 
     async def warm(self):
         try:
-            local = await asyncio.wait_for(asyncio.to_thread(LocalSpeech.configured, self.service), 3)
+            local = getattr(self.service, "phonon", None)
+            if local is None:
+                local = await asyncio.wait_for(asyncio.to_thread(LocalSpeech.configured, self.service), 3)
             if not local or self.closed or not self.allowed():
                 return
             started = time.monotonic()
-            await asyncio.wait_for(local.prime(), timeout=20)
+            await asyncio.wait_for(local.prime(), timeout=60 if isinstance(local, PhononSpeech) else 20)
             self.local = local
-            log.info("Ollama call speech ready in %.2fs", time.monotonic() - started)
+            log.info("%s call speech ready in %.2fs at %.2fx",
+                     "Phonon CPU" if isinstance(local, PhononSpeech) else "Ollama",
+                     time.monotonic() - started, getattr(self.service, "speed", 1.0))
         except Exception as exc:
+            if getattr(self.service, "phonon", None):
+                log.warning("Phonon CPU unavailable (%s), using text replies", type(exc).__name__)
+                return
             code = getattr(getattr(exc, "response", None), "status_code", None)
             log.warning("Ollama warm-up failed (%s), using profile TTS", code or type(exc).__name__)
 
@@ -451,7 +544,7 @@ class RegistrationError(Exception):
 
 class VoiceService:
     def __init__(self, endpoint, keys, media, allowed, dispatch, deliver=None, *, on_registration_change=None,
-                 ollama_model="", ollama_voice=""):
+                 ollama_model="", ollama_voice="", tts="", phonon_voice="", speed=None):
         if len(endpoint) > 96 or not re.fullmatch(r"wss://[a-z0-9.-]+(?::[0-9]{1,5})?/v1", endpoint):
             raise ValueError("invalid voice endpoint")
         self.endpoint, self.keys, self.media = endpoint, keys, media
@@ -461,6 +554,8 @@ class VoiceService:
         self.on_registration_change = on_registration_change
         self.ollama_model = ollama_model or ""
         self.ollama_voice = ollama_voice or ""
+        self.speed = playback_speed(speed)
+        self.phonon = PhononSpeech(phonon_voice) if (tts or "").strip().lower() == "phonon" else None
 
     def _registration(self, active):
         if self.registered != active:

@@ -20,6 +20,36 @@ The plugin advertises calls only after registration succeeds. Check the gateway 
 `Voice <bot key prefix> registered`. A rejected NIP-42 handshake triggers a retry with backoff.
 Keep the control socket private. See [deployment and privacy](../../docs/reference/bot-voice.md).
 
+### Call speed and CPU Phonon
+
+Set these values in the calling profile's `.env` and restart the gateway. To adjust speed later,
+edit the value and restart again. No plugin or client upgrade is needed.
+
+```dotenv
+NOSTR_DM_VOICE_TTS=phonon
+NOSTR_DM_VOICE_SPEED=1.25
+```
+
+Speed applies to outgoing call speech across providers. The range is 0.75 to 2.0. The default
+is 1.25 and normal speed is 1.0. The plugin adjusts tempo while preserving pitch. Neither
+microphone capture nor regular DM voice messages change.
+
+`phonon` runs Gradium's [ptts](https://github.com/gradium-ai/xn-ptts/tree/main/ptts-pyo3)
+on CPU and takes precedence over the profile and Ollama during calls. Install the updated
+voice dependencies in the gateway environment. The first authorized call loads the English
+Phonon 31M checkpoint from Hugging Face and caches it. To download before calling, run
+the following as the gateway user with the same Python environment and cache.
+
+```sh
+python -c 'import ptts; print(ptts.TTS(lang="en", device="cpu").voices)'
+```
+
+The model stays in memory across calls in each active profile. PCM streams as Phonon generates
+the answer. If initialization fails, the adapter delivers text in the DM. Leave
+`NOSTR_DM_VOICE_PHONON_VOICE` unset for the default voice. A named catalog voice can require
+an additional download and has its own terms. Remove `NOSTR_DM_VOICE_TTS` to resume the previous
+provider routing.
+
 ### Faster call speech with local Ollama
 
 Set `NOSTR_DM_VOICE_OLLAMA_MODEL=lfm3-audio` in each calling profile and restart the gateway.
@@ -285,7 +315,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.2.3
+version=0.2.4
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

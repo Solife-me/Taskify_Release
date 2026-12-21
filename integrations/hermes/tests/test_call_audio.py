@@ -179,3 +179,54 @@ class CallAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(local.voice, "test-profile-voice")
         service.ollama_model = "off"
         self.assertIsNone(voice.LocalSpeech.configured(service))
+
+    async def test_call_speed_preserves_tone_pitch_and_webrtc_frame_size(self):
+        import math
+        for speed in (0.75, 1.0, 1.25, 1.5, 2.0):
+            call = self.call(SimpleNamespace())
+            call.service.speed = speed
+            turn = call.turn = voice.Turn(call)
+            pcm = array("h", (int(10000 * math.sin(i * math.tau * 440 / 24000))
+                              for i in range(24000))).tobytes()
+            for start in range(0, len(pcm), 1001):
+                await turn.write(pcm[start:start + 1001], 24000)
+            self.assertTrue(turn.audible)
+            await turn.push(None)
+            output = array("h")
+            while not call.out.queue.empty():
+                frame = call.out.queue.get_nowait()
+                self.assertEqual((frame.samples, frame.sample_rate), (960, 48000))
+                output.frombytes(bytes(frame.planes[0])[:1920])
+            self.assertAlmostEqual(len(output) / 48000, 1 / speed, delta=.04)
+            mid = output[3000:-3000]
+            crossings = sum(a < 0 <= b for a, b in zip(mid, mid[1:]))
+            self.assertAlmostEqual(crossings * 48000 / len(mid), 440, delta=5)
+
+    def test_speed_settings(self):
+        self.assertEqual(voice.playback_speed(None), 1.25)
+        self.assertEqual(voice.playback_speed("1.1"), 1.1)
+        for invalid in ("NaN", "fast", "-1", "0", "3", "inf"):
+            with self.assertLogs(voice.log, "WARNING"):
+                self.assertEqual(voice.playback_speed(invalid), 1.25)
+
+    async def test_phonon_is_cpu_only_and_reuses_engine(self):
+        import numpy as np
+        from contextlib import nullcontext
+        engine = SimpleNamespace(sample_rate=24000, stream=Mock(side_effect=lambda *a, **k:
+            nullcontext(iter([np.full(4800, 0.1, dtype=np.float32)]))))
+        module = SimpleNamespace(TTS=Mock(return_value=engine))
+        media = SimpleNamespace(settings=Mock(), stream_pcm=Mock())
+        service = voice.VoiceService("wss://voice.example/v1", voice.ns.Keys.generate(),
+            media, lambda _: True, None, tts="phonon", phonon_voice="default", speed="1.25")
+        with unittest.mock.patch.dict(sys.modules, {"ptts": module}):
+            for index in range(2):
+                call = voice.Call(service, "peer", str(index))
+                await call.warm()
+                turn = call.turn = voice.Turn(call)
+                await turn.speak("Listen to this.")
+                self.assertTrue(turn.audible)
+                await call.close()
+        module.TTS.assert_called_once_with(lang="en", device="cpu")
+        engine.stream.assert_called_with("Listen to this.", voice="default")
+        media.settings.assert_not_called()
+        media.stream_pcm.assert_not_called()

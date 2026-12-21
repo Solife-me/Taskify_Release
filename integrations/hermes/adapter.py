@@ -735,6 +735,9 @@ class NostrDmAdapter(BasePlatformAdapter):
                     on_registration_change=self._command_catalog_changed.set,
                     ollama_model=_get_scoped_secret("NOSTR_DM_VOICE_OLLAMA_MODEL"),
                     ollama_voice=_get_scoped_secret("NOSTR_DM_VOICE_OLLAMA_VOICE"),
+                    tts=_get_scoped_secret("NOSTR_DM_VOICE_TTS"),
+                    phonon_voice=_get_scoped_secret("NOSTR_DM_VOICE_PHONON_VOICE"),
+                    speed=_get_scoped_secret("NOSTR_DM_VOICE_SPEED"),
                 )
                 self._tasks.append(asyncio.create_task(self._voice.run()))
             except Exception as exc:
@@ -1507,8 +1510,9 @@ class NostrDmAdapter(BasePlatformAdapter):
             module.current.reset(token)
 
     def _should_auto_tts_for_chat(self, chat_id):
-        if self._voice_turn(chat_id):
-            return True
+        turn = self._voice_turn(chat_id)
+        if turn:
+            return not getattr(turn.call.service, "phonon", None)
         return super()._should_auto_tts_for_chat(chat_id)
 
     def _wants_auto_tts(self, event, *args, **kwargs):
@@ -1519,7 +1523,8 @@ class NostrDmAdapter(BasePlatformAdapter):
 
     def supports_streaming_tts(self, chat_id, audio_format):
         turn = self._voice_turn(chat_id)
-        return bool(turn and turn.active() and audio_format.channels == 1 and audio_format.sample_width == 2)
+        return bool(turn and turn.active() and not getattr(turn.call.service, "phonon", None)
+                    and audio_format.channels == 1 and audio_format.sample_width == 2)
 
     async def begin_streaming_tts(self, chat_id, audio_format, metadata=None):
         if not self.supports_streaming_tts(chat_id, audio_format):

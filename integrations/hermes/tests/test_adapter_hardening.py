@@ -76,6 +76,24 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.source.chat_id, self.owner)
         self.assertFalse(event.media_urls)
 
+    async def test_phonon_owns_call_audio_even_with_a_streaming_profile(self):
+        try:
+            import voice
+        except ImportError:
+            self.skipTest("Install voice dependencies")
+        self.app._voice_module = voice
+        self.app._voice = SimpleNamespace(allowed=self.app._voice_allowed, phonon=object())
+        call = voice.Call(self.app._voice, self.owner, "call")
+        call.turn = voice.Turn(call)
+        self.addAsyncCleanup(call.close)
+        fmt = SimpleNamespace(sample_rate=24000, channels=1, sample_width=2)
+        with self.app.claim_admission_turn(None, call.turn):
+            self.assertFalse(self.app._should_auto_tts_for_chat(self.owner))
+            self.assertIsNone(await self.app.begin_streaming_tts(self.owner, fmt))
+            with patch.object(call.turn, "speak", new_callable=AsyncMock) as speak:
+                await self.app.send(self.owner, "Hello.")
+                speak.assert_awaited_once_with("Hello.")
+
     async def test_voice_stream_only_belongs_to_its_call_row(self):
         try:
             import voice
