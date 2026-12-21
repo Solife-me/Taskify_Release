@@ -43,6 +43,26 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(call.out.queue.empty())
         await call.close()
 
+    async def test_denied_registration_never_advertises_voice(self):
+        changes = []
+        service = voice.VoiceService(URL, ns.Keys.generate(), None, None, None,
+                                     on_registration_change=lambda: changes.append(service.registered))
+        replies = iter([{"type": "challenge", "challenge": "1" * 64}, ["AUTH", "2" * 64]])
+
+        class Denied:
+            async def send(self, data):
+                self.last = json.loads(data)
+
+            async def recv(self):
+                if isinstance(getattr(self, "last", None), list):
+                    return json.dumps(["OK", self.last[1]["id"], False, "restricted"])
+                return json.dumps(next(replies))
+
+        with self.assertRaisesRegex(voice.RegistrationError, "NIP-42 rejected"):
+            await service.session(Denied())
+        self.assertFalse(service.registered)
+        self.assertEqual(changes, [])
+
     async def test_webrtc(self):
         await self.loopback("allowlist")
 
@@ -88,7 +108,10 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         async def deliver(peer, text):
             transcript.set_result((peer, text))
 
-        service = voice.VoiceService(URL, bot, media, lambda peer: peer == account, dispatch, deliver)
+        changes = []
+        service = voice.VoiceService(URL, bot, media, lambda peer: peer == account, dispatch, deliver,
+                                     on_registration_change=lambda: changes.append(service.registered))
+        self.assertFalse(service.registered)
         pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.addAsyncCleanup(pc.close)
         source = voice.Playout()
@@ -108,6 +131,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             session = asyncio.create_task(service.session(BotSocket()))
             try:
                 await ready.wait()
+                self.assertEqual(changes, [True])
                 challenge = json.loads(await client.recv())["challenge"]
                 params = dict(id="c" * 64, to=botkey, challenge=challenge, endpoint=URL)
                 await client.send(voice.signed(user, dict(params, op="call", transcript="yes")))
@@ -141,3 +165,4 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
                     await session
                 except asyncio.CancelledError:
                     pass
+            self.assertEqual(changes, [True, False])

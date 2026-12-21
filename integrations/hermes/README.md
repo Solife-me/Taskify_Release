@@ -16,7 +16,31 @@ Install the voice ZIP built with `scripts/package-hermes-voice.py` to include th
 to the gateway environment. Set `NOSTR_DM_VOICE_URL=wss://voice.solife.me/v1` and enable STT and TTS in
 the same profile. Provide the bot hex public key to the relay operator. Restart Hermes. Calls use
 the existing DM tool policy for the owner and family. The bot dials out to the signaling service.
+The plugin advertises calls only after registration succeeds. Check the gateway log for
+`Voice <bot key prefix> registered`. A rejected NIP-42 handshake triggers a retry with backoff.
 Keep the control socket private. See [deployment and privacy](../../docs/reference/bot-voice.md).
+
+### Faster call speech with local Ollama
+
+Set `NOSTR_DM_VOICE_OLLAMA_MODEL=lfm3-audio` in each calling profile and restart the gateway.
+Use the installed tag from `ollama list`. A command wrapper with an arbitrary provider name
+needs this setting. Profiles named `lfm3audio`, `ollama` or a combination of the two enable the
+default automatically. Set `NOSTR_DM_VOICE_OLLAMA_MODEL=off` to disable the direct route.
+Use `NOSTR_DM_VOICE_OLLAMA_VOICE` to override the profile voice with a supported name.
+
+Once a caller passes authorization the bot starts an asynchronous, discarded “Hi.” on
+`http://127.0.0.1:11434/v1/audio/speech`. Ollama must be reachable on the gateway's loopback
+interface and support the model's PCM speech route. Only the warm-up phrase is used to prime it.
+The gateway's existing streaming TTS takes precedence when available. For completed replies,
+the plugin streams 24 kHz PCM as received and converts it into 20 ms WebRTC frames.
+If warm-up or startup fails it uses the profile's configured TTS, which can be remote.
+File-only providers synthesize short phrases in sequence. The logs report warm-up duration
+and time from reply submission to first queued audio. These exclude client buffering.
+
+During playback, speech detection requires at least 11 strong voiced frames in 280 ms.
+The bot can pause while listening. An empty transcription releases the pause without losing
+queued audio. A nonempty transcript replaces the previous turn. To test, briefly rustle the
+microphone during a long reply, then interrupt clearly with “stop please”.
 
 ## Layout
 
@@ -261,7 +285,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.2.1
+version=0.2.3
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

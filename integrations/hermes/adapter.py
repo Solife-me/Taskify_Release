@@ -732,6 +732,9 @@ class NostrDmAdapter(BasePlatformAdapter):
                 self._voice_module = voice
                 self._voice = voice.VoiceService(
                     endpoint, self._keys, self._voice_media, self._voice_allowed, self._voice_dispatch, self.send,
+                    on_registration_change=self._command_catalog_changed.set,
+                    ollama_model=_get_scoped_secret("NOSTR_DM_VOICE_OLLAMA_MODEL"),
+                    ollama_voice=_get_scoped_secret("NOSTR_DM_VOICE_OLLAMA_VOICE"),
                 )
                 self._tasks.append(asyncio.create_task(self._voice.run()))
             except Exception as exc:
@@ -886,7 +889,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             tags.append(_taskify.command_grants_tag(
                 tags, peers, lambda peer, name: self._gateway_command_allowed(peer.to_hex(), name),
                 self._encrypt_command_grant,
-                family_commands, COMMAND_REGISTRY, voice=self._voice.endpoint if self._voice else None,
+                family_commands, COMMAND_REGISTRY, voice=self._voice.endpoint if self._voice and self._voice.registered else None,
             ))
             # Two quick role changes can publish within one Nostr timestamp second.
             created_at = max(int(time.time()), self._command_catalog_created_at + 1)
