@@ -70,9 +70,8 @@ export default defineConfig({
               priority: 90,
             },
             { name: "react-vendor", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 50 },
-            // BIP39 (the wallet seed's word list) is left out: its group comes after this one, so it
-            // holds only BIP39 itself and loads with the wallet seed, not at startup.
-            { name: "crypto-primitives", test: /[\\/]node_modules[\\/]@(noble|scure[\\/](?!bip39[\\/]))/, priority: 40 },
+            // Let Rolldown split shared crypto by usage. Grouping all Noble versions together
+            // pulls wallet-only code into the first render alongside the Nostr SDK.
             { name: "wallet-seed-words", test: /[\\/]node_modules[\\/]@scure[\\/]bip39[\\/]/, priority: 39 },
             {
               name: "nostr-sdk",
@@ -81,6 +80,7 @@ export default defineConfig({
             },
             {
               name: "cashu-sdk",
+              includeDependenciesRecursively: false,
               test: /[\\/]node_modules[\\/](@cashu[\\/](cashu-ts|crypto)|@gandlaf21[\\/]bc-ur|bech32|cborg)[\\/]/,
               priority: 20,
             },

@@ -6,7 +6,7 @@ import worker from "./index.ts";
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { assertPublicHttpUrl, UnsafePublicUrlError } from "./public-fetch.ts";
-import { documentHead, isAmazonHost, isEtsyHost, isYouTubeHost } from "./preview.ts";
+import { handlePreviewProxy, isAmazonHost, isEtsyHost, isYouTubeHost } from "./preview.ts";
 
 function bytesToHex(bytes: Uint8Array): string {
   return [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
@@ -2348,12 +2348,37 @@ test("site fallbacks match hosts exactly", () => {
   }
 });
 
-test("the library parser gets only the document head", () => {
-  const html = `<html><head><title>T</title><meta property="og:image" content="https://x.example/i.png"></head><body>${"<p>body</p>".repeat(50_000)}</body></html>`;
-  const head = documentHead(html);
-  assert.ok(head.includes("og:image"));
-  assert.ok(!head.includes("<p>body</p>"));
-  assert.ok(documentHead("<p>" + "x".repeat(200_000)).length <= 64_000);
+test("streaming previews flush split text and resolve page assets against the final URL", async (t) => {
+  // Workers can deliver an empty final chunk to signal the end of a text node.
+  const previous = globalThis.HTMLRewriter;
+  t.after(() => {
+    if (previous) globalThis.HTMLRewriter = previous;
+    else delete (globalThis as any).HTMLRewriter;
+  });
+  globalThis.HTMLRewriter = class {
+    on(selector, handler) {
+      if (selector === "title") {
+        for (const text of ["Garden", " &amp; Home", ""]) {
+          handler.text({ text, lastInTextNode: !text });
+        }
+      }
+      const attrs = {
+        meta: { property: "og:image", content: "../cover.png" },
+        link: { rel: "icon", href: "/site.ico" },
+      }[selector];
+      if (attrs) handler.element({ getAttribute: (key) => attrs[key] ?? null });
+      return this;
+    }
+    transform(response) { return response; }
+  } as any;
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response("<html></html>", { headers: { "Content-Type": "text/html" } }));
+  const response = await handlePreviewProxy(new URL("https://taskify.test/api/preview?url=https://shop.example/books/1"));
+  const { preview, fallback } = await response.json();
+  assert.equal(preview.title, "Garden & Home");
+  assert.equal(preview.image, "https://shop.example/cover.png");
+  assert.equal(preview.icon, "https://shop.example/site.ico");
+  assert.ok(!fallback);
 });
 
 test("the Worker keeps no reminder titles: saves drop them, and polls return none", async () => {

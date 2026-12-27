@@ -42,17 +42,17 @@
     "url": "git+https://github.com/Solife-me/Taskify_Release.git"
   },
   "dependencies": {
-    "@noble/hashes": "^2.4.0",
+    "@noble/hashes": "^2.5.1",
     "@nostr-dev-kit/ndk": "^3.0.3",
-    "nostr-tools": "^2.26.1"
+    "nostr-tools": "^2.27.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "chalk": "^6.0.1",
     "commander": "^15.1.0",
     "esbuild": "^0.28.2",
     "taskify-core": "file:../taskify-core",
     "taskify-runtime-nostr": "file:../taskify-runtime-nostr",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

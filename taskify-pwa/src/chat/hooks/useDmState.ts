@@ -632,7 +632,7 @@ export function useDmState({
     if (chatView === "conversation") return;
     setAttachTrayOpen(false);
   }, [chatView]);
-  const dmLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dmLongPressTimerRef = useRef<number | null>(null);
   const dmDeletedEventsRef = useRef<Set<string>>(new Set());
   const [dmDeletedEventsVersion, setDmDeletedEventsVersion] = useState(0);
   const dmTempDeletedEventsRef = useRef<Map<string, number>>(readStoredExpiryMap(LS_DM_TEMP_DELETED_EVENTS));

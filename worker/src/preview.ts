@@ -2,9 +2,6 @@
 // Fetches a URL, extracts OG/Twitter/JSON-LD metadata, and returns a normalized
 // preview payload. Includes fallback heuristics for blocked / metadata-poor pages.
 
-// The package's default entry is Node-only from 5.0 (it loads undici, whose `require`s of Node
-// built-ins a Worker can't run, so deploys fail validation). Only the HTML parser is used here.
-import { getPreviewFromContent } from "link-preview-js/mobile";
 import { jsonResponse, JSON_HEADERS } from "./lib.ts";
 import { assertPublicHttpUrl, fetchPublicHttpUrl, UnsafePublicUrlError } from "./public-fetch.ts";
 
@@ -453,6 +450,17 @@ function buildFallbackPreview(requestedUrl: string, finalUrl: string): PreviewPa
   };
 }
 
+// HTMLRewriter can signal the end of a node with an empty final chunk.
+function collectTextNode(accept: (value: string) => void) {
+  let buffer = "";
+  return (chunk: Text) => {
+    buffer += chunk.text;
+    if (!chunk.lastInTextNode) return;
+    accept(buffer);
+    buffer = "";
+  };
+}
+
 class PreviewCollector {
   private readonly requestedUrl: string;
   private readonly finalUrl: string;
@@ -460,10 +468,6 @@ class PreviewCollector {
   private descriptions: PreviewRankedValue[] = [];
   private siteNames: PreviewRankedValue[] = [];
   private images: PreviewImageCandidate[] = [];
-  private jsonLdBuffer = "";
-  private titleBuffer = "";
-  private headingBuffer = "";
-  private productTitleBuffer = "";
 
   constructor(requestedUrl: string, finalUrl: string) {
     this.requestedUrl = requestedUrl;
@@ -473,25 +477,25 @@ class PreviewCollector {
   async parse(html: string): Promise<void> {
     await new HTMLRewriter()
       .on("meta", {
-        element: (element) => this.handleMeta(element as any),
+        element: (element) => this.handleMeta(element),
       })
       .on("title", {
-        text: (text) => this.collectTitleText(text as any),
+        text: collectTextNode((value) => this.addTitle(value, 80)),
       })
       .on("h1", {
-        text: (text) => this.collectHeadingText(text as any),
+        text: collectTextNode((value) => this.addTitle(value, 60)),
       })
       .on("span#productTitle", {
-        text: (text) => this.collectProductTitle(text as any),
+        text: collectTextNode((value) => this.addTitle(value, 95)),
       })
       .on("link", {
-        element: (element) => this.handleLink(element as any),
+        element: (element) => this.handleLink(element),
       })
       .on("img", {
-        element: (element) => this.handleImg(element as any),
+        element: (element) => this.handleImg(element),
       })
       .on('script[type="application/ld+json" i]', {
-        text: (text) => this.collectJsonLd(text as any),
+        text: collectTextNode((value) => this.processJsonLd(value)),
       })
       .transform(new Response(html))
       .text();
@@ -527,7 +531,7 @@ class PreviewCollector {
     };
   }
 
-  private handleMeta(element: any): void {
+  private handleMeta(element: Element): void {
     const content = element.getAttribute("content");
     if (!content) return;
     const property = (element.getAttribute("property") || "").toLowerCase();
@@ -560,6 +564,8 @@ class PreviewCollector {
       property === "og:image" ||
       property === "og:image:url" ||
       property === "og:image:secure_url" ||
+      property === "twitter:image" ||
+      property === "twitter:image:src" ||
       name === "twitter:image" ||
       name === "twitter:image:src" ||
       name === "og:image"
@@ -570,7 +576,7 @@ class PreviewCollector {
     }
   }
 
-  private handleLink(element: any): void {
+  private handleLink(element: Element): void {
     const rel = (element.getAttribute("rel") || "").toLowerCase();
     if (!rel) return;
     const href = element.getAttribute("href");
@@ -582,7 +588,7 @@ class PreviewCollector {
     }
   }
 
-  private handleImg(element: any): void {
+  private handleImg(element: Element): void {
     const base = this.finalUrl;
     const idAttr = (element.getAttribute("id") || "").toLowerCase();
     const oldHires = element.getAttribute("data-old-hires");
@@ -611,42 +617,6 @@ class PreviewCollector {
 
     const src = element.getAttribute("src");
     if (src) this.addImage(src, 70, "image");
-  }
-
-  private collectTitleText(text: any): void {
-    if (!text?.text) return;
-    this.titleBuffer += text.text;
-    if (text.lastInTextNode) {
-      this.addTitle(this.titleBuffer, 80);
-      this.titleBuffer = "";
-    }
-  }
-
-  private collectHeadingText(text: any): void {
-    if (!text?.text) return;
-    this.headingBuffer += text.text;
-    if (text.lastInTextNode) {
-      this.addTitle(this.headingBuffer, 60);
-      this.headingBuffer = "";
-    }
-  }
-
-  private collectProductTitle(text: any): void {
-    if (!text?.text) return;
-    this.productTitleBuffer += text.text;
-    if (text.lastInTextNode) {
-      this.addTitle(this.productTitleBuffer, 95);
-      this.productTitleBuffer = "";
-    }
-  }
-
-  private collectJsonLd(text: any): void {
-    if (!text?.text) return;
-    this.jsonLdBuffer += text.text;
-    if (text.lastInTextNode) {
-      this.processJsonLd(this.jsonLdBuffer);
-      this.jsonLdBuffer = "";
-    }
   }
 
   private processJsonLd(raw: string): void {
@@ -754,7 +724,7 @@ class PreviewCollector {
 
   private addImage(value: string | null | undefined, priority: number, kind: "image" | "icon"): void {
     const absolute = resolveUrl(this.finalUrl, value);
-    if (!absolute) return;
+    if (!absolute || !isHttpUrl(absolute)) return;
     const existing = this.images.find((entry) => entry.url === absolute);
     if (existing) {
       existing.priority = Math.max(existing.priority, priority);
@@ -782,7 +752,7 @@ class PreviewCollector {
   }
 
   private pickImage(kind: "image" | "icon"): string | undefined {
-    const filtered = this.images.filter((entry) => (kind === "image" ? entry.kind === "image" : true));
+    const filtered = this.images.filter((entry) => entry.kind === kind);
     const sorted = filtered.sort((a, b) => b.priority - a.priority);
     if (sorted.length) return sorted[0]?.url;
     if (kind === "icon") {
@@ -791,118 +761,6 @@ class PreviewCollector {
     }
     return undefined;
   }
-}
-
-type LinkPreviewResult = Awaited<ReturnType<typeof getPreviewFromContent>>;
-
-function pickPreviewAsset(candidates: unknown, baseUrl: string): string | undefined {
-  if (!candidates) return undefined;
-  const list = Array.isArray(candidates) ? candidates : [candidates];
-  for (const candidate of list) {
-    if (typeof candidate !== "string") continue;
-    const absolute = resolveUrl(baseUrl, candidate);
-    if (!absolute) continue;
-    try {
-      const parsed = new URL(absolute);
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        return parsed.href;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return undefined;
-}
-
-function normalizeLinkPreviewResult(
-  result: LinkPreviewResult,
-  requestedUrl: string,
-): { preview: PreviewPayload; rich: boolean } | null {
-  if (!result || typeof result !== "object") return null;
-
-  const rawSiteName = (result as { siteName?: unknown }).siteName;
-  const finalUrl = typeof (result as { url?: unknown }).url === "string" && (result as { url?: string }).url
-    ? (result as { url?: string }).url!
-    : requestedUrl;
-  const siteName = normalizeText(typeof rawSiteName === "string" ? rawSiteName : null) ?? undefined;
-
-  const fallbackTitle = fallbackTitleForUrl(finalUrl);
-  const rawTitle = (result as { title?: unknown }).title;
-  let title = normalizeText(typeof rawTitle === "string" ? rawTitle : null);
-  let usedFallbackTitle = false;
-  if (title) {
-    title = refinePreviewTitle(title, { siteName, finalUrl }) ?? title;
-    title = truncate(title, PREVIEW_TITLE_MAX_LENGTH);
-  } else {
-    title = fallbackTitle;
-    usedFallbackTitle = true;
-  }
-
-  const rawDescription = (result as { description?: unknown }).description;
-  let description = normalizeText(typeof rawDescription === "string" ? rawDescription : null);
-  if (description) {
-    description = truncate(description, PREVIEW_DESCRIPTION_MAX_LENGTH);
-  }
-
-  const image = pickPreviewAsset((result as { images?: unknown }).images, finalUrl);
-  const icon =
-    pickPreviewAsset((result as { favicons?: unknown }).favicons, finalUrl) ?? guessFaviconUrl(finalUrl);
-
-  const preview: PreviewPayload = {
-    url: requestedUrl,
-    finalUrl,
-    displayUrl: buildDisplayUrl(finalUrl),
-    title,
-    description: description ?? undefined,
-    image,
-    icon,
-    siteName,
-  };
-
-  const rich = Boolean(image && !usedFallbackTitle);
-  return { preview, rich };
-}
-
-function mergePreviewPayloads(primary: PreviewPayload | null, secondary: PreviewPayload | null): PreviewPayload | null {
-  if (!primary && !secondary) return null;
-  if (!primary) return secondary;
-  if (!secondary) return primary;
-
-  const merged: PreviewPayload = { ...primary };
-  const mergedFinalUrl = merged.finalUrl || secondary.finalUrl || merged.url;
-  if (mergedFinalUrl !== merged.finalUrl) {
-    merged.finalUrl = mergedFinalUrl;
-    merged.displayUrl = buildDisplayUrl(mergedFinalUrl);
-  }
-
-  const fallbackTitle = fallbackTitleForUrl(mergedFinalUrl);
-  const secondaryFallbackTitle = fallbackTitleForUrl(secondary.finalUrl || secondary.url);
-
-  const currentTitle = merged.title;
-  const secondaryTitle = secondary.title;
-  const currentIsGeneric = !currentTitle || currentTitle === fallbackTitle;
-  const secondaryIsGeneric = !secondaryTitle || secondaryTitle === secondaryFallbackTitle;
-
-  if (currentIsGeneric && !secondaryIsGeneric && secondaryTitle) {
-    merged.title = secondaryTitle;
-  }
-
-  merged.title =
-    refinePreviewTitle(merged.title, { siteName: merged.siteName, finalUrl: merged.finalUrl }) ?? merged.title;
-  if (!merged.description && secondary.description) {
-    merged.description = secondary.description;
-  }
-  if (!merged.image && secondary.image) {
-    merged.image = secondary.image;
-  }
-  if (!merged.icon && secondary.icon) {
-    merged.icon = secondary.icon;
-  }
-  if (!merged.siteName && secondary.siteName) {
-    merged.siteName = secondary.siteName;
-  }
-
-  return merged;
 }
 
 function hasRichPreview(preview: PreviewPayload): boolean {
@@ -1265,8 +1123,6 @@ async function fetchAlternateAmazon(requestedUrl: string, finalUrl: string): Pro
     requestedUrl,
     alternates.finalUrl || mobileUrl,
     alternates.html,
-    { "content-type": "text/html" },
-    200,
   );
   if (derived.preview) {
     const fallbackTitle = fallbackTitleForUrl(derived.preview.finalUrl || derived.preview.url);
@@ -1310,8 +1166,6 @@ async function fetchAlternateEtsy(requestedUrl: string, finalUrl: string): Promi
     requestedUrl,
     alternates.finalUrl || mobileUrl,
     alternates.html,
-    { "content-type": "text/html" },
-    200,
   );
 
   if (derived.preview) {
@@ -1333,63 +1187,19 @@ async function fetchAlternateEtsy(requestedUrl: string, finalUrl: string): Promi
   return derived;
 }
 
-// The free plan allows 10 ms of CPU per request, and the library parser builds a full DOM: about
-// 90 ms for a 600 kB page. Page metadata lives in <head>, so the library sees only that; the
-// streaming collector below still reads the whole page for body images and headings.
-const LIBRARY_PARSE_MAX_CHARS = 64_000;
-
-export function documentHead(html: string): string {
-  const end = html.search(/<\/head\s*>|<body[\s>]/i);
-  const head = end >= 0 ? html.slice(0, end) : html;
-  return head.length > LIBRARY_PARSE_MAX_CHARS ? head.slice(0, LIBRARY_PARSE_MAX_CHARS) : head;
-}
-
 async function derivePreviewFromHtml(
   requestedUrl: string,
   finalUrl: string,
   html: string,
-  headers: Record<string, string>,
-  status: number,
 ): Promise<DerivedPreviewResult> {
-  let primaryPreview: PreviewPayload | null = null;
-  let primaryRich = false;
-  try {
-    const linkPreviewResult = await getPreviewFromContent(
-      {
-        url: finalUrl,
-        data: documentHead(html),
-        headers,
-        status,
-      },
-      {
-        headers: {
-          "user-agent": PREVIEW_USER_AGENT,
-        },
-      },
-    );
-    const normalized = normalizeLinkPreviewResult(linkPreviewResult, requestedUrl);
-    if (normalized) {
-      primaryPreview = normalized.preview;
-      primaryRich = normalized.rich;
-    }
-  } catch {
-    /* ignore primary failure */
-  }
-
-  let collectorPreview: PreviewPayload | null = null;
   try {
     const collector = new PreviewCollector(requestedUrl, finalUrl);
     await collector.parse(html);
-    collectorPreview = collector.finalize();
+    const preview = collector.finalize();
+    return { preview, rich: hasRichPreview(preview) };
   } catch {
-    collectorPreview = null;
-  }
-
-  const mergedPreview = mergePreviewPayloads(primaryPreview, collectorPreview);
-  if (!mergedPreview) {
     return { preview: null, rich: false };
   }
-  return { preview: mergedPreview, rich: hasRichPreview(mergedPreview) || primaryRich };
 }
 
 type AlternatePreviewReason = "blocked" | "incomplete";
@@ -1702,16 +1512,10 @@ async function handlePreviewProxy(url: URL): Promise<Response> {
     return buildPreviewResponse(fallback, { fallback: true });
   }
 
-  const finalUrlRaw = upstreamFinalUrl;
-  const finalUrl = unwrapGoogleRedirectUrl(finalUrlRaw);
-  const headerMap: Record<string, string> = {};
-  upstream.headers.forEach((value, key) => {
-    headerMap[key.toLowerCase()] = value;
-  });
-
+  const finalUrl = unwrapGoogleRedirectUrl(upstreamFinalUrl);
   const blockedHint = !bodyText ? false : looksLikeBlockedPage(bodyText);
 
-  const derived = await derivePreviewFromHtml(requestedUrl, finalUrl, bodyText || "", headerMap, upstream.status);
+  const derived = await derivePreviewFromHtml(requestedUrl, finalUrl, bodyText);
   if (derived.preview && derived.rich) {
     return buildPreviewResponse(derived.preview);
   }

@@ -22,9 +22,9 @@
     "nostr-tools": "^2.25.2"
   },
   "devDependencies": {
-    "@noble/hashes": "^2.4.0",
+    "@noble/hashes": "^2.5.1",
     "@nostr-dev-kit/ndk": "^3.0.3",
-    "nostr-tools": "^2.26.1",
-    "typescript": "^7.0.2"
+    "nostr-tools": "^2.27.0",
+    "typescript": "^7.1.2"
   }
 }

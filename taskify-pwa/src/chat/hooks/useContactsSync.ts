@@ -435,8 +435,6 @@ export function useContactsSync({
     },
     [
       contactsSyncEnabled,
-      contactSyncMeta.lastUpdatedAt,
-      contactSyncMeta.publicFollows,
       contactsRef,
       contactSyncMeta,
       contactSyncMetaRef,

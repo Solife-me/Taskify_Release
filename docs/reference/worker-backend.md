@@ -558,10 +558,9 @@ Core flow:
 1. Fetch target with browser-like headers (`buildBrowserHeaders`) and manually validate each redirect.
 2. Abort the fetch after `PREVIEW_TIMEOUT_MS` via `AbortController`.
 3. Read body through `readResponseBodyLimited(...)` (bounded body read).
-4. Attempt rich extraction via `derivePreviewFromHtml(...)`. The `link-preview-js` parser
-   builds a full DOM, so it gets only the document head (`documentHead`, at most 64,000
-   characters); the free plan allows 10 ms of CPU and a 600 kB page took about 150 ms. The
-   streaming `HTMLRewriter` collector still reads the whole bounded body.
+4. Extract Open Graph, Twitter, JSON-LD, headings and images in one pass over the
+   bounded body using the Worker's streaming `HTMLRewriter`. Resolve relative assets
+   against the final URL and keep only HTTP(S) URLs.
 5. If incomplete/blocked, attempt alternate resolver path (`attemptAlternatePreview(...)`).
    The YouTube, Amazon, and Etsy fallbacks run only for those sites' own hosts
    (`isYouTubeHost`, `isAmazonHost`, `isEtsyHost`), so one hostname cannot trigger all three.
