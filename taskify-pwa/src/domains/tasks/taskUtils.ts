@@ -255,7 +255,10 @@ export function dedupeRecurringInstances(tasks: Task[]): Task[] {
 // ---- Task created-at normalization ----
 
 export function normalizeTaskCreatedAt(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    // Only scale ten-digit Unix seconds. Millisecond values must survive repeated loads.
+    return value >= 1e9 && value < 1e10 ? value * 1000 : value;
+  }
   return undefined;
 }
 

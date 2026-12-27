@@ -38,3 +38,10 @@ test("Blossom upload failures carry the server's message", async (t) => {
     /Pubkey not allowed/,
   );
 });
+
+test("encrypted Blossom failures retain X-Reason and explain HTTP 415", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 415, headers: { "X-Reason": "Type blocked" } }));
+  await assert.rejects(uploadBlobToBlossom({
+    serverUrl: "https://media.example", bytes: new Uint8Array([1]), nsec: nip19.nsecEncode(generateSecretKey()),
+  }), /Type blocked.*octet-stream.*415/);
+});

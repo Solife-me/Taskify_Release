@@ -1,3 +1,4 @@
+import { ChatDraftInput } from "./ChatDraftInput";
 import { BotCall } from "../BotCall";
 import type { BotCommand } from "taskify-core";
 import type { EventSigner } from "taskify-runtime-nostr";
@@ -187,6 +188,67 @@ export function ChatConversationView() {
       : null,
     [activeBotCommands, activeThread, blocked],
   );
+
+  function sendDraft() {
+    if (!activeThread) return;
+    const capturedReply = replyToMessage;
+    void (async () => {
+      const text = chatCompose.trim();
+      if (!text) return;
+      setChatCompose("");
+      setReplyToMessage(null);
+      const pendingId = crypto.randomUUID();
+      const pendingCreatedAt = Math.floor(Date.now() / 1000);
+      setPendingMessages(prev => [
+        ...prev,
+        {
+          id: pendingId,
+          content: text,
+          peerPubkey: activeThread.peerPubkey,
+          createdAt: pendingCreatedAt,
+          status: "sending",
+        },
+      ]);
+      try {
+        const { identity } = readNostrIdentity();
+        if (!identity) return;
+        const senderHex = identity.pubkey.toLowerCase();
+        const isGroup = !!activeThread.groupId;
+        const groupMeta = isGroup ? groupChatsRef.current.find((g) => g.groupId === activeThread.groupId) : null;
+        const groupRecipients = groupMeta ? groupMeta.members.filter((m) => m !== senderHex) : [];
+        const recipientHex = isGroup ? groupRecipients[0] || "" : activeThread.peerPubkey.toLowerCase();
+        const relayTargets = isGroup ? groupRecipients : [recipientHex];
+        const routes = await Promise.all(relayTargets.map(target => resolveNip17Relays(target, defaultNostrRelays)));
+        const publishRelays = Array.from(new Set(routes.flat()));
+        if (!publishRelays.length) return;
+        const pool = ensureNostrPool();
+        const publish = (event: NostrEvent, signer: EventSigner) => safePublish(pool, publishRelays, event, signer);
+        const extraTags: string[][] = [];
+        if (isGroup && groupMeta?.name) extraTags.push(["subject", groupMeta.name]);
+        if (capturedReply) {
+          extraTags.push(["e", capturedReply.rumorEventId || capturedReply.eventId]);
+        }
+        const { selfWrapEvent } = await publishNip17Giftwraps({
+          relays: publishRelays,
+          content: text,
+          senderHex,
+          recipientHex,
+          senderSecret: identity.secret,
+          publish,
+          ...(isGroup ? { recipientHexes: groupRecipients, extraTags } : { extraTags: capturedReply ? extraTags : undefined }),
+        });
+        if (selfWrapEvent) {
+          await handleDmEvent(selfWrapEvent);
+        }
+        setPendingMessages(prev => prev.map(m => m.id === pendingId ? { ...m, status: "sent" as const } : m));
+        setTimeout(() => setPendingMessages(prev => prev.filter(m => m.id !== pendingId)), 2000);
+      } catch (err) {
+        setPendingMessages(prev => prev.filter(m => m.id !== pendingId));
+        console.warn("[chat] send failed", err);
+        setChatCompose(text);
+      }
+    })();
+  }
 
   return (
     <>
@@ -961,141 +1023,19 @@ export function ChatConversationView() {
                         </svg>
                       </button>
                     )}
-                    <input
-                      ref={chatComposeInputRef}
-                      className="chat-compose__input"
-                      placeholder="Message"
-	                      value={chatCompose}
-	                      onFocus={() => {
-	                        setAttachTrayOpen(false);
-	                      }}
-                      onChange={(e) => setChatCompose(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey && chatCompose.trim()) {
-                          e.preventDefault();
-                          const capturedReply = replyToMessage;
-                          void (async () => {
-                            const text = chatCompose.trim();
-                            if (!text) return;
-                            setChatCompose("");
-                            setReplyToMessage(null);
-                            const pendingId = crypto.randomUUID();
-                            const pendingCreatedAt = Math.floor(Date.now() / 1000);
-                            setPendingMessages(prev => [
-                              ...prev,
-                              {
-                                id: pendingId,
-                                content: text,
-                                peerPubkey: activeThread.peerPubkey,
-                                createdAt: pendingCreatedAt,
-                                status: "sending",
-                              },
-                            ]);
-                            try {
-                              const { identity } = readNostrIdentity();
-                              if (!identity) return;
-                              const senderHex = identity.pubkey.toLowerCase();
-                              const isGroup = !!activeThread.groupId;
-                              const groupMeta = isGroup ? groupChatsRef.current.find((g) => g.groupId === activeThread.groupId) : null;
-                              const groupRecipients = groupMeta ? groupMeta.members.filter((m) => m !== senderHex) : [];
-                              const recipientHex = isGroup ? groupRecipients[0] || "" : activeThread.peerPubkey.toLowerCase();
-                              const relayTargets = isGroup ? groupRecipients : [recipientHex];
-                              const routes = await Promise.all(relayTargets.map(target => resolveNip17Relays(target, defaultNostrRelays)));
-                              const publishRelays = Array.from(new Set(routes.flat()));
-                              if (!publishRelays.length) return;
-                              const pool = ensureNostrPool();
-                              const publish = (event: NostrEvent, signer: EventSigner) => safePublish(pool, publishRelays, event, signer);
-                              const extraTags: string[][] = [];
-                              if (isGroup && groupMeta?.name) extraTags.push(["subject", groupMeta.name]);
-                              if (capturedReply) {
-                                extraTags.push(["e", capturedReply.rumorEventId || capturedReply.eventId]);
-                              }
-                              const { selfWrapEvent } = await publishNip17Giftwraps({
-                                relays: publishRelays,
-                                content: text,
-                                senderHex,
-                                recipientHex,
-                                senderSecret: identity.secret,
-                                publish,
-                                ...(isGroup ? { recipientHexes: groupRecipients, extraTags } : { extraTags: capturedReply ? extraTags : undefined }),
-                              });
-                              if (selfWrapEvent) {
-                                await handleDmEvent(selfWrapEvent);
-                              }
-                              setPendingMessages(prev => prev.map(m => m.id === pendingId ? { ...m, status: "sent" as const } : m));
-                              setTimeout(() => setPendingMessages(prev => prev.filter(m => m.id !== pendingId)), 2000);
-                            } catch (err) {
-                              setPendingMessages(prev => prev.filter(m => m.id !== pendingId));
-                              console.warn("[chat] send failed", err);
-                              setChatCompose(text);
-                            }
-                          })();
-                        }
-                      }}
+                    <ChatDraftInput
+                      inputRef={chatComposeInputRef}
+                      value={chatCompose}
+                      onFocus={() => setAttachTrayOpen(false)}
+                      onChange={setChatCompose}
+                      onFiles={files => void sendMessengerFileAttachments(files, activeThread.peerPubkey)}
+                      onSend={sendDraft}
                     />
                     <button
                       type="button"
                       className="chat-compose__send pressable"
                       disabled={!chatCompose.trim()}
-                      onClick={() => {
-                        const capturedReply = replyToMessage;
-                        void (async () => {
-                          const text = chatCompose.trim();
-                          if (!text) return;
-                          setChatCompose("");
-                          setReplyToMessage(null);
-                          const pendingId = crypto.randomUUID();
-                          const pendingCreatedAt = Math.floor(Date.now() / 1000);
-                          setPendingMessages(prev => [
-                            ...prev,
-                            {
-                              id: pendingId,
-                              content: text,
-                              peerPubkey: activeThread.peerPubkey,
-                              createdAt: pendingCreatedAt,
-                              status: "sending",
-                            },
-                          ]);
-                          try {
-                            const { identity } = readNostrIdentity();
-                            if (!identity) return;
-                            const senderHex = identity.pubkey.toLowerCase();
-                            const isGroup = !!activeThread.groupId;
-                            const groupMeta = isGroup ? groupChatsRef.current.find((g) => g.groupId === activeThread.groupId) : null;
-                            const groupRecipients = groupMeta ? groupMeta.members.filter((m) => m !== senderHex) : [];
-                            const recipientHex = isGroup ? groupRecipients[0] || "" : activeThread.peerPubkey.toLowerCase();
-                            const relayTargets = isGroup ? groupRecipients : [recipientHex];
-                            const routes = await Promise.all(relayTargets.map(target => resolveNip17Relays(target, defaultNostrRelays)));
-                            const publishRelays = Array.from(new Set(routes.flat()));
-                            if (!publishRelays.length) return;
-                            const pool = ensureNostrPool();
-                            const publish = (event: NostrEvent, signer: EventSigner) => safePublish(pool, publishRelays, event, signer);
-                            const extraTags: string[][] = [];
-                            if (isGroup && groupMeta?.name) extraTags.push(["subject", groupMeta.name]);
-                            if (capturedReply) {
-                              extraTags.push(["e", capturedReply.rumorEventId || capturedReply.eventId]);
-                            }
-                            const { selfWrapEvent } = await publishNip17Giftwraps({
-                              relays: publishRelays,
-                              content: text,
-                              senderHex,
-                              recipientHex,
-                              senderSecret: identity.secret,
-                              publish,
-                              ...(isGroup ? { recipientHexes: groupRecipients, extraTags } : { extraTags: capturedReply ? extraTags : undefined }),
-                            });
-                            if (selfWrapEvent) {
-                              await handleDmEvent(selfWrapEvent);
-                            }
-                            setPendingMessages(prev => prev.map(m => m.id === pendingId ? { ...m, status: "sent" as const } : m));
-                            setTimeout(() => setPendingMessages(prev => prev.filter(m => m.id !== pendingId)), 2000);
-                          } catch (err) {
-                            setPendingMessages(prev => prev.filter(m => m.id !== pendingId));
-                            console.warn("[chat] send failed", err);
-                            setChatCompose(text);
-                          }
-                        })();
-                      }}
+                      onClick={sendDraft}
                       aria-label="Send message"
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">

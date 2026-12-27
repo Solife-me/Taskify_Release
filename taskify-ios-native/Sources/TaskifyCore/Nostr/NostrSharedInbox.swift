@@ -3481,3 +3481,17 @@ public extension TaskifySnapshot {
         return task
     }
 }
+
+public enum InboundSharePolicy {
+    public static func prefix(_ account: String) -> String {
+        "taskify.inboundShares." + account.lowercased()
+    }
+
+    public static func allows(_ sender: String, account: String, defaults: UserDefaults) -> Bool {
+        let key = prefix(account)
+        guard defaults.bool(forKey: key + ".restricted") else { return true }
+        return (defaults.string(forKey: key + ".keys") ?? "")
+            .split { $0.isWhitespace || $0 == "," }
+            .contains { NostrPublicKey.parse(String($0))?.hexString == sender.lowercased() }
+    }
+}

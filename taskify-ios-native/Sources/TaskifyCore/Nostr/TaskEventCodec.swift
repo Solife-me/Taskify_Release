@@ -341,6 +341,11 @@ public struct BoardSyncPayload: Codable, Equatable, Sendable {
 }
 
 public enum TaskEventCodec {
+    static func creationDate(_ value: Int64?, fallback: Int) -> Date {
+        guard let value, value > 0 else { return Date(timeIntervalSince1970: TimeInterval(fallback)) }
+        return Date(timeIntervalSince1970: TimeInterval(value) / ((1_000_000_000..<10_000_000_000).contains(value) ? 1 : 1_000))
+    }
+
     public static func prepareBoardEvent(board: Board, createdAt: Int, forOutbox: Bool = false) async throws -> NostrEvent {
         try await TaskifyRelayProofOfWork.prepare(relays: forOutbox ? [] : board.syncRelayURLs) { try boardEvent(board: board, createdAt: createdAt) }
     }
@@ -580,9 +585,7 @@ public enum TaskEventCodec {
         let completedAt = TaskSyncPayload.parse(payload.completedAt)
         let hiddenUntilDate = TaskSyncPayload.parse(payload.hiddenUntilISO)
         let status = event.firstTagValue(named: "status") ?? "open"
-        let createdAt = payload.createdAt.map {
-            Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
-        } ?? Date(timeIntervalSince1970: TimeInterval(event.createdAt))
+        let createdAt = creationDate(payload.createdAt, fallback: event.createdAt)
         let columnID: String?
         let taggedColumnID = event.firstTagValue(named: "col")
         if let taggedColumnID, !taggedColumnID.isEmpty, taggedColumnID != "day" {

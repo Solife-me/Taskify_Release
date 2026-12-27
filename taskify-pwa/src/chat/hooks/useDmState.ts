@@ -574,7 +574,7 @@ export function useDmState({
   const [attachTrayOpen, setAttachTrayOpen] = useState(false);
   const [chatKeyboardHeight, setChatKeyboardHeight] = useState(0);
   const [chatKeyboardHeightCache, setChatKeyboardHeightCache] = useState(() => measureDefaultChatAttachTrayHeight());
-  const chatComposeInputRef = useRef<HTMLInputElement>(null);
+  const chatComposeInputRef = useRef<HTMLTextAreaElement>(null);
   const chatPhotoInputRef = useRef<HTMLInputElement>(null);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);

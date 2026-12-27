@@ -467,3 +467,8 @@ reported crash cause; these transport regressions do not replace that verificati
   against one revision. The app, widget and intents coordinate on the same parent directory.
 - On a device, background Taskify while chat is syncing, complete a task in the widget,
   then reopen the app. Verify both changes persist and check for new `0xdead10cc` reports.
+
+### Cross-client interoperability
+
+- Automated checks cover iOS and PWA encrypted task fixtures in the extension, legacy creation dates, signed profile metadata preservation, selected-board replay, sender filtering, chat drafts and encrypted upload failures.
+- For a device check, edit a profile with a custom field in the PWA and reload it on Mac. Re-sync one of two shared boards, then check the other board for missing edits. Try one trusted and one untrusted sender with the filter enabled. Verify the Mac call accent and paste a file into a long draft on a touch device.

@@ -127,6 +127,13 @@ console.log("a server that refuses is reported");
   check("the error mentions the server", /broken\.test|refused/i.test(message), message);
 }
 
+globalThis.fetch = async () => new Response(null, { status: 415, headers: { "X-Reason": "Type blocked" } });
+try {
+  await uploadEncryptedFile({ server: DEFAULT_FILE_SERVERS[0], data, filename: "page.md", mimeType: "text/markdown", secretKeyHex });
+  check("rejects blocked types", false);
+} catch (error) {
+  check("explains encrypted uploads", /415.*Type blocked.*octet-stream/.test(error.message));
+}
 globalThis.fetch = realFetch;
 console.log(failures === 0 ? "\nAll file upload tests passed." : `\n${failures} file upload test(s) failed.`);
 process.exit(failures === 0 ? 0 : 1);

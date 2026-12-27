@@ -68,6 +68,7 @@ type UseBoardSyncParams = {
   applyBoardEvent: (ev: BoardSyncNostrEvent) => Promise<void>;
   applyTaskEvent: (ev: BoardSyncNostrEvent) => Promise<void>;
   applyCalendarEvent: (ev: BoardSyncNostrEvent) => Promise<void>;
+  replayTag?: string;
   fullHistorySyncNonce?: number;
 };
 
@@ -168,6 +169,7 @@ export function useBoardSync({
   applyBoardEvent,
   applyTaskEvent,
   applyCalendarEvent,
+  replayTag,
   fullHistorySyncNonce = 0,
 }: UseBoardSyncParams): void {
   const resumeEpoch = useSyncResume();
@@ -304,6 +306,7 @@ export function useBoardSync({
     if (forceFullHistorySync) {
       handledFullHistorySyncNonceRef.current = fullHistorySyncNonce;
     }
+    const replay = (tag: string) => forceFullHistorySync && (!replayTag || replayTag === tag);
     const pendingRelaysByBoard = pendingRelaysByBoardRef.current;
     const relayBatches = relayBatchRef.current;
     const unsubs: Array<() => void> = [];
@@ -414,7 +417,7 @@ export function useBoardSync({
           if (recovery.signal.aborted) return;
           const watermarkKey = `board:${item.id}:${relay}`;
           const startedAt = Math.floor(Date.now() / 1000);
-          const since = historyRecoverySince(watermarkKey, BOARD_HISTORY_LOOKBACK_SECS, forceFullHistorySync);
+          const since = historyRecoverySince(watermarkKey, BOARD_HISTORY_LOOKBACK_SECS, replay(item.id));
           try {
             // Taskify's board, task and calendar kinds are not members of NDK's kind enum.
             const historyKinds = [30300, 30301, TASKIFY_CALENDAR_EVENT_KIND] as number[] as NDKKind[];
@@ -445,7 +448,7 @@ export function useBoardSync({
       const filters = chunk.flatMap((item) => buildBoardSyncFilters({
         bTag: item.id,
         cursor: boardSyncCursorsRef.current[item.id],
-        fullHistory: forceFullHistorySync,
+        fullHistory: replay(item.id),
       }));
       const members = chunk.map((item) => item.id);
       const unsub = pool.subscribe(
@@ -488,6 +491,7 @@ export function useBoardSync({
     flushRelayBatch,
     markNostrBoardInitialSyncComplete,
     nostrBoardsKey,
+    replayTag,
     fullHistorySyncNonce,
     ledger,
     resumeEpoch,

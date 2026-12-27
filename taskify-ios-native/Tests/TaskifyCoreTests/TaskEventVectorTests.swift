@@ -167,6 +167,13 @@ final class TaskEventVectorTests: XCTestCase {
         }
     }
 
+    func testTaskCreationUnits() {
+        for value: Int64 in [1_792_500_000, 1_792_500_000_000] {
+            XCTAssertEqual(TaskEventCodec.creationDate(value, fallback: 42).timeIntervalSince1970, 1_792_500_000)
+        }
+        XCTAssertEqual(TaskEventCodec.creationDate(0, fallback: 42).timeIntervalSince1970, 42)
+    }
+
     func testIOSDecodesThePWAVectors() throws {
         try check("task-event-vectors-pwa.json")
     }

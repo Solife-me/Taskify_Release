@@ -397,7 +397,10 @@ async function uploadBlossomAttempt(options: {
       await new Promise((resolve) => setTimeout(resolve, 400));
       return uploadBlossomAttempt(options, false);
     }
-    throw new BlossomUploadError(res.status, storageError || `http_${res.status}`, reason);
+    const message = res.status === 415 && options.contentType === "application/octet-stream"
+      ? reason + " This server rejected encrypted files (application/octet-stream, HTTP 415). Choose another file server or ask its operator to allow this type."
+      : reason;
+    throw new BlossomUploadError(res.status, storageError || `http_${res.status}`, message);
   }
   const url = typeof data?.url === "string" ? data.url.trim() : "";
   if (!url) throw new BlossomUploadError(res.status, "invalid_response", "Blossom upload response did not include a url.");

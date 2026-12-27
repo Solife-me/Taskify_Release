@@ -1,10 +1,31 @@
 // @ts-nocheck
 import React, { useState, useMemo } from "react";
+import { sharePolicyKeys } from "../../domains/inbox/sharePolicy";
+import { kvStorage } from "../../storage/kvStorage";
 import { nip19 } from "nostr-tools";
 import { DEFAULT_NOSTR_RELAYS } from "../../lib/relays";
 import { copyNsecToClipboard, useKeyBackupState } from "../../onboarding/keyBackup";
 import type { Settings } from "../../domains/tasks/settingsTypes";
 import { pillButtonClass } from "./settingsConstants";
+
+function SharePolicy({ account }: { account: string }) {
+  const keys = sharePolicyKeys(account);
+  const [restricted, setRestricted] = useState(() => kvStorage.getBoolean(keys.restricted, false));
+  const [list, setList] = useState(() => kvStorage.getString(keys.keys, ""));
+  return <div className="space-y-2">
+    <label><input type="checkbox" checked={restricted} onChange={e => {
+      kvStorage.setBoolean(keys.restricted, e.target.checked);
+      setRestricted(e.target.checked);
+    }} /> Only accept shares from trusted senders</label>
+    {restricted && <>
+      <textarea className="w-full" aria-label="Trusted npubs or hex keys" value={list} onChange={e => {
+        kvStorage.setItem(keys.keys, e.target.value);
+        setList(e.target.value);
+      }} />
+      <p className="text-xs text-secondary">Separate npubs or hex keys with commas or spaces. Invalid keys are ignored. An empty list blocks all incoming shares on this device.</p>
+    </>}
+  </div>;
+}
 
 export function NostrSection({
   settings,
@@ -17,6 +38,7 @@ export function NostrSection({
   showAdvanced,
   setShowAdvanced,
   onResyncBoardHistory,
+  sharedBoards = [],
   sharedBoardCount = 0,
   embedded = false,
 }: {
@@ -29,10 +51,12 @@ export function NostrSection({
   onSetKey: (hex: string) => Promise<void>;
   showAdvanced: boolean;
   setShowAdvanced: (fn: (prev: boolean) => boolean) => void;
-  onResyncBoardHistory: () => void;
+  sharedBoards?: {id: string; name: string}[];
+  onResyncBoardHistory: (boardId?: string) => void;
   sharedBoardCount?: number;
   embedded?: boolean;
 }) {
+  const [target, setTarget] = useState("");
   const [customSk, setCustomSk] = useState("");
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
@@ -96,12 +120,17 @@ export function NostrSection({
           className="ghost-button button-sm pressable"
           onClick={()=>setDefaultRelays(DEFAULT_NOSTR_RELAYS.slice())}
         >Reload default relays</button>
+        {sharedBoards.length > 1 && <select aria-label="Board history to re-sync" value={target} onChange={e => setTarget(e.target.value)}>
+          <option value="">All shared boards</option>
+          {sharedBoards.map(board => <option key={board.id} value={board.id}>{board.name}</option>)}
+        </select>}
         <button
           className="ghost-button button-sm pressable"
-          onClick={onResyncBoardHistory}
+          onClick={() => onResyncBoardHistory(target || undefined)}
           disabled={sharedBoardCount <= 0}
         >Re-sync board history</button>
       </div>
+      {pubkeyHex && <SharePolicy key={pubkeyHex} account={pubkeyHex} />}
       {copyStatus && <div className="text-xs text-secondary">{copyStatus}</div>}
       {showAdvanced && (
         <>

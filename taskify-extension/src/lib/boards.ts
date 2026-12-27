@@ -15,6 +15,7 @@ import {
   type NostrAppBackupBoard,
   type Task,
 } from "taskify-core";
+import { taskFromPayload } from "./taskPayload";
 import { boardTagHash } from "taskify-runtime-nostr";
 import type { NDKKind } from "@nostr-dev-kit/ndk";
 import { getSession, DEFAULT_RELAYS } from "./session";
@@ -76,37 +77,6 @@ export type BoardSyncResult = {
   board: Board;
   tasks: Task[];
 };
-
-/** The task shape the panel works with, built from a decrypted task event. */
-function taskFromPayload(
-  payload: Record<string, unknown>,
-  options: { taskId: string; boardId: string; status: string; column: string; createdAt: number },
-): Task {
-  const now = Date.now();
-  const dueISO = typeof payload.dueISO === "string" ? payload.dueISO : "";
-  const completedAt = typeof payload.completedAt === "string" ? payload.completedAt : undefined;
-  const priority = payload.priority === 1 || payload.priority === 2 || payload.priority === 3 ? payload.priority : undefined;
-
-  return {
-    id: options.taskId,
-    boardId: options.boardId,
-    title: typeof payload.title === "string" ? payload.title : "",
-    note: typeof payload.note === "string" ? payload.note : "",
-    columnId: options.column,
-    completed: options.status === "done",
-    dueISO,
-    ...(completedAt ? { completedAt } : {}),
-    ...(priority ? { priority } : {}),
-    ...(payload.recurrence ? { recurrence: payload.recurrence as Task["recurrence"] } : {}),
-    ...(typeof payload.seriesId === "string" ? { seriesId: payload.seriesId } : {}),
-    ...(typeof payload.hiddenUntilISO === "string" ? { hiddenUntilISO: payload.hiddenUntilISO } : {}),
-    ...(Array.isArray(payload.subtasks) ? { subtasks: payload.subtasks as Task["subtasks"] } : {}),
-    ...(Array.isArray(payload.assignees) ? { assignees: payload.assignees as Task["assignees"] } : {}),
-    ...(Array.isArray(payload.documents) ? { documents: payload.documents as Task["documents"] } : {}),
-    createdAt: typeof payload.createdAt === "number" ? payload.createdAt : now,
-    updatedAt: new Date(options.createdAt * 1000).toISOString(),
-  };
-}
 
 /**
  * Reads one board: its metadata and its tasks.

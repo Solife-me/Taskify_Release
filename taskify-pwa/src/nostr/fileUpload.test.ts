@@ -336,6 +336,16 @@ describe("Blossom auth header generation", () => {
     expect(MockXhr.lastCall?.headers["X-SHA-256"]).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  test("explains a rejected encrypted file and preserves X-Reason", async () => {
+    installXhrMock();
+    MockXhr.respondStatus = 415;
+    MockXhr.responseHeaders = { "X-Reason": "Type blocked" };
+    const { uploadAvatarToBlossom } = await import("./Nip96Client");
+    await expect(uploadAvatarToBlossom({
+      serverUrl: "https://blossom.band", file: new Blob(["hello"]), signer: VALID_SIGNER,
+    })).rejects.toThrow(/Type blocked.*octet-stream.*415/);
+  });
+
   test("uses authoritative Blossom retention response headers", async () => {
     installXhrMock();
     MockXhr.respondText = JSON.stringify({ url: "https://blossom.band/file.bin", sha256: "abc", size: 5 });

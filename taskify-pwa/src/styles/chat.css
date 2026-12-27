@@ -2416,7 +2416,8 @@ body:has(.wallet-modal--app-nav-hidden) .app-tab-switcher {
   flex: 1;
   min-width: 0;
   padding: 0.65rem 1rem;
-  border-radius: 999px;
+  border-radius: 1.4rem;
+  overflow-y: auto;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--text-primary);

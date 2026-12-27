@@ -255,6 +255,9 @@ is public and contains both architectures before changing the StartOS image pin.
 
 | Test File | Domain | What It Covers |
 |---|---|---|
+| `clientParity.test.ts`, `boardHistoryRecovery.test.tsx`, `taskify-extension/tests/task-payload.test.mjs`, `TaskEventVectorTests.swift` | Cross-client data | Signed profile retention, selected-board replay, legacy seconds and current milliseconds, extension decoding of iOS and PWA task events |
+| `ChatDraftInput.test.tsx`, `useDmSubscription.test.tsx`, `SharedInboxTests.swift` | Chat and sharing | Confirmation for pasted files, multiline input, account-specific trusted senders and empty-list behavior |
+| `fileUpload.test.ts`, `blossom-upload.test.ts`, `fileupload.test.mjs` | Encrypted uploads | HTTP 415 guidance and server rejection reasons on the PWA, CLI and extension |
 | `taskify-core/tests/voice-recovery.test.ts`, `taskify-pwa/src/nostr/useVoiceSession.test.tsx`, `taskify-ios-native/Tests/TaskifyCoreTests/VoiceSessionTests.swift`, `worker/src/index.test.ts` | Voice dictation | Multiple recognition windows preserve the full transcript, partial and final speech, conservative on-device recovery suggestions, visible extraction and finalize failures, retry without losing speech, malformed responses, Cloudflare model failover and quota accounting |
 | `taskify-ios-native/Tests/TaskifyNativeUITests/ScrollPerformanceUITests.swift` | iOS task editor keyboard | Renaming an existing task, keeping focus while scrolling up, handing focus to Notes, typing immediately after Add subtask, and saving all three edits |
 | `taskify-ios-native/Tests/TaskifyNativeUITests/ScrollPerformanceUITests.swift` | iOS task editor presentation | A list task's editor keeps the draft while a widget link switches the board behind it. The user can still edit notes and subtasks and save to the original board. |

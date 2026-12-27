@@ -83,7 +83,7 @@ export interface UseDmThreadUtilsOptions {
   dmPeerProfilesRef: RefObject<Map<string, ContactProfile>>;
   nostrIdentityRef: RefObject<NostrIdentity | null>;
   isNip05VerifiedForRef: RefObject<Nip05Verifier | null>;
-  chatComposeInputRef: RefObject<HTMLInputElement | null>;
+  chatComposeInputRef: RefObject<HTMLTextAreaElement | null>;
   chatPhotoInputRef: RefObject<HTMLInputElement | null>;
   chatFileInputRef: RefObject<HTMLInputElement | null>;
   shareContactOpenedAtPeerRef: RefObject<string | null>;

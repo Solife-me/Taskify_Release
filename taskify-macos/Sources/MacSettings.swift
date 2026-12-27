@@ -63,6 +63,7 @@ struct MacSettingsView: View {
             Group {
             if selectedSection == .general {
             Form {
+                Section("Incoming Shares") { InboundShareSettings(model: model).id(model.identityPublicKey) }
                 Section("Tasks") {
                     Picker("Start Week On", selection: Binding(get: { model.weekStart }, set: { model.setWeekStart($0) })) {
                         ForEach(WeekdayColumn.allCases) { Text($0.fullName).tag($0) }

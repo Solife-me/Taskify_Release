@@ -1,3 +1,5 @@
+import { verifyEvent } from "nostr-tools";
+import { kvStorage } from "../storage/kvStorage";
 import type { EventTemplate, NostrEvent } from "nostr-tools";
 import { normalizeRelayUrls } from "taskify-runtime-nostr";
 import { NostrSession, type NostrPublishSigner } from "./NostrSession";
@@ -39,13 +41,40 @@ function buildProfileContent(draft: ProfileMetadataDraft): Record<string, string
   return content;
 }
 
+function profileKey(pubkey: string) {
+  return "taskify.profile.event.v1." + pubkey.toLowerCase();
+}
+
+function validProfile(event: NostrEvent, pubkey: string): boolean {
+  try {
+    if (event.kind !== 0 || event.pubkey !== pubkey.toLowerCase() || !verifyEvent(event)) return false;
+    const content = JSON.parse(event.content);
+    return content !== null && typeof content === "object" && !Array.isArray(content);
+  } catch { return false; }
+}
+
+function cachedProfile(pubkey: string): NostrEvent | null {
+  try {
+    const event = JSON.parse(kvStorage.getString(profileKey(pubkey), "null"));
+    return validProfile(event, pubkey) ? event : null;
+  } catch { return null; }
+}
+
+function rememberProfile(event: NostrEvent, pubkey: string) {
+  if (!validProfile(event, pubkey)) return;
+  const previous = cachedProfile(pubkey);
+  if (previous && previous.created_at > event.created_at) return;
+  kvStorage.setItem(profileKey(pubkey), JSON.stringify(event));
+}
+
 export async function loadMyLatestProfileEvent(
   pubkey: string,
   relays: string[],
   opts?: { timeoutMs?: number },
 ): Promise<NostrEvent | null> {
   const relayList = normalizeRelayUrls(relays);
-  if (!pubkey || !relayList.length) return null;
+  const cached = cachedProfile(pubkey);
+  if (!pubkey || !relayList.length) return cached;
   const session = await NostrSession.init(relayList);
   const fetchPromise = session.fetchEvents(
     [{ kinds: [0], authors: [pubkey], limit: 1 }],
@@ -56,13 +85,13 @@ export async function loadMyLatestProfileEvent(
     fetchPromise,
     new Promise<NostrEvent[]>((resolve) => setTimeout(() => resolve([]), timeoutMs)),
   ]).catch(() => []);
-  if (!events.length) return null;
-  return events.reduce((latest, ev) => {
-    if (!latest) return ev;
-    const prev = latest.created_at || 0;
-    const next = ev.created_at || 0;
-    return next > prev ? ev : latest;
-  }, events[0] as NostrEvent);
+  let latest = cached;
+  for (const event of events) {
+    if (validProfile(event, pubkey) && (!latest || event.created_at > latest.created_at ||
+        (event.created_at === latest.created_at && event.id < latest.id))) latest = event;
+  }
+  if (latest && latest !== cached) rememberProfile(latest, pubkey);
+  return latest;
 }
 
 export async function publishMyProfile(
@@ -85,16 +114,19 @@ export async function publishMyProfile(
   }
 
   const session = await NostrSession.init(relayList);
-  let previous: NostrEvent | null = null;
+  let previous = cachedProfile(opts.pubkey);
   try {
     previous = await loadMyLatestProfileEvent(opts.pubkey, relayList, { timeoutMs: opts.timeoutMs });
   } catch (err) {
     console.warn("[profile] Unable to load previous profile event", err);
   }
 
+  if (!previous && opts.previousIdHint) {
+    throw new Error("Could not load your existing profile. Reconnect and retry to preserve its fields.");
+  }
   const template: EventTemplate = {
     kind: 0,
-    content: JSON.stringify(buildProfileContent(profileDraft)),
+    content: JSON.stringify({ ...(previous ? JSON.parse(previous.content) : {}), ...buildProfileContent(profileDraft) }),
     tags: [],
     created_at: Math.floor(Date.now() / 1000),
   };
@@ -116,6 +148,7 @@ export async function publishMyProfile(
     throw new Error("Invalid profile event.");
   }
 
+  rememberProfile(event, opts.pubkey);
   const deletionTargets = new Set<string>();
   if (previous?.id && previous.id !== event.id) {
     deletionTargets.add(previous.id);

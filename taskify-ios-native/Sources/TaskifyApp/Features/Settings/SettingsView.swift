@@ -135,6 +135,7 @@ struct SettingsView: View {
 
                         settingsGroup(Self.nostrGroupTitle, systemImage: "network") {
                             identityCard
+                            InboundShareSettings(model: model).id(model.identityPublicKey)
                             relaysCard
                             storageCard
                             watchCard

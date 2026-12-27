@@ -1,4 +1,5 @@
 import AVFoundation
+import SwiftUI
 import CoreText
 import Foundation
 import ImageIO
@@ -338,6 +339,31 @@ enum ChatAttachmentUITestFixture {
         } catch {
             try? FileManager.default.removeItem(at: staged)
             return false
+        }
+    }
+}
+
+
+struct InboundShareSettings: View {
+    @AppStorage private var restricted: Bool
+    @AppStorage private var keys: String
+
+    init(model: AppModel) {
+        let key = InboundSharePolicy.prefix(model.identityPublicKey)
+        _restricted = AppStorage(wrappedValue: false, key + ".restricted", store: model.accountDefaults)
+        _keys = AppStorage(wrappedValue: "", key + ".keys", store: model.accountDefaults)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Only accept shares from trusted senders", isOn: $restricted)
+            if restricted {
+                TextField("Trusted npubs or hex keys", text: $keys, axis: .vertical)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
+                Text("Separate public keys with commas or spaces. Invalid keys are ignored. An empty list blocks all incoming shares on this device.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

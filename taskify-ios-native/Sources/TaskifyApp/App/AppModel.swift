@@ -6439,6 +6439,9 @@ final class AppModel {
         if rumor.kind == NIP17GiftWrap.rumorKind,
            let envelope = TaskifyShareEnvelope.decode(content: rumor.content) {
             let authoredByIdentity = rumor.publicKey == identity.publicKeyHex
+            guard authoredByIdentity || InboundSharePolicy.allows(
+                rumor.publicKey, account: identity.publicKeyHex, defaults: accountDefaults
+            ) else { return }
             let isSentBoard: Bool
             if case .board = envelope.item {
                 isSentBoard = authoredByIdentity

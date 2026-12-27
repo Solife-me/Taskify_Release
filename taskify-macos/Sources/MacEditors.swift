@@ -302,6 +302,8 @@ struct MacBoardEditor: View {
     @State private var deletingColumn: BoardColumn?
     @State private var joinCode = ""
     @State private var deletingBoard = false
+    @State private var replayStarted = false
+    @State private var replayBusy = false
     @State private var relays = ""
     @State private var error: String?
     private var current: Board? { board.flatMap { model.board(withID: $0.id) } }
@@ -380,6 +382,18 @@ struct MacBoardEditor: View {
                 }
                 if let current {
                     Section("Relay Sync") {
+                        Button("Re-sync Relay History") {
+                            replayBusy = true
+                            replayStarted = false
+                            Task {
+                                defer { replayBusy = false }
+                                do {
+                                    try await model.resyncBoardHistory(boardID: current.id)
+                                    replayStarted = true
+                                } catch let failure { error = failure.localizedDescription }
+                            }
+                        }.disabled(replayBusy)
+                        if replayStarted { Text("Relay history re-sync started.").foregroundStyle(.secondary) }
                         TextField("Relay URLs, separated by commas", text: $relays, axis: .vertical).lineLimit(2...5)
                         Button("Update Board Relays") { if !model.updateBoardRelayURLs(boardID: current.id, relayURLs: relays.split(separator: ",").map(String.init)) { error = "Enter valid relay URLs." } }
                     }

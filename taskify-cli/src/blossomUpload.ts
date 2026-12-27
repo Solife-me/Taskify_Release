@@ -44,7 +44,13 @@ export async function uploadBlobToBlossom(opts: {
     body: Buffer.from(opts.bytes),
   });
   const data = await res.json().catch(() => ({} as any));
-  if (!res.ok) throw new Error(data?.message || `Blossom upload failed (${res.status})`);
+  if (!res.ok) {
+    const reason = res.headers.get("X-Reason")?.trim() || data?.message || data?.error;
+    if (res.status === 415 && !opts.contentType) {
+      throw new Error([reason, "This server rejected encrypted files (application/octet-stream, HTTP 415). Choose another file server or ask its operator to allow this type."].filter(Boolean).join(" "));
+    }
+    throw new Error(reason || `Blossom upload failed (${res.status})`);
+  }
   const url = typeof data?.url === "string" ? data.url.trim() : "";
   if (!url) throw new Error("Blossom upload response did not include a url.");
   return url;

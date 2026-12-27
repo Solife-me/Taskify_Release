@@ -82,7 +82,7 @@ export function SettingsModal({
     boardId: string,
     options?: { republishTasks?: boolean; board?: Board },
   ) => void;
-  onResyncBoardHistory: () => void;
+  onResyncBoardHistory: (boardId?: string) => void;
   onClose: () => void;
   pushWorkState: "idle" | "enabling" | "disabling";
   pushError: string | null;
@@ -203,6 +203,7 @@ export function SettingsModal({
           showAdvanced={showAdvanced}
           setShowAdvanced={setShowAdvanced}
           onResyncBoardHistory={onResyncBoardHistory}
+          sharedBoards={boards.filter(board => board.nostr?.boardId)}
           sharedBoardCount={boards.filter((board) => !!board.nostr?.boardId).length}
         />
       </SettingsAccordion>

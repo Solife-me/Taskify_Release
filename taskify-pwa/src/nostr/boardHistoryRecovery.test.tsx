@@ -83,3 +83,14 @@ test('the watermark is per board', async () => {
     expect(getHistoryWatermark(`board:${boardTag('other')}:wss://a`)).toBeNull();
   } finally { await sync.unmount(); }
 });
+
+test("selected recovery leaves the other board on incremental history", async () => {
+  const boards = ["one", "two"].map(id => ({ id, nostr: { boardId: id, relays: ["wss://a"] } }));
+  const sync = await renderBoardSync({ boards, boardsRef: { current: boards }, getBoardRelays: () => ["wss://a"] });
+  try {
+    recoverCalls.length = 0;
+    await sync.render({ fullHistorySyncNonce: 1, replayTag: boardTag("two") });
+    expect(recoverCalls).toHaveLength(2);
+    expect(recoverCalls.filter(call => call.since === undefined)).toHaveLength(1);
+  } finally { await sync.unmount(); }
+});

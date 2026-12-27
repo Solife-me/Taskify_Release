@@ -8,7 +8,7 @@ import { useDmThreadUtils, type UseDmThreadUtilsOptions } from "./useDmThreadUti
 
 async function renderTray() {
   const blur = vi.fn();
-  const input = document.createElement("input");
+  const input = document.createElement("textarea");
   input.blur = blur;
   const chatComposeInputRef = { current: input };
   let toggle: () => void;

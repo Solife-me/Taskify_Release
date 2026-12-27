@@ -156,7 +156,14 @@ export async function uploadEncryptedFile(options: UploadOptions): Promise<strin
       headers,
       body: data as unknown as BodyInit,
     });
-    if (!response.ok) throw new Error(`${server.label ?? base} refused the upload (${response.status}).`);
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      const reason = response.headers.get("X-Reason")?.trim() || body?.message || body?.error;
+      const guidance = response.status === 415
+        ? "Encrypted files use application/octet-stream. Choose another file server or ask its operator to allow this type."
+        : "";
+      throw new Error([`${server.label ?? base} refused the upload (${response.status}).`, reason, guidance].filter(Boolean).join(" "));
+    }
     const payload = (await response.json().catch(() => ({}))) as { url?: string };
     if (payload?.url) return payload.url;
     return `${base}/${hash}`;

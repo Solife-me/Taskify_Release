@@ -30,6 +30,13 @@ Taskify is a privacy-first, local-first task manager with Nostr-based sync and a
 
 ---
 
+## Sharing and recovery
+
+- **Trusted senders**. Open Nostr & Sync on iOS or the PWA, or General settings on Mac. Enable “Only accept shares from trusted senders” and enter public npubs or hex keys separated by spaces or commas. An empty list blocks all incoming Taskify shares while enabled. Configure each account on each device separately. Ordinary messages and edits by shared-board members are unaffected. The CLI uses `taskify trust allowlist on`.
+- **Board history**. In the PWA, choose a shared board or all boards in Nostr & Sync, then select Re-sync board history. On Mac, open Board Settings and use Re-sync Relay History under Relay Sync. Recovery reads what the configured relays still retain.
+- **PWA chat**. Use Shift+Enter for a new line and Enter to send. Pasting files asks for confirmation before sending them and leaves the text draft intact.
+- **Encrypted attachments**. If a Blossom server rejects `application/octet-stream` with HTTP 415, choose a server that accepts encrypted files or ask the operator to allow this media type.
+
 ## Monorepo/Package Map
 
 ```
@@ -130,6 +137,7 @@ Test runners are package-specific:
 | Package | Command | Runner |
 |---------|---------|--------|
 | `taskify-pwa` | `npm test` | Vitest |
+| `taskify-extension` | `npm test` | Node test scripts, including iOS and PWA task fixtures |
 | `taskify-core` | `npm test` | Node test runner; builds first |
 | `taskify-runtime-nostr` | `npm test` | Node test runner; builds first |
 | `taskify-cli` | `npm test` | Node test runner; builds first |

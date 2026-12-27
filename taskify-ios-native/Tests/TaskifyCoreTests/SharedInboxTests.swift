@@ -8,6 +8,23 @@ final class SharedInboxTests: XCTestCase {
     private let ephemeralPrivateKey = String(repeating: "0", count: 63) + "3"
     private let fourthPrivateKey = String(repeating: "0", count: 63) + "4"
 
+    func testRestrictedSharesMatchAccountScopedNpubAndHex() throws {
+        let sender = try identity(senderPrivateKey)
+        let account = try identity(recipientPrivateKey).publicKeyHex
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = InboundSharePolicy.prefix(account)
+        defaults.set(true, forKey: key + ".restricted")
+        XCTAssertFalse(InboundSharePolicy.allows(sender.publicKeyHex, account: account, defaults: defaults))
+        XCTAssertTrue(InboundSharePolicy.allows(sender.publicKeyHex, account: "other", defaults: defaults))
+        for value in [sender.npub, sender.publicKeyHex] {
+            defaults.set("invalid, " + value, forKey: key + ".keys")
+            XCTAssertTrue(InboundSharePolicy.allows(sender.publicKeyHex, account: account, defaults: defaults))
+            XCTAssertFalse(InboundSharePolicy.allows(account, account: account, defaults: defaults))
+        }
+    }
+
     func testGroupTaskAndEventSharesRoundTripForEveryMemberAndStayInGroupThread() throws {
         let sender = try identity(senderPrivateKey)
         let members = [sender, try identity(recipientPrivateKey), try identity(fourthPrivateKey)]

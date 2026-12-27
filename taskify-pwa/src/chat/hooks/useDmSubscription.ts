@@ -4,6 +4,7 @@ import { historyRecoverySince, setHistoryWatermark } from "../../nostr/historyWa
 import { normalizeNostrPubkey } from "../../lib/nostr";
 import { NostrSession } from "../../nostr/NostrSession";
 import { isImageMime, isVideoMime, isAudioMime } from "../../lib/messengerAttachmentCrypto";
+import { allowsShare } from "../../domains/inbox/sharePolicy";
 import { parseShareEnvelope } from "../../lib/shareInbox";
 import type { IncomingShare } from "../../domains/inbox/shareInboxReceiver";
 import { truncatePreview } from "../chatUi";
@@ -451,6 +452,10 @@ export function useDmSubscription({
       const normalizedIdentity = normalizeNostrPubkey(identity.pubkey) ?? identity.pubkey;
       const isIncoming =
         normalizedSender != null ? normalizedSender !== normalizedIdentity : event.pubkey !== identity.pubkey;
+      if (share && isIncoming && !allowsShare(normalizedIdentity, normalizedSender)) {
+        dmProcessedEventsRef.current.add(event.id);
+        return;
+      }
       // Wallet consumers may opt into claiming/payment-request handling. Chat deliberately
       // omits this bridge and only keeps the token as a copyable message attachment.
       if (!options.syncOnly && isIncoming && attachment?.type === "payment") {

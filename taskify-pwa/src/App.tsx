@@ -1008,6 +1008,7 @@ export default function App() {
   const taskPublishVersionsRef = useRef(new TaskPublishVersionTracker());
   const seenBoardTasksRef = useRef<Map<string, Set<string>>>(new Map());
   // Set of bTags where all relays have fired EOSE — used to determine live vs batch mode.
+  const [replayTag, setReplayTag] = useState<string>();
   const [boardHistoryResyncNonce, setBoardHistoryResyncNonce] = useState(0);
   // In-memory cursor: tracks the highest created_at seen per board tag this session.
   // Persisted to IDB after EOSE so subsequent opens only fetch new events.
@@ -5661,22 +5662,25 @@ export default function App() {
     }))
   ), [boards]);
 
-  const handleResyncBoardHistory = useCallback(() => {
+  const handleResyncBoardHistory = useCallback((boardId?: string) => {
     const sharedBoardTags = boards
-      .filter((board) => board.nostr?.boardId)
+      .filter((board) => board.nostr?.boardId && (!boardId || board.id === boardId))
       .map((board) => boardTag(board.nostr!.boardId));
     if (!sharedBoardTags.length) {
       showToast("No shared boards to re-sync.", 2500);
       return;
     }
 
-    boardSyncCursorsRef.current = {};
-    relayBatchRef.current.clear();
-    pendingRelaysByBoardRef.current.clear();
-    seenBoardTasksRef.current.clear();
-    completedNostrInitialSyncRef.current.clear();
+    setReplayTag(boardId ? sharedBoardTags[0] : undefined);
+    for (const tag of sharedBoardTags) {
+      delete boardSyncCursorsRef.current[tag];
+      relayBatchRef.current.delete(tag);
+      pendingRelaysByBoardRef.current.delete(tag);
+      seenBoardTasksRef.current.delete(tag);
+      completedNostrInitialSyncRef.current.delete(tag);
+    }
     try {
-      idbKeyValue.setItem(TASKIFY_STORE_TASKS, LS_BOARD_SYNC_CURSORS, JSON.stringify({}));
+      idbKeyValue.setItem(TASKIFY_STORE_TASKS, LS_BOARD_SYNC_CURSORS, JSON.stringify(boardSyncCursorsRef.current));
     } catch {
       // non-fatal; the in-memory nonce still forces this session to re-sync
     }
@@ -5716,6 +5720,7 @@ export default function App() {
     applyBoardEvent,
     applyTaskEvent,
     applyCalendarEvent,
+    replayTag,
     fullHistorySyncNonce: boardHistoryResyncNonce,
   });
 

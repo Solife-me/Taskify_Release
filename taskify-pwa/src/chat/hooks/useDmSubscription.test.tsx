@@ -181,6 +181,31 @@ test.each(['direct', 'group'])('a sent board becomes one structured message in t
   } finally { await view.unmount(); }
 });
 
+test('untrusted shares never enter chat or the share inbox', async () => {
+  const { sharePolicyKeys } = await import('../../domains/inbox/sharePolicy');
+  const { kvStorage } = await import('../../storage/kvStorage');
+  const keys = sharePolicyKeys('a'.repeat(64));
+  kvStorage.setBoolean(keys.restricted, true);
+  const onIncomingShare = vi.fn();
+  const setDmMessages = vi.fn();
+  const view = renderSubscription(baseProps({
+    setDmMessages, onIncomingShareRef: { current: onIncomingShare },
+    decryptNostrPaymentMessage: async () => ({
+      content: JSON.stringify({ v: 1, kind: 'taskify-share', item: { type: 'task', title: 'Buy milk' } }),
+      createdAt: 500, rumorId: 'r', senderPubkey: 'b'.repeat(64), recipientPubkeys: ['a'.repeat(64)],
+    }),
+  }));
+  await view.mount();
+  try {
+    await view.hook().handleDmEvent(wrap('blocked-share'));
+    expect(onIncomingShare).not.toHaveBeenCalled();
+    expect(setDmMessages).not.toHaveBeenCalled();
+  } finally {
+    kvStorage.removeItem(keys.restricted);
+    await view.unmount();
+  }
+});
+
 test('a share is handed to the inbox however old it is, before the message counts as handled', async () => {
   const envelope = { v: 1, kind: 'taskify-share', item: { type: 'task', title: 'Buy milk' } };
   const fourDaysAgo = Math.floor(Date.now() / 1000) - 4 * 86_400;
