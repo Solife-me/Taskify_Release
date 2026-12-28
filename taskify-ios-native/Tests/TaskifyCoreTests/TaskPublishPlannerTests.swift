@@ -68,3 +68,19 @@ final class TaskPublishPlannerTests: XCTestCase {
         XCTAssertTrue(TaskPublishPlanner.stamp(&state, taskIDs: ["t1"], now: 1_001).isEmpty)
     }
 }
+
+extension TaskPublishPlannerTests {
+    func testUndoPublishesNewerTaskAndRejectsStaleDeletion() throws {
+        var state = snapshot()
+        state.tasks[0].note = "Keep"
+        XCTAssertTrue(state.deleteTask(taskID: "t1"))
+        let deletion = try XCTUnwrap(TaskPublishPlanner.stamp(&state, taskIDs: ["t1"], now: 1000).first)
+        let board = deletion.board.id
+        XCTAssertFalse(state.undoTaskDeletion(id: "t1", boardID: board, deletedAt: 999))
+        XCTAssertTrue(state.undoTaskDeletion(id: "t1", boardID: board, deletedAt: deletion.timestamp))
+        let restored = try XCTUnwrap(TaskPublishPlanner.stamp(&state, taskIDs: ["t1"], now: 1000).first)
+        XCTAssertGreaterThan(restored.timestamp, deletion.timestamp)
+        XCTAssertEqual(restored.task.note, "Keep")
+        XCTAssertFalse(restored.task.isDeleted)
+    }
+}

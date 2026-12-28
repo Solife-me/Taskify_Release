@@ -108,7 +108,8 @@ public enum UpcomingTaskOrganizer {
         mode: UpcomingSortMode,
         direction: UpcomingSortDirection,
         boardGrouping: UpcomingBoardGrouping,
-        boardOrder: [String]
+        boardOrder: [String],
+        boardCalendar: Calendar? = nil
     ) -> [TaskItem] {
         let boardRanks = Dictionary(
             boardOrder.enumerated().map { ($0.element, $0.offset) },
@@ -187,6 +188,17 @@ public enum UpcomingTaskOrganizer {
             case .manual:
                 primary = lhs.order == rhs.order ? 0 : (lhs.order < rhs.order ? -1 : 1)
             case .dueDate:
+                if let calendar = boardCalendar {
+                    let left = lhs.dueDateEnabled ? lhs.dueDate : nil
+                    let right = rhs.dueDateEnabled ? rhs.dueDate : nil
+                    if let left, let right {
+                        if !calendar.isDate(left, inSameDayAs: right) {
+                            return direction == .ascending ? left < right : left > right
+                        }
+                    } else if left != right {
+                        return left != nil
+                    }
+                }
                 primary = dueComparison(lhs, rhs, direction)
             case .priority:
                 primary = priorityComparison(lhs, rhs)
@@ -205,12 +217,13 @@ public enum UpcomingTaskOrganizer {
     public static func sortBoardTasks(
         _ tasks: [TaskItem],
         mode: UpcomingSortMode,
-        direction: UpcomingSortDirection
+        direction: UpcomingSortDirection,
+        calendar: Calendar = .current
     ) -> [TaskItem] {
         let incomplete = tasks.filter { !$0.completed }
         let completed = tasks.filter(\.completed)
         func ordered(_ items: [TaskItem]) -> [TaskItem] {
-            sort(items, mode: mode, direction: direction, boardGrouping: .mixed, boardOrder: [])
+            sort(items, mode: mode, direction: direction, boardGrouping: .mixed, boardOrder: [], boardCalendar: calendar)
         }
         return ordered(incomplete) + ordered(completed)
     }

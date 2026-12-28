@@ -60,7 +60,7 @@ export function useDmSend({
   const resolveNip17Relays = useCallback(async (
     recipientHex: string,
     fallbackRelays: string[],
-    { prefetch = false }: { prefetch?: boolean } = {},
+    { prefetch = false, advertisedOnly = false }: { prefetch?: boolean; advertisedOnly?: boolean } = {},
   ): Promise<string[]> => {
     const fallback = normalizeRelayUrls(fallbackRelays);
     const key = JSON.stringify([recipientHex.toLowerCase(), fallback]);
@@ -88,7 +88,7 @@ export function useDmSend({
     if (entry === cached && !prefetch && !advertised.length) {
       advertised = await (cache.get(key) ?? startLookup()).advertised;
     }
-    return normalizeRelayUrls([...advertised, ...fallback]);
+    return advertisedOnly ? advertised : normalizeRelayUrls([...advertised, ...fallback]);
   }, []);
 
   const publishNip17Giftwraps = useCallback(

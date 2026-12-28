@@ -1,5 +1,99 @@
 // Bundled locally in both the PWA and native apps. Signing stays in the host.
-export function mountCall(root, { endpoint, bot, account, sign, verify, dismiss, name, resize }) {
+const hexToken = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
+
+async function verifiedSignal(event, verify) {
+  if (event?.kind !== 20078 || !Number.isSafeInteger(event.created_at) ||
+      Math.abs(Date.now()/1000 - event.created_at) > 60 || !(await verify(event))) throw Error()
+  return JSON.parse(event.content)
+}
+
+// Keep the registration socket through the call. A new connection would have a
+// different challenge and could not answer this invitation.
+export function listenForCalls(root, { endpoint, account, sign, auth, verify, present, dismiss, resize }) {
+  let disposed = false, socket, retry, disposePanel
+  let delay = 2000
+  function reconnect() {
+    if (disposed || disposePanel) return
+    retry = setTimeout(connect, delay)
+    delay = Math.min(60000, delay * 2)
+  }
+  function connect() {
+    if (disposed) return
+    try { socket = new WebSocket(endpoint) } catch { return reconnect() }
+    const ws = socket
+    let challenge, authID, stage = "challenge"
+    const watchdog = setTimeout(() => ws.close(), 15000)
+    ws.onclose = () => {
+      clearTimeout(watchdog)
+      reconnect()
+    }
+    async function receive(frame) {
+      if (stage === "challenge" && frame.type === "challenge" && hexToken(frame.challenge)) {
+        challenge = frame.challenge
+        stage = "auth"
+        const event = await sign(JSON.stringify({ op: "register", endpoint, challenge }))
+        return ws.send(JSON.stringify(event))
+      }
+      if (stage === "auth" && frame[0] === "AUTH" && hexToken(frame[1])) {
+        const signed = await auth(frame[1])
+        authID = signed.id
+        stage = "ok"
+        return ws.send(JSON.stringify(["AUTH", signed]))
+      }
+      if (stage === "ok" && frame[0] === "OK" && frame[1] === authID && frame[2] === true) {
+        stage = "registering"
+        return
+      }
+      if (stage === "registering" && frame.type === "registered") {
+        stage = "ready"
+        clearTimeout(watchdog)
+        delay = 2000
+        return
+      }
+      if (stage !== "ready" || frame.type !== "call") throw Error()
+      stage = "ringing"
+      const event = frame.event
+      const msg = await verifiedSignal(event, verify)
+      if (msg.op !== "call" || msg.peer !== "v1" || msg.endpoint !== endpoint || msg.to !== account ||
+          !hexToken(msg.id) || !hexToken(event.pubkey) || event.pubkey === account) throw Error()
+      if (disposed || ws.readyState !== 1) return
+      const name = await present(event.pubkey)
+      if (disposed) return
+      if (!name) return ws.close()
+      if (ws.readyState !== 1) return dismiss()
+      disposePanel = mountCall(root, {
+        endpoint, bot: event.pubkey, account, sign, verify, name, resize, peer: true,
+        incoming: { socket: ws, challenge, id: msg.id },
+        dismiss() {
+          disposePanel?.()
+          disposePanel = undefined
+          dismiss()
+          connect()
+        },
+      })
+    }
+    // Serialize WebKit bridge replies, including a hangup while checking the caller.
+    let queue = Promise.resolve()
+    function register(e) {
+      queue = queue.then(() => {
+        if (disposed || ws.readyState !== 1) return
+        if (ws.onmessage !== register) return ws.onmessage(e)
+        return receive(JSON.parse(e.data))
+      }).catch(() => ws.close())
+      return queue
+    }
+    ws.onmessage = register
+  }
+  connect()
+  return () => {
+    disposed = true
+    clearTimeout(retry)
+    if (disposePanel) disposePanel()
+    else socket?.close()
+  }
+}
+
+export function mountCall(root, { endpoint, bot, account, sign, verify, dismiss, name, resize, peer = false, incoming }) {
   const panel = document.createElement("section")
   panel.dataset.callPanel = "expanded"
   root.append(panel)
@@ -98,8 +192,8 @@ export function mountCall(root, { endpoint, bot, account, sign, verify, dismiss,
       resize(compact)
     }
   }
-  const title = element(header, "strong", "", name || "Bot voice call")
-  const status = element(header, "span", "call-status", new URL(endpoint).host)
+  const title = element(header, "strong", "", name || "Voice call")
+  const status = element(header, "span", "call-status", (incoming ? "Incoming call · " : "") + new URL(endpoint).host)
   status.setAttribute("role", "status")
   if (resize) {
     // The button's action label otherwise masks the contact and call state in VoiceOver.
@@ -118,16 +212,17 @@ export function mountCall(root, { endpoint, bot, account, sign, verify, dismiss,
     input.type = "checkbox"
     return input
   }
-  const check = option("shield", "Relay only", "Hide my IP from the bot")
-  const save = option("transcript", "Save transcript", "Keep a copy in this chat")
+  const check = option("shield", "Relay only", peer ? "Hide my IP from the other person" : "Hide my IP from the bot")
+  const save = !peer && option("transcript", "Save transcript", "Keep a copy in this chat")
   const actions = element(panel, "div", "call-actions")
-  const start = element(actions, "button", "call-start", "Start call")
+  const start = element(actions, "button", "call-start", incoming ? "Answer" : "Start call")
   start.prepend(icon("phone"))
-  const leave = element(actions, "button", "", "Cancel")
+  const leave = element(actions, "button", incoming ? "call-end" : "", incoming ? "Decline" : "Cancel")
   const audio = element(panel, "audio", "call-audio")
   audio.autoplay = true
-  const id = Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, "0")).join("")
-  let socket, pc, mic, challenge, accept, timeout, clock, started, closed = false
+  const id = incoming?.id ?? Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, "0")).join("")
+  let socket = incoming?.socket, challenge = incoming?.challenge
+  let pc, mic, accept, ice, timeout, clock, started, opening = false, closed = false
 
   function stop(message) {
     if (closed) return
@@ -148,31 +243,50 @@ export function mountCall(root, { endpoint, bot, account, sign, verify, dismiss,
   leave.onclick = () => { stop("Ended"); dismiss() }
   async function send(op, fields = {}) {
     const event = await sign(JSON.stringify({ op, endpoint, challenge, to: bot, id, ...fields }))
-    if (!closed) socket.send(JSON.stringify(event))
+    if (closed) return
+    if (op === "accept") accept = event.id
+    socket.send(JSON.stringify(event))
   }
   async function signal(frame) {
     if (closed) return
-    if (frame.type === "challenge" && !challenge && /^[a-f0-9]{64}$/.test(frame.challenge)) {
+    if (!incoming && frame.type === "challenge" && !challenge && hexToken(frame.challenge)) {
       challenge = frame.challenge
-      status.textContent = "Waiting for bot…"
-      return send("call", { transcript: save.checked ? "yes" : "no" })
+      status.textContent = peer ? "Calling…" : "Waiting for bot…"
+      return send("call", peer ? { peer: "v1" } : { transcript: save.checked ? "yes" : "no" })
     }
-    if (frame.type === "ended") return stop(accept ? "Call ended" : "Bot declined or disconnected before answering")
+    if (frame.type === "ended" && frame.id === id) {
+      stop(accept ? "Call ended" : peer ? "Call declined or unanswered" : "Bot declined or disconnected before answering")
+      if (incoming && !accept) dismiss()
+      return
+    }
+    if (incoming && accept && frame.type === "ice" && frame.id === id && !ice) {
+      ice = frame.ice
+      return
+    }
     const event = frame.event
-    if (event.kind !== 20078 || event.pubkey !== bot || !Number.isSafeInteger(event.created_at) ||
-        Math.abs(Date.now()/1000 - event.created_at) > 60 || !(await verify(event))) throw Error()
+    if (event?.pubkey !== bot) throw Error()
+    const msg = await verifiedSignal(event, verify)
     if (closed) return
-    const msg = JSON.parse(event.content)
     if (msg.id !== id || msg.to !== account || msg.endpoint !== endpoint || msg.op !== frame.type) throw Error()
-    if (msg.op === "answer" && pc && msg.accept === accept) {
+    if (!incoming && msg.op === "answer" && pc && msg.accept === accept) {
       return pc.setRemoteDescription({ type: "answer", sdp: msg.sdp })
     }
-    if (msg.op !== "accept" || accept) throw Error()
-    accept = event.id
-    if (check.checked && !frame.ice.some(server => /^turns?:/.test(server.urls))) {
+    if (opening) throw Error()
+    if (incoming) {
+      if (msg.op !== "offer" || !accept || msg.accept !== accept || !ice) throw Error()
+    } else {
+      if (msg.op !== "accept" || accept || (peer && msg.peer !== "v1")) throw Error()
+      accept = event.id
+      clearTimeout(timeout)
+      timeout = setTimeout(() => stop("Call timed out"), 40000)
+      ice = frame.ice
+    }
+    opening = true
+    if (check.checked && !ice.some(server => /^turns?:/.test(server.urls))) {
       return stop("Relay-only calling is unavailable")
     }
-    // Don't open the microphone for offline bots or unauthenticated answers.
+    // The caller needs a signed acceptance. The answering side also needs
+    // the matching signed offer before either microphone or ICE gathering starts.
     status.textContent = "Starting microphone…"
     try {
       mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
@@ -181,7 +295,7 @@ export function mountCall(root, { endpoint, bot, account, sign, verify, dismiss,
     }
     if (closed) return mic.getTracks().forEach(t => t.stop())
     status.textContent = "Connecting audio…"
-    pc = new RTCPeerConnection({ iceServers: frame.ice, iceTransportPolicy: check.checked ? "relay" : "all" })
+    pc = new RTCPeerConnection({ iceServers: ice, iceTransportPolicy: check.checked ? "relay" : "all" })
     pc.ontrack = ({ track }) => {
       audio.srcObject = new MediaStream([track])
       audio.play().catch(() => {
@@ -216,7 +330,8 @@ export function mountCall(root, { endpoint, bot, account, sign, verify, dismiss,
       }
     }
     pc.addTrack(mic.getAudioTracks()[0], mic)
-    await pc.setLocalDescription(await pc.createOffer())
+    if (incoming) await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp })
+    await pc.setLocalDescription(incoming ? await pc.createAnswer() : await pc.createOffer())
     // Non-trickle ICE keeps the candidates and fingerprints in one signed SDP.
     if (pc.iceGatheringState !== "complete") await new Promise(resolve => {
       const limit = setTimeout(resolve, 8000)
@@ -227,25 +342,44 @@ export function mountCall(root, { endpoint, bot, account, sign, verify, dismiss,
     if (closed) return
     const sdp = pc.localDescription.sdp
     if (!sdp.includes("a=candidate:")) return stop("No audio route available")
-    await send("offer", { sdp, accept })
+    await send(incoming ? "answer" : "offer", { sdp, accept })
+  }
+  function handleMessages() {
+    socket.onmessage = async e => {
+      try { await signal(JSON.parse(e.data)) } catch { stop("Could not verify or connect this call") }
+    }
+  }
+  if (incoming) {
+    handleMessages()
+    socket.onclose = () => {
+      if (closed) return
+      stop("Voice relay disconnected")
+      if (!accept) dismiss()
+    }
+    timeout = setTimeout(() => { stop("Missed call"); dismiss() }, 35000)
   }
   start.onclick = async () => {
+    if (closed || start.hidden) return
     start.hidden = options.hidden = true
     status.textContent = "Connecting to voice relay…"
     leave.className = "call-end"
     leave.replaceChildren(icon("hangup"), "End call")
     try {
+      clearTimeout(timeout)
       timeout = setTimeout(() => stop("Call timed out"), 40000)
+      if (incoming) {
+        status.textContent = "Answering…"
+        return await send("accept", { peer: "v1" })
+      }
       socket = new WebSocket(endpoint)
       socket.onclose = ({ code }) => {
         if (!challenge) return stop("Could not reach the voice relay. Check your connection.")
+        if (peer && !accept) return stop("No answer. They may be offline or busy.")
         if (!accept && code === 1008) return stop("Call refused. The bot may be offline or busy. Wait a few seconds and retry.")
         if (!accept) return stop("Voice relay disconnected before the bot answered")
         stop(started ? "Voice relay disconnected" : "Voice relay disconnected during audio setup")
       }
-      socket.onmessage = async e => {
-        try { await signal(JSON.parse(e.data)) } catch { stop("Could not verify or connect this call") }
-      }
+      handleMessages()
     } catch { stop("Could not open the voice relay connection") }
   }
   return () => { stop("Ended"); panel.remove() }

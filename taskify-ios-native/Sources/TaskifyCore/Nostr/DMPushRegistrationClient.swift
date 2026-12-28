@@ -22,6 +22,7 @@ public struct DMPushRegistrationResponse: Decodable, Equatable, Sendable {
 
 public enum DMPushRegistrationPlatform: String, Codable, Sendable {
     case iOS = "ios"
+    case voip = "voip"
     case macOS = "macos"
 }
 

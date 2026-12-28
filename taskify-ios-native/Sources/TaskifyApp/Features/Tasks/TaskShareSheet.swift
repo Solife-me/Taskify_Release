@@ -24,6 +24,9 @@ struct TaskShareSheet: View {
 
     let taskID: String?
     let eventID: String?
+    private var preview: TaskItem?
+    private var saveBeforeSending: (() -> Bool)?
+    @State private var savedPreview = false
     @State private var mode: TaskShareMode
     @State private var recipient = ""
     @State private var selectedGroupID: String?
@@ -38,13 +41,22 @@ struct TaskShareSheet: View {
         _mode = State(initialValue: initialMode)
     }
 
+    init(preview: TaskItem, saveBeforeSending: @escaping () -> Bool) {
+        self.init(taskID: preview.id)
+        self.preview = preview
+        self.saveBeforeSending = saveBeforeSending
+    }
+
     init(eventID: String) {
         self.taskID = nil
         self.eventID = eventID
         _mode = State(initialValue: .share)
     }
 
-    private var task: TaskItem? { taskID.flatMap { model.task(withID: $0) } }
+    private var task: TaskItem? {
+        if !savedPreview, let preview { return preview }
+        return taskID.flatMap { model.task(withID: $0) }
+    }
     private var event: TaskifyEvent? { model.snapshot.taskifyEvents?.first { $0.id == eventID } }
     private var itemAvailable: Bool { task != nil || event != nil }
     private var selectedGroup: NostrGroupConversation? {
@@ -262,7 +274,11 @@ struct TaskShareSheet: View {
                         if isSending {
                             ProgressView()
                         } else {
-                            Text(mode == .assignment ? "Assign" : "Send")
+                            if preview != nil && !savedPreview {
+                                Text(mode == .assignment ? "Save & Assign" : "Save & Send")
+                            } else {
+                                Text(mode == .assignment ? "Assign" : "Send")
+                            }
                         }
                     }
                     .disabled(!recipientIsValid || !itemAvailable || isSending || result != nil)
@@ -301,6 +317,13 @@ struct TaskShareSheet: View {
 
     private func send() {
         guard recipientIsValid, itemAvailable, !isSending, result == nil else { return }
+        if !savedPreview, let saveBeforeSending {
+            guard saveBeforeSending() else {
+                errorMessage = "Couldn’t save this task. Check the task and its board before sending."
+                return
+            }
+            savedPreview = true
+        }
         recipientFocused = false
         isSending = true
         errorMessage = nil

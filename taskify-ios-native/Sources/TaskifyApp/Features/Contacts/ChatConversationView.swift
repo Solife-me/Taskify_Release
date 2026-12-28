@@ -355,9 +355,6 @@ struct ChatComposerTextView: UIViewRepresentable {
     /// draft scrolls inside the editor. Without it a long draft plus staged attachments pushed
     /// the composer under the keyboard, hiding the caret.
     var maximumHeight: CGFloat? = nil
-    /// Whether the editor holds the keyboard. `isFocused` only requests focus: with no
-    /// `.focused` view bound to it, SwiftUI does not keep it true while editing.
-    var onEditingChanged: ((Bool) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -451,19 +448,26 @@ struct ChatComposerTextView: UIViewRepresentable {
 
         func textViewDidBeginEditing(_ textView: UITextView) {
             (textView as? ChatPasteTextView)?.revealCaretAfterLayout()
-            parent.onEditingChanged?(true)
             guard !parent.isFocused.wrappedValue else { return }
             DispatchQueue.main.async { self.parent.isFocused.wrappedValue = true }
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            parent.onEditingChanged?(false)
             (textView as? ChatPasteTextView)?.markFocusEnded()
             guard parent.isFocused.wrappedValue else { return }
             DispatchQueue.main.async { self.parent.isFocused.wrappedValue = false }
         }
 
     }
+}
+
+@Observable
+final class ConversationDraft {
+    var text = ""
+    var reply: NostrDirectMessage?
+    var attachments: [ChatAttachmentDraft] = []
+    var isSending = false
+    var hasContent: Bool { !text.isEmpty || reply != nil || !attachments.isEmpty }
 }
 
 struct DirectMessageConversationView: View {
@@ -475,10 +479,24 @@ struct DirectMessageConversationView: View {
     @State private var renderCache = ChatConversationRenderCache()
     @FocusState private var composerFocused: Bool
     @FocusState private var searchFocused: Bool
-    @State private var draft = ""
-    @State private var isSending = false
+    @Bindable var composerDraft: ConversationDraft
     @State private var isSendingAttachment = false
-    @State private var attachmentDrafts: [ChatAttachmentDraft] = []
+    private var draft: String {
+        get { composerDraft.text }
+        nonmutating set { composerDraft.text = newValue }
+    }
+    private var replyingTo: NostrDirectMessage? {
+        get { composerDraft.reply }
+        nonmutating set { composerDraft.reply = newValue }
+    }
+    private var attachmentDrafts: [ChatAttachmentDraft] {
+        get { composerDraft.attachments }
+        nonmutating set { composerDraft.attachments = newValue }
+    }
+    private var isSending: Bool {
+        get { composerDraft.isSending }
+        nonmutating set { composerDraft.isSending = newValue }
+    }
     @State private var attachmentPreparationTask: Task<Void, Never>?
     @State private var attachmentSendTask: Task<Void, Never>?
     @State private var attachmentProgress: AttachmentTransferProgress?
@@ -495,21 +513,12 @@ struct DirectMessageConversationView: View {
     @State private var recordedAudioPlayer = ChatAudioDraftPlayer(
         onWillPlay: { DirectMessageAudioPlayback.shared.pauseForRecording() }
     )
-    @GestureState private var isPressingRecordButton = false
-    @State private var recordPressBegan = false
-    @State private var holdRecordingTask: Task<Void, Never>?
-    @State private var isHoldRecording = false
-    @State private var holdRecordingReleased = false
-    @State private var showsRecordHint = false
-    @State private var isComposerEditing = false
-    @State private var recordHintTask: Task<Void, Never>?
     @State private var timelineVisibleHeight: CGFloat = 0
     /// Where the visible timeline ends (the composer's top), in the scroll view's own space.
     @State private var timelineVisibleBottom: CGFloat = 0
     @State private var conversationHeight: CGFloat = 0
     @State private var composerHeight: CGFloat = 0
     @State private var editorHeight: CGFloat = 0
-    @State private var replyingTo: NostrDirectMessage?
     @State private var showingPhotoPicker = false
     @State private var photoSelections: [PhotosPickerItem] = []
     @State private var showingCamera = false
@@ -1118,9 +1127,9 @@ struct DirectMessageConversationView: View {
     }
 
     private var conversationHeader: some View {
-        let call = offersBotCommands && activeBotCall.wrappedValue == nil &&
-            !isAudioComposerActive && !isHoldRecording
-            ? model.botCallRequest(peer: peerPublicKey, name: conversationTitle) : nil
+        let call = group == nil && !isSearchingConversation && activeBotCall.wrappedValue == nil &&
+            !isAudioComposerActive
+            ? model.voiceCallRequest(peer: peerPublicKey, name: conversationTitle) : nil
         return ZStack {
             Button {
                 if group != nil {
@@ -1184,8 +1193,8 @@ struct DirectMessageConversationView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Call bot")
-                        .accessibilityIdentifier("chat.callBot")
+                        .accessibilityLabel(call.isPeer ? "Call \(conversationTitle)" : "Call bot")
+                        .accessibilityIdentifier(call.isPeer ? "chat.callPeer" : "chat.callBot")
                         Divider().frame(height: 20)
                     }
                     conversationMenu
@@ -1233,10 +1242,15 @@ struct DirectMessageConversationView: View {
                 }
             }
             Button {
-                model.archiveDirectMessageThread(peerPublicKey: peerPublicKey)
+                if model.isDirectMessageThreadArchived(peerPublicKey) {
+                    model.unarchiveDirectMessageThread(peerPublicKey: peerPublicKey)
+                } else {
+                    model.archiveDirectMessageThread(peerPublicKey: peerPublicKey)
+                }
                 closeConversation()
             } label: {
-                Label("Archive Conversation", systemImage: "archivebox")
+                Label(model.isDirectMessageThreadArchived(peerPublicKey) ? "Unarchive Conversation" : "Archive Conversation",
+                      systemImage: "archivebox")
             }
             Button(role: .destructive) {
                 confirmingConversationDeletion = true
@@ -1956,20 +1970,7 @@ struct DirectMessageConversationView: View {
             if isAudioComposerActive {
                 audioComposer
             } else {
-                // The record button's touch target sits over both the message row and, during a
-                // hold, the recording controls that replace it, so the press keeps running until
-                // the finger lifts.
-                ZStack(alignment: .bottomTrailing) {
-                    if isHoldRecording {
-                        audioControls
-                    } else {
-                        messageComposerRow
-                    }
-                    if showsRecordButton || isHoldRecording {
-                        recordAudioButton
-                            .padding(3)
-                    }
-                }
+                messageComposerRow
             }
         }
         // Each control floats on its own glass surface; the spacing between them
@@ -2126,9 +2127,7 @@ struct DirectMessageConversationView: View {
                         Divider().padding(.horizontal, 9)
                     }
                     HStack(alignment: .bottom, spacing: 4) {
-                        let composerPrompt = showsRecordHint
-                            ? "Tap and hold to record and send audio"
-                            : (attachmentDrafts.isEmpty ? "Message" : "Add comment or Send")
+                        let composerPrompt = attachmentDrafts.isEmpty ? "Message" : "Add comment or Send"
                         ZStack(alignment: .topLeading) {
                             if draft.isEmpty {
                                 Text(composerPrompt)
@@ -2138,7 +2137,7 @@ struct DirectMessageConversationView: View {
                                     .allowsHitTesting(false)
                             }
                             ChatComposerTextView(
-                                text: $draft,
+                                text: $composerDraft.text,
                                 isFocused: $composerFocused,
                                 isEnabled: !isSending,
                                 dismissKeyboard: isSearchingConversation,
@@ -2146,8 +2145,7 @@ struct DirectMessageConversationView: View {
                                 pasteAttachment: pasteAttachmentProviders,
                                 // Command-Return sends from a hardware keyboard.
                                 onCommandReturn: { if canSend { send() } },
-                                maximumHeight: composerTextBudget,
-                                onEditingChanged: { isComposerEditing = $0 }
+                                maximumHeight: composerTextBudget
                             )
                             .onChange(of: draft) { _, _ in botCommandMenuOverride = nil }
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { editorHeight = $0 }
@@ -2174,12 +2172,17 @@ struct DirectMessageConversationView: View {
                             .disabled(!canSend)
                             .accessibilityLabel(attachmentDrafts.isEmpty ? "Send message" : "Send attachments")
                         } else {
-                            // Drawn here; the touch target over it is `recordAudioButton`.
-                            Image(systemName: "waveform")
-                                .font(.system(size: 19, weight: .medium))
-                                .foregroundStyle(TaskifyTheme.secondaryText)
-                                .frame(width: 40, height: 40)
-                                .accessibilityHidden(true)
+                            Button(action: beginTapRecording) {
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 19, weight: .medium))
+                                    .foregroundStyle(TaskifyTheme.secondaryText)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isSendingAttachment || audioRecorder.isRequestingPermission)
+                            .accessibilityLabel("Record audio message")
+                            .accessibilityHint("Stop recording to review before sending.")
                         }
                     }
                 }
@@ -2188,10 +2191,8 @@ struct DirectMessageConversationView: View {
             }
     }
 
-    /// Tap-to-record and a stopped clip take over the whole composer; a hold-to-record shows
-    /// its controls over the hidden message row instead (see `composer`).
     private var isAudioComposerActive: Bool {
-        (audioRecorder.isRecording && !isHoldRecording) || recordedAudio != nil
+        audioRecorder.isRecording || recordedAudio != nil
     }
 
     /// Measure the space between header and keyboard independently of the timeline,
@@ -2200,31 +2201,6 @@ struct DirectMessageConversationView: View {
     private var composerTextBudget: CGFloat? {
         guard conversationHeight > 0 else { return nil }
         return conversationHeight - max(0, composerHeight - editorHeight) - 90
-    }
-
-    /// Messages' waveform button in the message field. With the keyboard open a tap starts
-    /// recording; with it closed, press and hold records and lifting the finger sends, and a
-    /// quick tap explains that.
-    private var showsRecordButton: Bool {
-        !(canSend || isSending)
-    }
-
-    private var recordAudioButton: some View {
-        Color.clear
-            .frame(width: 40, height: 40)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .updating($isPressingRecordButton) { _, pressing, _ in pressing = true }
-            )
-            .onChange(of: isPressingRecordButton) { _, pressing in
-                pressing ? recordButtonPressBegan() : recordButtonPressEnded()
-            }
-            .disabled(isSendingAttachment || audioRecorder.isRequestingPermission)
-            .accessibilityElement()
-            .accessibilityLabel("Record audio message")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { beginTapRecording() }
     }
 
     /// Recording: the live waveform, time and stop. Stopped: cancel outside the capsule, then
@@ -2264,85 +2240,10 @@ struct DirectMessageConversationView: View {
         .taskifyGlassControl(in: Capsule(), interactive: false)
     }
 
-    private func recordButtonPressBegan() {
-        guard !isSending, !isSendingAttachment, !isAudioComposerActive, !isHoldRecording else { return }
-        recordPressBegan = true
-        holdRecordingReleased = false
-        // With the keyboard open the button is tapped; holding only applies to a closed composer.
-        guard !isComposerEditing else { return }
-        holdRecordingTask?.cancel()
-        holdRecordingTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, isPressingRecordButton else { return }
-            beginHoldRecording()
-        }
-    }
-
-    private func recordButtonPressEnded() {
-        holdRecordingTask?.cancel()
-        holdRecordingTask = nil
-        guard recordPressBegan else { return }
-        recordPressBegan = false
-        if isHoldRecording {
-            holdRecordingReleased = true
-            finishHoldRecording()
-        } else if isComposerEditing {
-            beginTapRecording()
-        } else {
-            showRecordHint()
-        }
-    }
-
-    private func showRecordHint() {
-        recordHintTask?.cancel()
-        withAnimation(.easeOut(duration: 0.15)) { showsRecordHint = true }
-        recordHintTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { showsRecordHint = false }
-        }
-    }
-
     private func beginTapRecording() {
-        guard !isSending, !isSendingAttachment, !isAudioComposerActive, !isHoldRecording else { return }
+        guard !isSending, !isSendingAttachment, !isAudioComposerActive else { return }
         dismissComposerKeyboard()
         startRecording(continuing: nil)
-    }
-
-    private func beginHoldRecording() {
-        isHoldRecording = true
-        showsRecordHint = false
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        Task { @MainActor in
-            do {
-                try await audioRecorder.start()
-                // The finger lifted while the microphone was opening (or a permission prompt
-                // took the touch): finish now, which discards anything too short to be meant.
-                if holdRecordingReleased { finishHoldRecording() }
-            } catch {
-                isHoldRecording = false
-                if !(error is CancellationError) { reportAudioError(error) }
-            }
-        }
-    }
-
-    /// Lifting the finger sends, as Messages does; a press too short to hold speech is dropped.
-    private func finishHoldRecording() {
-        guard audioRecorder.isRecording else { return }
-        guard audioRecorder.elapsed >= 0.6 else {
-            audioRecorder.cancel()
-            isHoldRecording = false
-            showRecordHint()
-            return
-        }
-        Task { @MainActor in
-            defer { isHoldRecording = false }
-            do {
-                sendRecording(try await audioRecorder.finish())
-            } catch {
-                reportAudioError(error)
-            }
-        }
     }
 
     private func startRecording(continuing previous: ChatAudioRecorder.Recording?) {
@@ -2407,7 +2308,6 @@ struct DirectMessageConversationView: View {
         recordedAudioPlayer.stop()
         if let recordedAudio { try? FileManager.default.removeItem(at: recordedAudio.fileURL) }
         recordedAudio = nil
-        isHoldRecording = false
     }
 
     private func reportAudioError(_ error: Error) {

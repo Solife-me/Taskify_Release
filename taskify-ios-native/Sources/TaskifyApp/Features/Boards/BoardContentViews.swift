@@ -832,8 +832,9 @@ struct TaskCardView: View {
                                                   isSelectionMode: isSelectionMode)
                     })
                     .accessibilityLabel(isSelectionMode
-                        ? (isSelected ? "Deselect task" : "Select task")
-                        : (task.completed ? "Mark incomplete" : "Complete task"))
+                        ? (isSelected ? "Deselect \(displayTitle)" : "Select \(displayTitle)")
+                        : (task.completed ? "Mark \(displayTitle) incomplete" : "Complete \(displayTitle)"))
+                    .accessibilityIdentifier(task.completed ? "Mark incomplete" : "Complete task")
                 }
                 .frame(width: completeButtonSize, height: completeButtonSize)
 

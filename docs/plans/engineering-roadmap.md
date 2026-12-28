@@ -472,3 +472,10 @@ reported crash cause; these transport regressions do not replace that verificati
 
 - Automated checks cover iOS and PWA encrypted task fixtures in the extension, legacy creation dates, signed profile metadata preservation, selected-board replay, sender filtering, chat drafts and encrypted upload failures.
 - For a device check, edit a profile with a custom field in the PWA and reload it on Mac. Re-sync one of two shared boards, then check the other board for missing edits. Try one trusted and one untrusted sender with the filter enabled. Verify the Mac call accent and paste a file into a long draft on a touch device.
+
+### One-to-one voice calls
+
+- Automated checks cover the signed push inbox requirement, blocked and forged invitations, bot grants, call acceptance, decline, cancellation and microphone access.
+- On two devices, check iOS, Mac and web interoperability with an open voice relay. Verify real audio in both directions, mute, hangup and TURN-only calling. Remove the recipient's push relay and verify the phone disappears after inbox discovery refreshes.
+
+- Background coverage includes one-use wake tickets, pending-call cancellation, VoIP topic and expiry, web payloads and signed session binding. On physical iPhones test lock-screen answer, app switching, mute, Bluetooth, call interruption, cancellation and account changes against both deployed daemons. Test background Mac and Web Push separately with no other listener for the account.

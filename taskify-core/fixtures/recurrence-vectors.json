@@ -164,6 +164,26 @@
       "expectedInstanceId": "recurrence:series-1:2026-02-28"
     },
     {
+      "name": "monthly anchor survives a short February",
+      "currentISO": "2026-02-28T06:00:00.000Z",
+      "rule": { "type": "monthlyDay", "day": 31 },
+      "dueTimeEnabled": false,
+      "timeZone": "America/Chicago",
+      "seriesId": "series-1",
+      "expectedNextISO": "2026-03-31T05:00:00.000Z",
+      "expectedInstanceId": "recurrence:series-1:2026-03-31"
+    },
+    {
+      "name": "yearly on December 31",
+      "currentISO": "2026-12-31T10:00:00.000Z",
+      "rule": { "type": "monthlyDay", "day": 31, "interval": 12 },
+      "dueTimeEnabled": true,
+      "timeZone": "UTC",
+      "seriesId": "series-1",
+      "expectedNextISO": "2027-12-31T10:00:00.000Z",
+      "expectedInstanceId": "recurrence:series-1:2027-12-31"
+    },
+    {
       "name": "every 2 months on the 15th at 08:00",
       "currentISO": "2026-11-15T07:00:00.000Z",
       "rule": {

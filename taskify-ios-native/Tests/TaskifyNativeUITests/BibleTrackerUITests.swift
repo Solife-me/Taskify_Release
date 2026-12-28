@@ -789,3 +789,59 @@ final class BibleTrackerUITests: XCTestCase {
         try? data.write(to: URL(fileURLWithPath: path))
     }
 }
+
+extension BibleTrackerUITests {
+    func testUpcomingFromBibleAndWatchSettings() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_UI_TEST_FRESH_STORE"] = "1"
+        app.launchArguments += ["-taskify.upcoming.view", "details"]
+        app.launch()
+        openSettings(app, group: "Apple Watch")
+        XCTAssertTrue(app.buttons["Enable Watch sync"].firstMatch.waitForExistence(timeout: 5))
+        openSettings(app, group: "Bible")
+        let toggle = app.switches["Bible Reading Tracker"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        if toggle.value as? String == "0" { toggle.tap() }
+        openTab(app, "Boards")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Week'")).firstMatch.tap()
+        app.buttons["Bible"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Genesis"].waitForExistence(timeout: 5))
+        openTab(app, "Upcoming")
+        app.buttons["Add task"].firstMatch.tap()
+        let title = app.textFields["Title"].firstMatch
+        title.tap()
+        title.typeText("AuditTask")
+        app.buttons["Add"].firstMatch.tap()
+        let created = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Edit AuditTask'")).firstMatch
+        XCTAssertTrue(created.waitForExistence(timeout: 5))
+    }
+
+    func testUpcomingMonthAndAddUseSelectedDay() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_UI_TEST_BOARD_FIXTURE"] = "1"
+        app.launchEnvironment["TASKIFY_INITIAL_TAB"] = "upcoming"
+        app.launch()
+        let calendar = app.buttons["Show calendar view"].firstMatch
+        if calendar.waitForExistence(timeout: 3) { calendar.tap() }
+        let nextMonth = app.buttons["Next month"].firstMatch
+        XCTAssertTrue(nextMonth.waitForExistence(timeout: 5))
+        app.buttons["Today"].firstMatch.tap()
+        nextMonth.tap()
+        let cal = Calendar.current
+        let next = cal.date(byAdding: .month, value: 1, to: Date())!
+        let label = next.formatted(.dateTime.weekday(.wide).month(.wide).day().year())
+        let selected = app.buttons[label].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        XCTAssertTrue(selected.isSelected)
+        app.buttons["Add task"].firstMatch.tap()
+        let title = app.textFields["Title"].firstMatch
+        title.tap()
+        title.typeText("Selected day")
+        app.buttons["Add"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Edit Selected day'"))
+            .firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Show list view"].firstMatch.tap()
+    }
+}

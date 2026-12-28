@@ -35,3 +35,25 @@ final class UpcomingDayGroupingTests: XCTestCase {
         XCTAssertEqual(days.count, 2)
     }
 }
+
+extension UpcomingDayGroupingTests {
+    func testBoardSortComparesDaysBeforeTimeAndKeepsUndatedLast() {
+        let first = TaskItem(id: "early", boardID: "b", title: "A",
+                             dueDate: date("2026-10-21T05:00:00Z"), dueDateEnabled: true, order: 2)
+        var last = first
+        last.id = "late"
+        last.order = 1
+        last.dueDate = date("2026-10-22T05:00:00Z")
+        var timed = last
+        timed.id = "timed"
+        timed.dueTimeEnabled = true
+        timed.dueDate = date("2026-10-22T14:00:00Z")
+        let none = TaskItem(id: "none", boardID: "b", title: "No date")
+        func sorted(_ direction: UpcomingSortDirection) -> [String] {
+            UpcomingTaskOrganizer.sortBoardTasks([none, timed, last, first], mode: .dueDate,
+                direction: direction, calendar: calendar).map(\.id)
+        }
+        XCTAssertEqual(sorted(.ascending), ["early", "timed", "late", "none"])
+        XCTAssertEqual(sorted(.descending), ["timed", "late", "early", "none"])
+    }
+}

@@ -45,6 +45,8 @@ struct ContactsView: View {
     @State private var showingNewConversation = false
     @State private var showingNewGroup = false
     @State private var showingStrangers = false
+    @State private var showingArchived = false
+    @State private var messageLimit = 100
     @State private var threadPendingDeletion: NostrDirectMessageThread?
     @FocusState private var searchFocused: Bool
 
@@ -56,7 +58,10 @@ struct ContactsView: View {
     }
 
     private var activeThreads: [NostrDirectMessageThread] {
-        model.directMessageThreads
+        let inbox = model.directMessageThreads
+        guard showingArchived else { return inbox }
+        let activeIDs = Set(inbox.map(\.peerPublicKey))
+        return model.chatAndInboxSnapshot.directMessageThreads().filter { !activeIDs.contains($0.peerPublicKey) }
     }
 
     private func strangerThreads(
@@ -89,7 +94,7 @@ struct ContactsView: View {
         familiarThreads: [NostrDirectMessageThread]
     ) -> [NostrDirectMessageThread] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let source = query.isEmpty
+        let source = query.isEmpty && !showingArchived
             ? (showingStrangers ? strangerThreads : familiarThreads)
             : activeThreads
         guard !query.isEmpty else { return source }
@@ -122,37 +127,34 @@ struct ContactsView: View {
     ) -> [ChatMessageSearchHit] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
-        return Array(
-            activeThreads
-                .flatMap { thread -> [ChatMessageSearchHit] in
-                    let contact = model.nostrContact(publicKey: thread.peerPublicKey)
-                    let group = model.groupConversation(id: thread.peerPublicKey)
-                    let conversationName = group?.displayName
-                        ?? contact?.displayName
-                        ?? (thread.peerPublicKey == model.identityPublicKey ? "You" : nil)
-                        ?? "Conversation"
-                    return thread.messages.compactMap { message in
-                        let sender = message.isIncoming
-                            ? (model.nostrContact(publicKey: message.senderPublicKey)?.displayName
-                                ?? conversationName)
-                            : "You"
-                        guard message.matchesSearch(query, senderName: sender) else { return nil }
-                        return ChatMessageSearchHit(
-                            thread: thread,
-                            message: message,
-                            conversationName: conversationName,
-                            senderName: sender
-                        )
-                    }
+        return activeThreads
+            .flatMap { thread -> [ChatMessageSearchHit] in
+                let contact = model.nostrContact(publicKey: thread.peerPublicKey)
+                let group = model.groupConversation(id: thread.peerPublicKey)
+                let conversationName = group?.displayName
+                    ?? contact?.displayName
+                    ?? (thread.peerPublicKey == model.identityPublicKey ? "You" : nil)
+                    ?? "Conversation"
+                return thread.messages.compactMap { message in
+                    let sender = message.isIncoming
+                        ? (model.nostrContact(publicKey: message.senderPublicKey)?.displayName
+                            ?? conversationName)
+                        : "You"
+                    guard message.matchesSearch(query, senderName: sender) else { return nil }
+                    return ChatMessageSearchHit(
+                        thread: thread,
+                        message: message,
+                        conversationName: conversationName,
+                        senderName: sender
+                    )
                 }
-                .sorted {
-                    if $0.message.createdAt != $1.message.createdAt {
-                        return $0.message.createdAt > $1.message.createdAt
-                    }
-                    return $0.id < $1.id
+            }
+            .sorted {
+                if $0.message.createdAt != $1.message.createdAt {
+                    return $0.message.createdAt > $1.message.createdAt
                 }
-                .prefix(100)
-        )
+                return $0.id < $1.id
+            }
     }
 
     var body: some View {
@@ -171,7 +173,7 @@ struct ContactsView: View {
         let strangerUnreadCount = strangerUnreadCount(in: strangerThreads)
         let chatRows = NostrChatListItem.rows(
             threads: filteredThreads,
-            strangerThreads: searchText.isEmpty && !showingStrangers ? strangerThreads : []
+            strangerThreads: searchText.isEmpty && !showingStrangers && !showingArchived ? strangerThreads : []
         )
 
         return conversationNavigation {
@@ -179,7 +181,9 @@ struct ContactsView: View {
                 header
                 searchBar
 
-                if activeThreads.isEmpty {
+                if showingArchived && activeThreads.isEmpty {
+                    ContentUnavailableView("No archived chats", systemImage: "archivebox")
+                } else if activeThreads.isEmpty {
                     ScrollView {
                         emptyState
                             .padding(.horizontal, 18)
@@ -207,7 +211,7 @@ struct ContactsView: View {
                     List {
                         if !messageSearchResults.isEmpty {
                             Section {
-                                ForEach(messageSearchResults) { result in
+                                ForEach(messageSearchResults.prefix(messageLimit)) { result in
                                     Button {
                                         openConversation(result.route)
                                     } label: {
@@ -223,8 +227,12 @@ struct ContactsView: View {
                                         trailing: 18
                                     ))
                                 }
+                                if messageSearchResults.count > messageLimit {
+                                    Button("Load older results") { messageLimit += 100 }
+                                        .listRowBackground(Color.clear)
+                                }
                             } header: {
-                                Text("Messages")
+                                Text("Messages · \(min(messageLimit, messageSearchResults.count)) of \(messageSearchResults.count)")
                                     .font(.caption.bold())
                                     .foregroundStyle(TaskifyTheme.tertiaryText)
                             }
@@ -274,7 +282,7 @@ struct ContactsView: View {
                                     Button {
                                         archive(thread)
                                     } label: {
-                                        Label("Archive", systemImage: "archivebox")
+                                        Label(showingArchived ? "Unarchive" : "Archive", systemImage: "archivebox")
                                     }
                                     .tint(.indigo)
                                 }
@@ -289,7 +297,7 @@ struct ContactsView: View {
                                     Button {
                                         archive(thread)
                                     } label: {
-                                        Label("Archive Conversation", systemImage: "archivebox")
+                                        Label(showingArchived ? "Unarchive Conversation" : "Archive Conversation", systemImage: "archivebox")
                                     }
                                     Button(role: .destructive) {
                                         threadPendingDeletion = thread
@@ -306,6 +314,12 @@ struct ContactsView: View {
                     .scrollDismissesKeyboard(.interactively)
                     .contentMargins(.bottom, 90, for: .scrollContent)
                 }
+            }
+            .onChange(of: searchText) { _, _ in messageLimit = 100 }
+            .onChange(of: showingArchived) { _, _ in
+                searchText = ""
+                searchFocused = false
+                messageLimit = 100
             }
             .onChange(of: navigationPath) { _, _ in
                 // Leaving the search field behind when a thread (or search result) opens; the
@@ -417,6 +431,7 @@ struct ContactsView: View {
 
     private func conversation(_ route: ChatConversationRoute) -> some View {
         DirectMessageConversationView(
+            composerDraft: model.chatDraft(for: route.peerPublicKey),
             peerPublicKey: route.peerPublicKey,
             initialTimelineItemID: route.timelineItemID,
             onClose: {
@@ -434,13 +449,16 @@ struct ContactsView: View {
 
     private var header: some View {
         ZStack {
-            Text(showingStrangers ? "Strangers" : "Chat")
+            Text(showingArchived ? "Archived" : showingStrangers ? "Strangers" : "Chat")
                 .taskifyScreenTitle()
 
             HStack(spacing: 10) {
-                if showingStrangers {
+                if showingStrangers || showingArchived {
                     HeaderIconButton(systemName: "chevron.left", accessibilityLabel: "Back to conversations") {
-                        withAnimation(.easeInOut(duration: 0.2)) { showingStrangers = false }
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showingStrangers = false
+                            showingArchived = false
+                        }
                     }
                 } else {
                     Button {
@@ -459,9 +477,12 @@ struct ContactsView: View {
 
                 Spacer()
 
-                if showingStrangers {
+                if showingStrangers || showingArchived {
                     Color.clear.frame(width: 42, height: 42)
                 } else {
+                    HeaderIconButton(systemName: "archivebox", accessibilityLabel: "Archived chats") {
+                        showingArchived = true
+                    }
                     HeaderIconButton(
                         systemName: "plus",
                         accent: true,
@@ -525,7 +546,11 @@ struct ContactsView: View {
     }
 
     private func archive(_ thread: NostrDirectMessageThread) {
-        model.archiveDirectMessageThread(peerPublicKey: thread.peerPublicKey)
+        if showingArchived {
+            model.unarchiveDirectMessageThread(peerPublicKey: thread.peerPublicKey)
+        } else {
+            model.archiveDirectMessageThread(peerPublicKey: thread.peerPublicKey)
+        }
         navigationPath.removeAll { $0.peerPublicKey == thread.peerPublicKey }
         if navigationPath.isEmpty { preferredChatColumn = .sidebar }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()

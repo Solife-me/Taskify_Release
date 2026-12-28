@@ -7,6 +7,7 @@ import VisionKit
 import PhotosUI
 
 struct SettingsView: View {
+    private static let watchGroupTitle = "Apple Watch"
     private static let watchCardID = "taskify-settings-watch-authorization"
     private static let nostrGroupTitle = "Nostr & Sync"
     private static let developerGroupTitle = "Developer settings"
@@ -133,13 +134,15 @@ struct SettingsView: View {
                             notificationsCard
                         }
 
+                        settingsGroup(Self.watchGroupTitle, systemImage: "applewatch") {
+                            watchCard.id(Self.watchCardID)
+                        }
+
                         settingsGroup(Self.nostrGroupTitle, systemImage: "network") {
                             identityCard
                             InboundShareSettings(model: model).id(model.identityPublicKey)
                             relaysCard
                             storageCard
-                            watchCard
-                                .id(Self.watchCardID)
                             settingsGroup(Self.developerGroupTitle, systemImage: "wrench.and.screwdriver") {
                                 accountSyncCard
                                 syncCard
@@ -171,7 +174,7 @@ struct SettingsView: View {
                 .scrollIndicators(.hidden)
                 .task(id: watchSetupRequestID) {
                     guard let requestID = watchSetupRequestID else { return }
-                    expandedSettingsGroups.insert(Self.nostrGroupTitle)
+                    expandedSettingsGroups.insert(Self.watchGroupTitle)
                     await Task.yield()
                     try? await Task.sleep(for: .milliseconds(80))
                     guard !Task.isCancelled else { return }
@@ -780,14 +783,6 @@ struct SettingsView: View {
 
     private var watchCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: "applewatch")
-                    .font(.title2)
-                    .foregroundStyle(TaskifyTheme.accent)
-                Text("Apple Watch")
-                    .font(.headline)
-            }
-
             Text(watchBridge.state.message)
                 .font(.caption)
                 .foregroundStyle(TaskifyTheme.secondaryText)

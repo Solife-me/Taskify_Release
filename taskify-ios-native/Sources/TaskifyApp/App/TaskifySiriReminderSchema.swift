@@ -447,7 +447,7 @@ enum TaskifySiriRecurrence {
         case .monthly:
             let fallbackDay = startDate.map { rule.calendar.component(.day, from: $0) }
             guard let day = rule.daysOfTheMonth.first ?? fallbackDay else { return nil }
-            return .monthlyDay(day: min(max(day, 1), 28), interval: interval, until: until)
+            return .monthlyDay(day: min(max(day, 1), 31), interval: interval, until: until)
         case .minutely, .yearly:
             return nil
         @unknown default:
@@ -496,7 +496,7 @@ enum TaskifySiriRecurrence {
                 calendar: calendar,
                 interval: max(1, rawInterval ?? 1),
                 end: end,
-                daysOfTheMonth: [min(max(rawDay, 1), 28)]
+                daysOfTheMonth: [min(max(rawDay, 1), 31)]
             )
         }
     }

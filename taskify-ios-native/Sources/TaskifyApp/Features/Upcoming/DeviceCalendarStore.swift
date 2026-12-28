@@ -293,9 +293,9 @@ final class DeviceCalendarStore: ObservableObject {
         reminders.filter { calendar.isDate($0.dueDate, inSameDayAs: date) }
     }
 
-    func eventDates(calendar: Calendar = .current) -> Set<Date> {
+    func eventDates(calendar: Calendar = .current, matching: (DeviceCalendarEvent) -> Bool = { _ in true }) -> Set<Date> {
         var result = Set<Date>()
-        for event in events {
+        for event in events where matching(event) {
             var date = calendar.startOfDay(for: event.startDate)
             let inclusiveEnd = event.endDate.addingTimeInterval(-1)
             let finalDate = calendar.startOfDay(for: max(inclusiveEnd, event.startDate))
@@ -308,8 +308,8 @@ final class DeviceCalendarStore: ObservableObject {
         return result
     }
 
-    func reminderDates(calendar: Calendar = .current) -> Set<Date> {
-        Set(reminders.map { calendar.startOfDay(for: $0.dueDate) })
+    func reminderDates(calendar: Calendar = .current, matching: (DeviceReminder) -> Bool = { _ in true }) -> Set<Date> {
+        Set(reminders.filter(matching).map { calendar.startOfDay(for: $0.dueDate) })
     }
 
     @discardableResult

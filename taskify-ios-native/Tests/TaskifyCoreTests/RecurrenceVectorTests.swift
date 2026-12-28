@@ -66,3 +66,14 @@ final class RecurrenceVectorTests: XCTestCase {
         }
     }
 }
+
+extension RecurrenceVectorTests {
+    func testMonthlyAnchorSurvivesLeapFebruaryAndRoundTrip() throws {
+        let rule = TaskRecurrence.monthlyDay(day: 31)
+        let restored = try JSONDecoder().decode(TaskRecurrence.self, from: JSONEncoder().encode(rule))
+        XCTAssertEqual(restored, rule)
+        let start = try Self.parseISO("2028-01-31T12:00:00.000Z")
+        let next = try XCTUnwrap(restored.nextOccurrence(after: start, dueTimeEnabled: true, timeZoneIdentifier: "UTC"))
+        XCTAssertEqual(next, try Self.parseISO("2028-02-29T12:00:00.000Z"))
+    }
+}

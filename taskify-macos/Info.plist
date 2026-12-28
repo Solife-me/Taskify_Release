@@ -34,7 +34,7 @@
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Show and manage your calendar events in Taskify.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Record audio messages and dictate tasks and messages.</string>
+	<string>Talk on voice calls, record audio messages and dictate tasks and messages.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSRemindersFullAccessUsageDescription</key>

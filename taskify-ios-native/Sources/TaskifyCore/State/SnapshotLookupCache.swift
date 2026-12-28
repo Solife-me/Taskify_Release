@@ -367,7 +367,7 @@ public final class SnapshotLookupCache {
                 calendar: calendar
             )
             guard sortMode != .manual else { return raw }
-            return UpcomingTaskOrganizer.sortBoardTasks(raw, mode: sortMode, direction: sortDirection)
+            return UpcomingTaskOrganizer.sortBoardTasks(raw, mode: sortMode, direction: sortDirection, calendar: calendar)
         }
         let context = TaskTimeContext(
             minute: Int(now.timeIntervalSince1970 / 60),
@@ -401,7 +401,7 @@ public final class SnapshotLookupCache {
             group: groupingKey, columnID: columnID, mode: sortMode, direction: sortDirection)
         if let cached = sortedTasks[key] { return cached }
         taskSortBuildCount += 1
-        let sorted = UpcomingTaskOrganizer.sortBoardTasks(raw, mode: sortMode, direction: sortDirection)
+        let sorted = UpcomingTaskOrganizer.sortBoardTasks(raw, mode: sortMode, direction: sortDirection, calendar: calendar)
         sortedTasks[key] = sorted
         return sorted
     }

@@ -1963,6 +1963,16 @@ public struct TaskifySnapshot: Codable, Equatable, Sendable {
         return TaskSeriesChanges(deletedTaskIDs: deletedIDs.sorted())
     }
 
+    /// Only undo our own deletion. A newer edit or deletion from another device wins.
+    public mutating func undoTaskDeletion(id: String, boardID: String, deletedAt: Int) -> Bool {
+        guard let index = tasks.firstIndex(where: { $0.id == id && $0.boardID == boardID }),
+              tasks[index].isDeleted, tasks[index].nostrUpdatedAt == deletedAt,
+              boards.contains(where: { $0.id == boardID && ($0.isVisible || isLinkedCompoundChild($0)) })
+        else { return false }
+        tasks[index].deleted = false
+        return true
+    }
+
     /// Batched form of `mergeRemoteTask`. Building one id→index map up front makes a backlog
     /// merge O(records + tasks) instead of the O(records × tasks) that repeated
     /// `firstIndex(where:)` scans cost during initial sync.

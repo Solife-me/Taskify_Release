@@ -261,3 +261,32 @@ final class TaskSelectionUITests: XCTestCase {
         try? data.write(to: URL(fileURLWithPath: path))
     }
 }
+
+extension TaskSelectionUITests {
+    func testShareCancellationAndDeleteUndo() {
+        let app = launchWithListBoard()
+        let card = app.buttons["Edit Move me"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["Complete task"].firstMatch.label, "Complete Move me")
+        card.tap()
+        let title = app.textFields["Title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        title.typeText(" changed")
+        app.buttons["Send task"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Send Task"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].firstMatch.tap()
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap()
+        let delete = app.buttons["Delete Task"].firstMatch
+        for _ in 0..<6 where !delete.isHittable { app.swipeUp() }
+        XCTAssertTrue(delete.isHittable)
+        delete.tap()
+        let undo = app.buttons["Undo"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertFalse(card.exists)
+        undo.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+    }
+}

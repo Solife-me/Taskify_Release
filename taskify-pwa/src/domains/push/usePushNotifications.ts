@@ -16,6 +16,7 @@ import type { PushPreferences, Settings } from "../tasks/settingsTypes";
 import {
   advertisedInboxRelays,
   CHAT_PUSH_RELAY_URL,
+  INBOX_PREFERENCE_UPDATED,
   inboxPreferenceTemplate,
   inboxRelaysWithoutPushRelay,
   inboxRelaysWithPushRelay,
@@ -432,6 +433,9 @@ export function usePushNotifications({
     if (!next) return;
     const accepted = await nostrPublish(normalizeRelayUrls([...discovery, ...next]), inboxPreferenceTemplate(next));
     if (!accepted) throw new Error("Couldn't publish your message inbox settings. Try again.");
+    window.dispatchEvent(new CustomEvent(INBOX_PREFERENCE_UPDATED, {
+      detail: { account: identity.pubkey, relays: next },
+    }));
   }
 
   async function startChatAlerts(installationId: string, subscription: PushSubscriptionJSON): Promise<void> {

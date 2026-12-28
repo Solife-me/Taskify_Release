@@ -40,7 +40,7 @@ function loadServiceWorker(options: WorkerHarnessOptions = {}) {
       claim: async () => {},
       matchAll: async () => [{ id: "window-1", postMessage: (message: unknown) => postedMessages.push(message) }],
     },
-    registration: { showNotification: async () => {} },
+    registration: { showNotification: vi.fn(async () => {}) },
     skipWaiting,
   };
   const globals = {
@@ -80,6 +80,8 @@ function loadServiceWorker(options: WorkerHarnessOptions = {}) {
     cache,
     caches,
     dispatchFetch,
+    dispatchPush: (type: string) => dispatchExtendable("push", { data: { json: () => ({ type }) } }),
+    showNotification: self.registration.showNotification,
     dispatchInstall: () => dispatchExtendable("install"),
     dispatchMessage: (data: unknown) => dispatchExtendable("message", { data }),
     fetch,
@@ -231,4 +233,15 @@ test("changing Cloudflare-injected HTML does not produce a false app update", as
   }));
 
   expect(worker.postedMessages).toEqual([]);
+});
+
+test("call push opens chat without fetching reminders or disclosing caller details", async () => {
+  const worker = loadServiceWorker();
+  await worker.dispatchPush("call");
+  expect(worker.fetch).not.toHaveBeenCalled();
+  expect(worker.showNotification).toHaveBeenCalledWith("Incoming call", expect.objectContaining({
+    tag: "taskify_call", data: { kind: "chat" },
+  }));
+  await worker.dispatchPush("message");
+  expect(worker.showNotification).toHaveBeenLastCalledWith("New message", expect.objectContaining({ tag: "taskify_chat" }));
 });

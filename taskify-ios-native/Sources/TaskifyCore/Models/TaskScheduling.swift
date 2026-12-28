@@ -94,7 +94,9 @@ public enum TaskRecurrence: Hashable, Sendable {
                 return nil
             }
             var components = calendar.dateComponents([.year, .month], from: targetMonth)
-            components.day = min(max(rawDay, 1), 28)
+            guard let days = calendar.range(of: .day, in: .month, for: targetMonth) else { return nil }
+            // February can shorten this occurrence without changing the series anchor.
+            components.day = min(max(rawDay, 1), days.count)
             if dueTimeEnabled {
                 let time = calendar.dateComponents([.hour, .minute, .second], from: current)
                 components.hour = time.hour
@@ -159,7 +161,7 @@ extension TaskRecurrence: Codable {
             )
         case .monthlyDay:
             self = .monthlyDay(
-                day: min(max(try container.decodeIfPresent(Int.self, forKey: .day) ?? 1, 1), 28),
+                day: min(max(try container.decodeIfPresent(Int.self, forKey: .day) ?? 1, 1), 31),
                 interval: try container.decodeIfPresent(Int.self, forKey: .interval),
                 until: until
             )
@@ -182,7 +184,7 @@ extension TaskRecurrence: Codable {
             try container.encode(unit, forKey: .unit)
         case .monthlyDay(let day, let interval, _):
             try container.encode(Kind.monthlyDay, forKey: .type)
-            try container.encode(min(max(day, 1), 28), forKey: .day)
+            try container.encode(min(max(day, 1), 31), forKey: .day)
             if let interval { try container.encode(max(1, interval), forKey: .interval) }
         }
         if let untilDate {

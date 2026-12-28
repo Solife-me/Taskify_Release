@@ -103,3 +103,22 @@ test.each(["settled", "in flight"])("send refreshes fallback-only %s prefetches"
     await unmount();
   }
 });
+
+test("call discovery never counts delivery fallbacks or a superseded push inbox", async () => {
+  const secret = new Uint8Array(32).fill(13);
+  const peer = getPublicKey(secret);
+  const push = "wss://push.solife.me";
+  const listed = finalizeEvent({ kind: 10050, tags: [["relay", push]], content: "", created_at: 20 }, secret);
+  const removed = finalizeEvent({ kind: 10050, tags: [["relay", "wss://other.test"]], content: "", created_at: 21 }, secret);
+  const fetchEvents = vi.fn().mockResolvedValue([listed, removed]);
+  vi.mocked(NostrSession.init).mockResolvedValue({ fetchEvents } as unknown as Awaited<ReturnType<typeof NostrSession.init>>);
+  const { resolveNip17Relays, unmount } = await mountDmSend();
+  try {
+    const inbox = await resolveNip17Relays(peer, [push], { prefetch: true, advertisedOnly: true });
+    expect(inbox).toEqual(["wss://other.test"]);
+    expect(await resolveNip17Relays(peer, [push])).toContain(push);
+    expect(fetchEvents).toHaveBeenCalledOnce();
+  } finally {
+    await unmount();
+  }
+});

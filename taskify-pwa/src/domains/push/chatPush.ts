@@ -14,6 +14,7 @@ import type { NostrSigner } from "../../identity/signer";
 import { withTimeout } from "../../lib/withTimeout";
 import { PUSH_OPERATION_TIMEOUT_MS } from "./reminderClient";
 
+export const INBOX_PREFERENCE_UPDATED = "taskify:inbox-preference-updated";
 export const CHAT_PUSH_RELAY_URL = "wss://push.solife.me";
 export const CHAT_PUSH_SERVER_URL = "https://push.solife.me";
 export const NIP17_INBOX_PREFERENCE_KIND = 10050;

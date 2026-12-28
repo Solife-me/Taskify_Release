@@ -308,14 +308,16 @@ struct UpcomingCompactCalendar: View {
             value: offset,
             to: visibleMonth
         ) else { return }
-        withAnimation(.snappy) {
-            visibleMonth = Self.startOfMonth(containing: nextMonth, calendar: calendar)
-        }
+        showMonth(containing: nextMonth)
     }
 
     private func showMonth(containing date: Date) {
+        let start = Self.startOfMonth(containing: date, calendar: calendar)
+        guard let days = calendar.range(of: .day, in: .month, for: start) else { return }
+        let day = min(calendar.component(.day, from: selection), days.count)
         withAnimation(.snappy) {
-            visibleMonth = Self.startOfMonth(containing: date, calendar: calendar)
+            visibleMonth = start
+            selection = calendar.date(byAdding: .day, value: day - 1, to: start) ?? start
         }
     }
 

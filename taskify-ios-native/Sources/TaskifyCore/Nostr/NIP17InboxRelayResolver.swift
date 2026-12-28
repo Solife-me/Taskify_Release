@@ -256,7 +256,8 @@ public enum NIP17InboxRelayResolver {
     public static func resolveAdvertised(
         recipientPublicKey: String,
         discoveryRelayURLs: [String],
-        timeout: Duration = .seconds(2)
+        timeout: Duration = .seconds(2),
+        allowStale: Bool = true
     ) async -> [String] {
         let discoveryRelays = TaskifyRelayURL.normalizedList(discoveryRelayURLs)
         guard NostrPublicKey.parse(recipientPublicKey) != nil,
@@ -266,14 +267,14 @@ public enum NIP17InboxRelayResolver {
         switch await preferenceCache.lookup(for: normalizedRecipient) {
         case .fresh(let cached):
             return cached
-        case .stale(let cached):
+        case .stale(let cached) where allowStale:
             refreshInBackground(
                 recipientPublicKey: normalizedRecipient,
                 discoveryRelayURLs: discoveryRelays,
                 timeout: timeout
             )
             return cached
-        case .missing:
+        case .stale, .missing:
             break
         }
 

@@ -118,12 +118,12 @@ extension ChatRenderUITests {
         }
         capture("chat-header")
         phone.tap()
-        XCTAssertTrue(app.webViews.buttons["Start call"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Start call"].firstMatch.waitForExistence(timeout: 10))
         capture("call-expanded")
-        let option = app.webViews.checkBoxes.firstMatch
+        let option = app.switches["Relay only"].firstMatch
         if option.exists { option.tap() }
-        app.webViews.buttons["Minimize call"].firstMatch.tap()
-        let expand = app.webViews.buttons["Expand call"].firstMatch
+        app.buttons["Minimize call"].firstMatch.tap()
+        let expand = app.buttons["Expand call"].firstMatch
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
         capture("call-compact")
         app.buttons["Back to chats"].firstMatch.tap()
@@ -132,9 +132,9 @@ extension ChatRenderUITests {
         boards.tap()
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
         expand.tap()
-        XCTAssertTrue(app.webViews.buttons["Start call"].firstMatch.waitForExistence(timeout: 5))
-        app.webViews.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(app.webViews.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Start call"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Start call"].firstMatch.waitForNonExistence(timeout: 5))
     }
 
     func testHermesModelMenuUsesStockPreviewAndSwitchesModel() throws {

@@ -28,6 +28,8 @@ struct TaskifyEventEditorSheet: View {
     @State private var showingAttendeePicker = false
     @State private var imageURL: String?
     @State private var documents: [TaskDocument]
+    @State private var uploadTask: Task<Void, Never>?
+    @State private var uploadError: String?
     let event: TaskifyEvent
 
     init(event: TaskifyEvent) {
@@ -86,6 +88,7 @@ struct TaskifyEventEditorSheet: View {
                         Label("Board", systemImage: "square.grid.2x2")
                     }
                     .pickerStyle(.navigationLink)
+                    .disabled(uploadTask != nil)
                     if selectedEventBoard?.kind == .list {
                         Picker(selection: $columnID) {
                             ForEach(selectedBoardColumns) { column in
@@ -196,6 +199,8 @@ struct TaskifyEventEditorSheet: View {
                 TaskifyEventAttachmentsSection(
                     imageURL: $imageURL,
                     documents: $documents,
+                    uploadTask: $uploadTask,
+                    uploadError: $uploadError,
                     boardKey: selectedEventBoard?.effectiveNostrBoardID
                 )
 
@@ -220,7 +225,10 @@ struct TaskifyEventEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        uploadTask?.cancel()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
@@ -246,7 +254,7 @@ struct TaskifyEventEditorSheet: View {
                     }
                     .disabled(
                         title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || !eventPlacementIsValid
+                            || !eventPlacementIsValid || uploadTask != nil || uploadError != nil
                     )
                 }
             }
@@ -273,6 +281,8 @@ struct TaskifyEventEditorSheet: View {
                 Text("The deletion will sync to the PWA and other clients.")
             }
         }
+        .interactiveDismissDisabled(uploadTask != nil)
+        .onDisappear { uploadTask?.cancel() }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showingTimeZonePicker) {
             TimeZonePickerSheet(selection: $timeZoneID, referenceDate: startDate)
@@ -352,7 +362,7 @@ struct TaskifyEventEditorSheet: View {
         return TaskifyEventRepeatChoice.recurrence(
             for: repeatChoice,
             startDate: startDate,
-            timeZoneID: allDay ? "UTC" : timeZoneID,
+            timeZoneID: allDay ? TimeZone.current.identifier : timeZoneID,
             until: repeatHasEnd ? repeatEndDate : nil,
             preserving: event.recurrence
         )
@@ -751,7 +761,7 @@ enum TaskifyEventRepeatChoice: String, CaseIterable, Identifiable {
             calendar.date(bySettingHour: 12, minute: 0, second: 0, of: $0)
         }
         let weekday = calendar.component(.weekday, from: startDate) - 1
-        let monthDay = min(max(calendar.component(.day, from: startDate), 1), 28)
+        let monthDay = calendar.component(.day, from: startDate)
         switch choice {
         case .never:
             return nil
@@ -885,11 +895,12 @@ struct TaskifyEventAttachmentsSection: View {
     @Environment(AppModel.self) private var model
     @Binding var imageURL: String?
     @Binding var documents: [TaskDocument]
+    @Binding var uploadTask: Task<Void, Never>?
+    @Binding var uploadError: String?
     let boardKey: String?
     @State private var photos: [PhotosPickerItem] = []
     @State private var importingFiles = false
     @State private var uploadStatus: String?
-    @State private var uploadError: String?
 
     var body: some View {
         Section("Attachments") {
@@ -920,33 +931,44 @@ struct TaskifyEventAttachmentsSection: View {
             PhotosPicker(selection: $photos, maxSelectionCount: 5, matching: .images) {
                 Label("Add photos", systemImage: "photo.on.rectangle")
             }
-            .disabled(boardKey == nil || uploadStatus != nil)
+            .disabled(boardKey == nil || uploadTask != nil)
             Button {
                 importingFiles = true
             } label: {
                 Label("Add files", systemImage: "paperclip")
             }
-            .disabled(boardKey == nil || uploadStatus != nil)
-            if let uploadStatus {
-                ProgressView(uploadStatus)
+            .disabled(boardKey == nil || uploadTask != nil)
+            if let uploadTask {
+                ProgressView(uploadStatus ?? "Preparing attachments…")
+                Button("Cancel upload", role: .cancel) { uploadTask.cancel() }
             }
             if let uploadError {
                 Text(uploadError)
                     .font(.footnote)
                     .foregroundStyle(.red)
+                Text("Select the missing items again to retry, or continue with the attachments shown above.")
+                    .font(.footnote)
+                Button("Keep only attached items") { self.uploadError = nil }
             }
         }
         .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                Task { await upload(files: urls) }
+                guard uploadTask == nil, !urls.isEmpty else { return }
+                uploadTask = Task { @MainActor in
+                    defer { uploadTask = nil }
+                    await upload(files: urls)
+                }
             case .failure(let error):
                 uploadError = error.localizedDescription
             }
         }
         .onChange(of: photos) { _, items in
-            guard !items.isEmpty else { return }
-            Task { await upload(photos: items) }
+            guard uploadTask == nil, !items.isEmpty else { return }
+            uploadTask = Task { @MainActor in
+                defer { uploadTask = nil }
+                await upload(photos: items)
+            }
         }
     }
 
@@ -966,17 +988,20 @@ struct TaskifyEventAttachmentsSection: View {
                 let type = item.supportedContentTypes.first ?? .image
                 let timestamp = Int(Date().timeIntervalSince1970 * 1_000)
                 let name = "event-photo-\(timestamp)-\(index + 1).\(type.preferredFilenameExtension ?? "jpg")"
-                documents.append(try await TaskAttachmentUploadService.shared.uploadDocument(
+                try Task.checkCancellation()
+                let document = try await TaskAttachmentUploadService.shared.uploadDocument(
                     fileURL: file.url,
                     name: name,
                     mimeType: type.preferredMIMEType ?? "image/jpeg",
                     boardID: boardKey,
                     identity: model.cachedIdentity,
                     settingsDefaults: model.accountDefaults
-                ))
+                )
+                try Task.checkCancellation()
+                documents.append(document)
             }
         } catch {
-            uploadError = error.localizedDescription
+            if !Task.isCancelled { uploadError = error.localizedDescription }
         }
     }
 
@@ -988,15 +1013,18 @@ struct TaskifyEventAttachmentsSection: View {
         do {
             for (index, url) in urls.enumerated() {
                 uploadStatus = "Encrypting and uploading \(url.lastPathComponent) (\(index + 1) of \(urls.count))…"
-                documents.append(try await TaskAttachmentUploadService.shared.uploadDocument(
+                try Task.checkCancellation()
+                let document = try await TaskAttachmentUploadService.shared.uploadDocument(
                     fileURL: url,
                     boardID: boardKey,
                     identity: model.cachedIdentity,
                     settingsDefaults: model.accountDefaults
-                ))
+                )
+                try Task.checkCancellation()
+                documents.append(document)
             }
         } catch {
-            uploadError = error.localizedDescription
+            if !Task.isCancelled { uploadError = error.localizedDescription }
         }
     }
 }

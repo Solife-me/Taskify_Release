@@ -2,17 +2,58 @@
 import AVFoundation
 import SwiftUI
 import WebKit
+#if os(macOS)
+import AppKit
+#endif
+import TaskifyWatchShared
 
-/// The workspace owns a single page for the lifetime of the WebRTC session.
-/// Navigating, popping the conversation or resizing the panel must never reload it.
+/// A wake notification contains no identity or permission to use audio.
+/// Establish the caller from the signed frame on the authenticated socket.
+public enum CallSignal {
+    public static func isToken(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.allSatisfy(\.isHexDigit)
+    }
+
+    public static func verify(_ event: NostrEvent, operation: String, account: String,
+                              endpoint: String, peer: String, callID: String,
+                              acceptance: String, now: Date = Date()) -> [String: String]? {
+        guard event.kind == 20078, event.publicKey != account,
+              abs(now.timeIntervalSince1970 - Double(event.createdAt)) <= 60, event.verify(),
+              let msg = try? JSONDecoder().decode([String: String].self, from: Data(event.content.utf8)),
+              msg["op"] == operation, msg["endpoint"] == endpoint, msg["to"] == account,
+              let id = msg["id"], isToken(id) else { return nil }
+        if operation == "call" {
+            return peer.isEmpty && callID.isEmpty && msg["peer"] == "v1" ? msg : nil
+        }
+        guard event.publicKey == peer, id == callID else { return nil }
+        switch operation {
+        case "accept": return acceptance.isEmpty ? msg : nil
+        case "offer", "answer":
+            guard !acceptance.isEmpty, msg["accept"] == acceptance,
+                  msg["sdp"]?.contains("a=fingerprint:") == true else { return nil }
+            return msg
+        default: return nil
+        }
+    }
+}
+
+/// The workspace retains this identity and endpoint across navigation and resizing.
 public struct BotCallRequest: Identifiable {
-    public let id = UUID()
-    let endpoint: String
-    let bot: String
-    let identity: NostrIdentity
-    let name: String
+    public static let peerEndpoint = "wss://voice.solife.me/v1"
 
-    public init(endpoint: String, bot: String, identity: NostrIdentity, name: String) {
+    public static func supportsCalls(advertisedInbox: [String]) -> Bool {
+        TaskifyRelayURL.normalizedList(advertisedInbox).contains(TaskifyFirstPartyRelays.pushRelayURL)
+    }
+
+    public let id = UUID()
+    public let isPeer: Bool
+    public let endpoint: String
+    public let bot: String
+    public let identity: NostrIdentity
+    public let name: String
+
+    public init(endpoint: String, bot: String, identity: NostrIdentity, name: String, isPeer: Bool = false) {
+        self.isPeer = isPeer
         self.endpoint = endpoint
         self.bot = bot
         self.identity = identity
@@ -32,40 +73,58 @@ public extension EnvironmentValues {
 }
 
 public extension View {
-    func botCallHost(account: String, accent: Color = .blue, accentOn: Color = .black) -> some View {
-        modifier(BotCallHost(account: account, accent: accent, accentOn: accentOn))
+    func botCallHost(account: String, incomingIdentity: NostrIdentity?, callerName: @escaping (String) -> String?,
+                     accent: Color = .blue, accentOn: Color = .black) -> some View {
+        modifier(BotCallHost(account: account, incomingIdentity: incomingIdentity, callerName: callerName,
+                             accent: accent, accentOn: accentOn))
     }
 }
 
 private struct BotCallHost: ViewModifier {
     let account: String
+    let incomingIdentity: NostrIdentity?
+    let callerName: (String) -> String?
     let accent: Color
     let accentOn: Color
     @State private var call: BotCallRequest?
     @State private var compact = false
 
+    // The idle listener and the answering UI must share the same WebKit page and socket.
+    private var page: BotCallRequest? {
+        if let call { return call.identity.publicKeyHex == account ? call : nil }
+        guard let identity = incomingIdentity, identity.publicKeyHex == account else { return nil }
+        return BotCallRequest(endpoint: BotCallRequest.peerEndpoint, bot: "", identity: identity, name: "", isPeer: true)
+    }
+
     func body(content: Content) -> some View {
         content
             .environment(\.activeBotCall, $call)
             .accessibilityHidden(call != nil && !compact)
-            // Reserve space outside the tab view, including custom chat headers.
             .padding(.top, call != nil && compact ? 64 : 0)
             .overlay {
-                if let request = call, request.identity.publicKeyHex == account {
+                if let request = page {
                     ZStack {
-                        if !compact {
+                        if call != nil && !compact {
                             Color.black.opacity(0.48).ignoresSafeArea()
-                                .onTapGesture { } // Only explicit call controls may hang up.
+                                .onTapGesture { }
                         }
                         CallPage(endpoint: request.endpoint, bot: request.bot, identity: request.identity,
-                                 name: request.name, accent: accent, accentOn: accentOn, resize: { value in
+                                 name: request.name, isPeer: request.isPeer, accent: accent, accentOn: accentOn,
+                                 present: { peer in
+                            guard call == nil, let name = callerName(peer) else { return nil }
+                            #if os(macOS)
+                            if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
+                            #endif
+                            call = request
+                            return name
+                        }, resize: { value in
                             if call?.id == request.id { compact = value }
                         }, dismiss: {
                             guard call?.id == request.id else { return }
                             call = nil
                             compact = false
                         })
-                        .id(request.id)
+                        .id(request.bot.isEmpty ? account : request.id.uuidString)
                         .frame(maxWidth: 440, maxHeight: compact ? 56 : 396)
                         .clipShape(RoundedRectangle(cornerRadius: compact ? 20 : 28))
                         .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
@@ -73,6 +132,9 @@ private struct BotCallHost: ViewModifier {
                         .padding(.vertical, 4)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: compact ? .top : .center)
                     }
+                    .opacity(call == nil ? 0 : 1)
+                    .allowsHitTesting(call != nil)
+                    .accessibilityHidden(call == nil)
                 }
             }
             .onChange(of: account) { _, _ in
@@ -108,8 +170,10 @@ private struct CallPage: CallRepresentable {
     let bot: String
     let identity: NostrIdentity
     let name: String
+    let isPeer: Bool
     let accent: Color
     let accentOn: Color
+    let present: (String) -> String?
     let resize: (Bool) -> Void
     let dismiss: () -> Void
 
@@ -136,6 +200,9 @@ private struct CallPage: CallRepresentable {
         config.websiteDataStore = .nonPersistent()
         #if os(iOS)
         config.allowsInlineMediaPlayback = true
+        #elseif os(macOS)
+        // The hidden call page owns the authenticated listener and live audio.
+        config.preferences.inactiveSchedulingPolicy = .none
         #endif
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "call")
@@ -164,9 +231,10 @@ private struct CallPage: CallRepresentable {
           <body style="background:#27272b;margin:0;--accent:\(cssColor(accent));--accent-on:\(cssColor(accentOn))">
           <style>body > [data-call-panel] { min-height: 100vh }</style>
           <script>
-          \(script.replacingOccurrences(of: "export function mountCall", with: "function mountCall"))
+          \(script.replacingOccurrences(of: "export function ", with: "function "))
           const bridge = msg => webkit.messageHandlers.call.postMessage(msg);
-          window.endCall = mountCall(document.body, {
+          window.endCall = \(bot.isEmpty ? "listenForCalls" : "mountCall")(document.body, {
+            peer: \(isPeer), auth: nonce => bridge({nonce}), present: caller => bridge({caller}),
             ...\(String(decoding: params, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")),
             sign: content => bridge({content}), verify: event => bridge({event}),
             resize: compact => bridge({compact}), dismiss: () => bridge({dismiss:true})
@@ -178,6 +246,8 @@ private struct CallPage: CallRepresentable {
 
     @MainActor final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
         let page: CallPage
+        private var verifiedCaller: String?
+        private var incomingID: String?
         init(page: CallPage) { self.page = page }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { page.dismiss() }
@@ -213,18 +283,41 @@ private struct CallPage: CallRepresentable {
                     page.resize(compact)
                     replyHandler(true, nil)
                 } else if body["dismiss"] as? Bool == true {
+                    verifiedCaller = nil
+                    incomingID = nil
                     page.dismiss()
                     replyHandler(true, nil)
+                } else if page.bot.isEmpty, let caller = body["caller"] as? String, caller == verifiedCaller {
+                    replyHandler(page.present(caller) ?? "", nil)
+                } else if page.bot.isEmpty, let nonce = body["nonce"] as? String,
+                          nonce.utf8.count == 64, nonce.allSatisfy(\.isHexDigit) {
+                    let event = try NostrEvent.signed(privateKey: page.identity.privateKey,
+                        createdAt: Int(Date().timeIntervalSince1970), kind: 22242,
+                        tags: [["relay", page.endpoint], ["challenge", nonce]], content: "")
+                    replyHandler(try JSONSerialization.jsonObject(with: JSONEncoder().encode(event)), nil)
                 } else if let content = body["content"] as? String, content.utf8.count < 60000,
                           let request = try JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: String],
-                          request["endpoint"] == page.endpoint, request["to"] == page.bot,
-                          ["call", "offer"].contains(request["op"] ?? "") {
+                          request["endpoint"] == page.endpoint, let op = request["op"] {
+                    let permitted = page.bot.isEmpty
+                        ? op == "register" || (verifiedCaller != nil && request["to"] == verifiedCaller &&
+                            request["id"] == incomingID && ["accept", "answer"].contains(op))
+                        : request["to"] == page.bot && ["call", "offer"].contains(op)
+                    guard permitted else { return replyHandler(nil, "Invalid call operation") }
                     let event = try NostrEvent.signed(privateKey: page.identity.privateKey,
                         createdAt: Int(Date().timeIntervalSince1970), kind: 20078, tags: [], content: content)
                     replyHandler(try JSONSerialization.jsonObject(with: JSONEncoder().encode(event)), nil)
                 } else if let raw = body["event"] as? [String: Any] {
                     let event = try JSONDecoder().decode(NostrEvent.self, from: JSONSerialization.data(withJSONObject: raw))
-                    replyHandler(event.kind == 20078 && event.publicKey == page.bot && event.verify(), nil)
+                    guard event.kind == 20078, event.verify() else { return replyHandler(false, nil) }
+                    if page.bot.isEmpty,
+                       let request = try JSONSerialization.jsonObject(with: Data(event.content.utf8)) as? [String: String],
+                       request["op"] == "call", request["endpoint"] == page.endpoint,
+                       request["to"] == page.identity.publicKeyHex, request["peer"] == "v1",
+                       let id = request["id"] {
+                        verifiedCaller = event.publicKey
+                        incomingID = id
+                    }
+                    replyHandler(event.publicKey == (page.bot.isEmpty ? verifiedCaller : page.bot), nil)
                 } else {
                     replyHandler(nil, "Invalid call request")
                 }

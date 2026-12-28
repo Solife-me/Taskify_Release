@@ -56,3 +56,16 @@ test.each(["hang up", "switch accounts"])("one call survives navigation until %s
     }
   }
 });
+
+test("a push inbox enables peer calls but cannot replace a bot grant", async () => {
+  const { contactVoiceGrant } = await import("./BotCall");
+  const identity = { pubkey: "me", secret: "07".repeat(32) };
+  const bot = { account: "me", bot: "friend", expires: Date.now() + 60000, endpoint: "wss://bot.test/v1", sign: vi.fn() };
+  expect(contactVoiceGrant(identity, "friend", true, false)).toMatchObject({ peer: true, bot: "friend" });
+  expect(contactVoiceGrant(identity, "friend", false, false)).toBeUndefined();
+  expect(contactVoiceGrant(identity, "me", true, false)).toBeUndefined();
+  expect(contactVoiceGrant(identity, undefined, true, false)).toBeUndefined();
+  expect(contactVoiceGrant(identity, "friend", true, true)).toBeUndefined();
+  expect(contactVoiceGrant(identity, "friend", false, true, bot)).toBeUndefined();
+  expect(contactVoiceGrant(identity, "friend", true, true, bot)).toBe(bot);
+});

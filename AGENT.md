@@ -84,7 +84,7 @@ Taskify is a **privacy-first, local-first task manager** with Nostr-based sync a
 | **Native iOS app** | SwiftUI, TaskifyCore | Native task/chat/wallet client, NIP-17 inbox, local notification classification |
 | **Native macOS app** | SwiftUI/AppKit, shared native services | Desktop boards, agenda, chat and settings (no wallet; it does not link `TaskifyWallet`); see taskify-macos/README.md for parity gaps |
 | **Taskify Push Relay** | Node.js, Nostr, APNs, Web Push, StartOS | Encrypted kind-1059 retention, opaque-token APNs rich-preview delivery, and generic Web Push chat alerts for the PWA |
-| **Bot calls** | WebRTC, coturn, signed WebSocket signaling | [Setup and protocol](docs/reference/bot-voice.md). The clients share TaskifyCore/CallAssets. Hermes opts in with `NOSTR_DM_VOICE_URL`. The separate signaling daemon uses `VOICE_CONFIG_PATH` and `PORT`. |
+| **Voice calls** | WebRTC, coturn, signed WebSocket signaling | [Setup and protocol](docs/reference/bot-voice.md). Mac and web share TaskifyCore/CallAssets. iOS uses NativeCallController, native WebRTC, CallKit and PushKit. A signed kind-10050 inbox listing the Taskify push relay enables one-to-one call discovery. Receiving peer calls requires open NIP-42 registration. Hermes opts in with `NOSTR_DM_VOICE_URL`. The separate signaling daemon uses `VOICE_CONFIG_PATH` and `PORT`. |
 | **Hermes chat integration** | Python, Hermes Agent, NIP-17 | Publishes command menus and dispatches encrypted chat with role and delivery policy |
 | **Nostr relay network** | NDK, nostr-tools | Decentralized event transport and persistence |
 
@@ -256,6 +256,8 @@ is public and contains both architectures before changing the StartOS image pin.
 | Test File | Domain | What It Covers |
 |---|---|---|
 | `clientParity.test.ts`, `boardHistoryRecovery.test.tsx`, `taskify-extension/tests/task-payload.test.mjs`, `TaskEventVectorTests.swift` | Cross-client data | Signed profile retention, selected-board replay, legacy seconds and current milliseconds, extension decoding of iOS and PWA task events |
+| `push-relay/test/voice.test.js`, `apns.test.js`, `server.test.js`, `webpush.test.js`, `serviceWorkerFetch.test.ts` | Background calls | Pending calls, ticket redemption, cancellation, device routing and call notification delivery |
+| `BotCall.test.ts`, `BotCallHost.test.tsx`, `useDmSend.test.tsx`, `BotCallCaptureTests.swift` | Voice calls | Signed inbox discovery, bot grants, registration, caller and SDP verification, answer and decline, microphone permission and account switching |
 | `ChatDraftInput.test.tsx`, `useDmSubscription.test.tsx`, `SharedInboxTests.swift` | Chat and sharing | Confirmation for pasted files, multiline input, account-specific trusted senders and empty-list behavior |
 | `fileUpload.test.ts`, `blossom-upload.test.ts`, `fileupload.test.mjs` | Encrypted uploads | HTTP 415 guidance and server rejection reasons on the PWA, CLI and extension |
 | `taskify-core/tests/voice-recovery.test.ts`, `taskify-pwa/src/nostr/useVoiceSession.test.tsx`, `taskify-ios-native/Tests/TaskifyCoreTests/VoiceSessionTests.swift`, `worker/src/index.test.ts` | Voice dictation | Multiple recognition windows preserve the full transcript, partial and final speech, conservative on-device recovery suggestions, visible extraction and finalize failures, retry without losing speech, malformed responses, Cloudflare model failover and quota accounting |

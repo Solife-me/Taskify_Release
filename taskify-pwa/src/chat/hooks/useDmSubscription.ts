@@ -1,5 +1,6 @@
-import { useCallback, useRef, type MutableRefObject } from "react";
-import { inboxReadRelays, recoverRelayHistory } from "taskify-runtime-nostr";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { CHAT_PUSH_RELAY_URL, INBOX_PREFERENCE_UPDATED } from "../../domains/push/chatPush";
+import { inboxReadRelays, normalizeRelayUrls, recoverRelayHistory } from "taskify-runtime-nostr";
 import { historyRecoverySince, setHistoryWatermark } from "../../nostr/historyWatermarks";
 import { normalizeNostrPubkey } from "../../lib/nostr";
 import { NostrSession } from "../../nostr/NostrSession";
@@ -94,6 +95,17 @@ export function useDmSubscription({
   contactDisplayLabel,
 }: UseDmSubscriptionOptions) {
   const syncGenerationRef = useRef(0);
+  const [pushInboxAccount, setPushInboxAccount] = useState<string | null>(null);
+  useEffect(() => {
+    const update = (event: Event) => {
+      const { account, relays } = (event as CustomEvent<{ account: string; relays: string[] }>).detail;
+      if (account === ensureNostrIdentity()?.pubkey) {
+        setPushInboxAccount(relays.includes(CHAT_PUSH_RELAY_URL) ? account : null);
+      }
+    };
+    window.addEventListener(INBOX_PREFERENCE_UPDATED, update);
+    return () => window.removeEventListener(INBOX_PREFERENCE_UPDATED, update);
+  }, [ensureNostrIdentity]);
   const ensurePeerProfile = useCallback(
     async (pubkey: string) => {
       const normalized = normalizeNostrPubkey(pubkey);
@@ -642,7 +654,9 @@ export function useDmSubscription({
       const discoverRelays = async () => {
         try {
           const preferences = await session.fetchEvents([{ kinds: [10050], authors: [identity.pubkey] }], fallback);
-          return inboxReadRelays(preferences, identity.pubkey, fallback);
+          const advertised = inboxReadRelays(preferences, identity.pubkey, []);
+          if (isCurrent()) setPushInboxAccount(advertised.includes(CHAT_PUSH_RELAY_URL) ? identity.pubkey : null);
+          return normalizeRelayUrls([...advertised, ...fallback]);
         } catch {
           return fallback;
         }
@@ -691,6 +705,7 @@ export function useDmSubscription({
   ]);
 
   return {
+    pushInboxAccount,
     ensurePeerProfile,
     getPeerProfile,
     handleDmEvent,

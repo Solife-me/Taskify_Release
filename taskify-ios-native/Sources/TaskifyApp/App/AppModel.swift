@@ -150,7 +150,29 @@ final class AppModel {
     /// that cycle indefinitely.
     private(set) var directMessageRevision = 0
     private(set) var isLoading = true
-    private(set) var identityPublicKey = "" { didSet { mirrorDeviceTaskSettings() } }
+    #if os(iOS)
+    // Keep unsent text and staged files in this account's memory, never in sync or backups.
+    @ObservationIgnored private var chatDrafts: [String: ConversationDraft] = [:]
+
+    func chatDraft(for peer: String) -> ConversationDraft {
+        if let draft = chatDrafts[peer] { return draft }
+        let draft = ConversationDraft()
+        chatDrafts[peer] = draft
+        return draft
+    }
+    #endif
+
+    private(set) var identityPublicKey = "" {
+        didSet {
+            if oldValue != identityPublicKey {
+                undoNotice = nil
+                #if os(iOS)
+                chatDrafts.removeAll()
+                #endif
+            }
+            mirrorDeviceTaskSettings()
+        }
+    }
     private(set) var identityNpub = ""
     private var locallySharedBoardTags: Set<String> = []
     private var taskCreatorProfiles: [String: NostrContactProfile] = [:]
@@ -425,6 +447,10 @@ final class AppModel {
     /// account. The old model must be quiesced before `identityStore.save(target)` so an in-flight
     /// task can never sign old content with the newly active key.
     func stopForAccountSwitch() async {
+        undoNotice = nil
+        #if os(iOS)
+        chatDrafts.removeAll()
+        #endif
         guard isAccountActive else { return }
         isAccountActive = false
         cancelAccountWork()
@@ -924,11 +950,29 @@ final class AppModel {
 
     private var voiceGrants: [String: (String, Date)] = [:]
 
-    func botCallRequest(peer: String, name: String) -> BotCallRequest? {
-        guard let (endpoint, expiry) = voiceGrants["\(identityPublicKey):\(peer)"],
-              expiry > Date(), let identity = try? activeIdentity(),
-              identity.publicKeyHex == identityPublicKey else { return nil }
-        return BotCallRequest(endpoint: endpoint, bot: peer, identity: identity, name: name)
+    private var callPeers: Set<String> = []
+
+    var incomingCallIdentity: NostrIdentity? {
+        guard isAccountActive, BotCallRequest.supportsCalls(advertisedInbox: nip17InboxRelayURLs),
+              cachedIdentity?.publicKeyHex == identityPublicKey else { return nil }
+        return cachedIdentity
+    }
+
+    func incomingCallerName(_ peer: String) -> String? {
+        guard incomingCallIdentity != nil, peer != identityPublicKey, !isDirectMessagePeerBlocked(peer) else { return nil }
+        return nostrContact(publicKey: peer)?.displayName ?? "Unknown · \(peer.prefix(8))…\(peer.suffix(6))"
+    }
+
+    func voiceCallRequest(peer: String, name: String) -> BotCallRequest? {
+        let key = "\(identityPublicKey):\(peer)"
+        guard peer != identityPublicKey, !isDirectMessagePeerBlocked(peer), callPeers.contains(key),
+              let identity = try? activeIdentity(), identity.publicKeyHex == identityPublicKey else { return nil }
+        if isBot(publicKey: peer) {
+            guard let (endpoint, expiry) = voiceGrants[key], expiry > Date(),
+                  botCommands(publicKey: peer)?.isEmpty == false else { return nil }
+            return BotCallRequest(endpoint: endpoint, bot: peer, identity: identity, name: name)
+        }
+        return BotCallRequest(endpoint: BotCallRequest.peerEndpoint, bot: peer, identity: identity, name: name, isPeer: true)
     }
 
     func refreshBotCommands(publicKey: String, force: Bool = false) async {
@@ -941,11 +985,18 @@ final class AppModel {
         defer { botCommandsInFlight.remove(key) }
         let identity = try? activeIdentity()
         // Public command lists may be updated on either inbox or discovery relays.
-        let relays = await NIP17InboxRelayResolver.resolve(
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_CHAT_FIXTURE"] == "1" { return }
+        #endif
+        // Delivery fallbacks are not evidence that the recipient uses Taskify.
+        callPeers.remove(key)
+        let relays = await NIP17InboxRelayResolver.resolveAdvertised(
             recipientPublicKey: parsed,
-            discoveryRelayURLs: appRelays
+            discoveryRelayURLs: appRelays,
+            allowStale: false
         )
-        guard !relays.isEmpty else { return }
+        guard acceptsAccountActivity(account) else { return }
+        if BotCallRequest.supportsCalls(advertisedInbox: relays) { callPeers.insert(key) }
         guard let catalog = await BotCommandFinder.catalog(
             publicKey: parsed,
             relayURLs: TaskifyRelayURL.normalizedList(relays + appRelays),
@@ -990,15 +1041,20 @@ final class AppModel {
 
     func archiveDirectMessageThread(peerPublicKey: String) {
         guard snapshot.archiveDirectMessageThread(peerPublicKey: peerPublicKey) else { return }
+        undoNotice = UndoNotice(message: "Conversation archived", action: .unarchiveChat(peer: peerPublicKey))
         scheduleSave()
     }
 
     func unarchiveDirectMessageThread(peerPublicKey: String) {
         guard snapshot.unarchiveDirectMessageThread(peerPublicKey: peerPublicKey) else { return }
+        if case let .unarchiveChat(peer) = undoNotice?.action, peer == peerPublicKey { undoNotice = nil }
         scheduleSave()
     }
 
     func deleteDirectMessageThread(peerPublicKey: String) {
+        #if os(iOS)
+        chatDrafts.removeValue(forKey: peerPublicKey)
+        #endif
         guard snapshot.deleteDirectMessageThread(peerPublicKey: peerPublicKey) else { return }
         scheduleSave()
     }
@@ -1022,6 +1078,9 @@ final class AppModel {
     }
 
     func clearDirectMessageHistory() {
+        #if os(iOS)
+        chatDrafts.removeAll()
+        #endif
         guard snapshot.clearDirectMessageHistory().changed else { return }
         scheduleSave()
     }
@@ -1360,24 +1419,13 @@ final class AppModel {
         return true
     }
 
-    func addTask(title: String, dueDate: Date) {
-        guard let selectedBoard else { return }
-        let board: Board
-        let columnID: String?
-        switch selectedBoard.kind {
-        case .week:
-            board = selectedBoard
-            columnID = WeekdayColumn.containing(dueDate).rawValue
-        case .list:
-            board = selectedBoard
-            columnID = selectedBoard.columns.sorted { $0.order < $1.order }.first?.id
-        case .compound:
-            guard let child = snapshot.compoundChildBoards(for: selectedBoard.id).first else { return }
-            board = child
-            columnID = child.columns.sorted { $0.order < $1.order }.first?.id
-        case .bible:
-            return
-        }
+    func addUpcomingTask(title: String, dueDate: Date, boardID: String, listID: String) -> Bool {
+        // addTask validates visibility, including linked lists in a visible compound board.
+        guard let board = tasksSnapshot.boards.first(where: { $0.id == boardID }),
+              board.kind == .week || board.kind == .list else { return false }
+        let columnID = board.kind == .week
+            ? WeekdayColumn.containing(dueDate, calendar: weekCalendar).rawValue
+            : listID
         guard let task = snapshot.addTask(
             title: title,
             boardID: board.id,
@@ -1387,8 +1435,9 @@ final class AppModel {
             newTaskPosition: newTaskPosition,
             weekStartsOn: weekStart,
             calendar: weekCalendar
-        ) else { return }
+        ) else { return false }
         synchronizeTask(task.id)
+        return true
     }
 
     /// Creates the tasks a dictation session produced, resolving each one onto the same board the
@@ -2144,6 +2193,37 @@ final class AppModel {
         }
     }
 
+    struct UndoNotice: Identifiable {
+        enum Action {
+            case restoreTask(id: String, boardID: String, deletedAt: Int)
+            case unarchiveChat(peer: String)
+        }
+        let id = UUID()
+        let message: String
+        let action: Action
+    }
+    private(set) var undoNotice: UndoNotice?
+
+    func dismissUndoNotice(_ notice: UndoNotice) {
+        if undoNotice?.id == notice.id { undoNotice = nil }
+    }
+
+    func undo(_ notice: UndoNotice) {
+        guard undoNotice?.id == notice.id else { return }
+        undoNotice = nil
+        switch notice.action {
+        case let .restoreTask(id, boardID, deletedAt):
+            guard snapshot.undoTaskDeletion(id: id, boardID: boardID, deletedAt: deletedAt) else {
+                errorMessage = "This task or its board has changed and can no longer be restored."
+                return
+            }
+            synchronizeTasks([id], force: [id])
+            refreshNotifications(requestPermission: false)
+        case let .unarchiveChat(peer):
+            unarchiveDirectMessageThread(peerPublicKey: peer)
+        }
+    }
+
     func deleteTask(_ taskID: String, scope: TaskDeletionScope = .single) {
         let changes = snapshot.deleteTask(
             taskID: taskID,
@@ -2152,6 +2232,11 @@ final class AppModel {
         )
         guard !changes.allTaskIDs.isEmpty else { return }
         synchronizeTasks(changes.updatedTaskIDs, deletionTaskIDs: changes.deletedTaskIDs)
+        if scope == .single, let task = tasksSnapshot.tasks.first(where: { $0.id == taskID }),
+           task.recurrence?.isActive != true, let stamp = task.nostrUpdatedAt {
+            undoNotice = UndoNotice(message: "Deleted “\(task.title)”",
+                                    action: .restoreTask(id: taskID, boardID: task.boardID, deletedAt: stamp))
+        }
         refreshNotifications(requestPermission: false)
         reconcileScriptureMemory()
     }
@@ -5806,6 +5891,7 @@ final class AppModel {
             ),
         ]
         if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_BOT_CALL"] == "1" {
+            callPeers.insert("\(identityPublicKey):\(peerPublicKey)")
             voiceGrants["\(identityPublicKey):\(peerPublicKey)"] = ("wss://voice.example.invalid/v1", Date().addingTimeInterval(600))
         }
         if ProcessInfo.processInfo.environment["TASKIFY_UI_TEST_HERMES_MENU"] == "1" {

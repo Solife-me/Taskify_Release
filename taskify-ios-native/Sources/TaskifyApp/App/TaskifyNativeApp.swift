@@ -42,6 +42,7 @@ struct TaskifyNativeApp: App {
             blossomRenewals = BlossomRenewals(purchases: blossomPurchases)
             TaskNotificationActionRouter.shared.register(model: model)
             TaskifyDMPushCoordinator.shared.register(model: model)
+            NativeCallController.shared.install(model: model)
             TaskifyBackgroundSyncCoordinator.shared.register(model: model)
             TaskifyWatchBridge.shared.activate(model: model)
 
@@ -70,6 +71,7 @@ struct TaskifyNativeApp: App {
         localResetRequested = true
         TaskifyBackgroundSyncCoordinator.shared.suspendForLocalReset()
         TaskifyDMPushCoordinator.shared.unregister(model: workspace.model)
+        NativeCallController.shared.reset()
         TaskNotificationActionRouter.shared.unregister(model: workspace.model)
         TaskifyWatchBridge.shared.suspendForLocalReset()
         UIApplication.shared.unregisterForRemoteNotifications()

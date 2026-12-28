@@ -67,7 +67,7 @@ struct RootTabView: View {
 
     var body: some View {
         content
-            .botCallHost(account: model.identityPublicKey, accent: TaskifyTheme.accent, accentOn: TaskifyTheme.accentOn)
+            .modifier(NativeCallHost(model: model))
             .sheet(isPresented: $showingBlossomRenewals) {
                 BlossomRenewalReview(account: model.identityPublicKey)
                     .id(model.identityPublicKey)
@@ -308,6 +308,26 @@ struct RootTabView: View {
         }
         .background {
             ChatUnreadCountReader(count: $chatUnreadCount)
+        }
+        .overlay(alignment: .bottom) {
+            if let notice = model.undoNotice {
+                HStack {
+                    Text(notice.message).lineLimit(2)
+                    Spacer()
+                    Button("Undo") { model.undo(notice) }
+                        .fontWeight(.semibold)
+                        .frame(minHeight: 44)
+                }
+                .padding(.horizontal)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .frame(maxWidth: 520)
+                .padding(.horizontal)
+                .padding(.bottom, 84)
+                .task(id: notice.id) {
+                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                    model.dismissUndoNotice(notice)
+                }
+            }
         }
         .overlay(alignment: .bottomLeading) {
             TaskifyPerfOverlay()

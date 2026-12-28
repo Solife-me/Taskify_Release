@@ -808,12 +808,12 @@ private struct MacChatComposer: View {
                 audioComposer
             } else {
                 HStack(alignment: .bottom, spacing: 8) {
+                    if !isGroup, activeBotCall.wrappedValue == nil,
+                       let call = model.voiceCallRequest(peer: peer, name: model.nostrContact(publicKey: peer)?.displayName ?? String(peer.prefix(12))) {
+                        Button { activeBotCall.wrappedValue = call } label: { Image(systemName: "phone.fill") }
+                            .help(call.isPeer ? "Voice call" : "Call bot")
+                    }
                     if let botCommands, !botCommands.isEmpty {
-                        if activeBotCall.wrappedValue == nil,
-                           let call = model.botCallRequest(peer: peer, name: model.nostrContact(publicKey: peer)?.displayName ?? "Bot") {
-                            Button { activeBotCall.wrappedValue = call } label: { Image(systemName: "phone.fill") }
-                                .help("Call bot")
-                        }
                         Button {
                             commandMenuOverride = visibleBotCommands == nil
                         } label: {

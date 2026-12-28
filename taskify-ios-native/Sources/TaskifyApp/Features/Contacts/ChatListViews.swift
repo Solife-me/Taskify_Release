@@ -208,7 +208,11 @@ struct DirectMessageThreadRow: View {
                 }
 
                 HStack(spacing: 8) {
-                    if let preview = latestStructuredPreview, latestIsStructured {
+                    if !isBlocked && model.chatDraft(for: thread.peerPublicKey).hasContent {
+                        Label("Draft", systemImage: "pencil")
+                            .font(.subheadline)
+                            .foregroundStyle(TaskifyTheme.accent)
+                    } else if let preview = latestStructuredPreview, latestIsStructured {
                         Label(
                             isBlocked ? "Blocked sender" : TaskifyChatSafety.visibleText(preview.text),
                             systemImage: preview.systemImage

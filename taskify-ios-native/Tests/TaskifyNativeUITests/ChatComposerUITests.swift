@@ -288,7 +288,7 @@ final class ChatComposerUITests: XCTestCase {
         )
     }
 
-    func testTappingRecordWithKeyboardClosedExplainsHoldToRecord() throws {
+    func testTappingRecordWithKeyboardClosedStartsRecordingFlow() throws {
         let app = XCUIApplication()
         app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
         app.launchEnvironment["TASKIFY_INITIAL_TAB"] = "chat"
@@ -301,10 +301,12 @@ final class ChatComposerUITests: XCTestCase {
         let record = app.buttons["Record audio message"]
         XCTAssertTrue(record.waitForExistence(timeout: 5))
         record.tap()
-        XCTAssertTrue(
-            app.staticTexts["Tap and hold to record and send audio"].waitForExistence(timeout: 3),
-            "A quick tap with the keyboard closed should explain hold-to-record, as Messages does"
-        )
+        let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        let stop = app.buttons["Stop recording"]
+        let denied = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'microphone'")).firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 3) || stop.exists || denied.exists)
+        XCTAssertFalse(app.buttons["Send audio message"].exists)
+        if stop.exists { stop.tap() }
     }
 
     func testLongDraftWithAttachmentKeepsCaretAboveKeyboard() throws {
@@ -677,5 +679,59 @@ extension ChatComposerUITests {
         let failed = app.staticTexts["Photo unavailable · Retry"]
         XCTAssertFalse(failed.waitForExistence(timeout: 5), "the sender's own photo must not fail to load")
         attach(app, name: "chat-camera-photo-sent")
+    }
+}
+
+extension ChatComposerUITests {
+    func testSearchCanReachOlderMessages() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_INITIAL_TAB"] = "chat"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_COUNT"] = "110"
+        app.launch()
+        let search = app.textFields["Search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("Fixture conversation\n")
+        let count = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '100 of 105'")).firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        let older = app.buttons["Load older results"].firstMatch
+        for _ in 0..<12 where !older.isHittable { app.swipeUp(velocity: .fast) }
+        XCTAssertTrue(older.isHittable)
+        older.tap()
+        XCTAssertTrue(older.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '105 of 105'"))
+            .firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testDraftSurvivesBackAndArchiveCanBeReversed() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TASKIFY_UI_TEST_ONBOARDING"] = "skip"
+        app.launchEnvironment["TASKIFY_INITIAL_TAB"] = "chat"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_FIXTURE"] = "1"
+        app.launchEnvironment["TASKIFY_UI_TEST_CHAT_LOCAL_SENDS"] = "1"
+        app.launch()
+        let contact = app.staticTexts["UI Test Contact"].firstMatch
+        XCTAssertTrue(contact.waitForExistence(timeout: 10))
+        contact.tap()
+        let composer = app.textViews.firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("Please bring the spare key")
+        app.buttons["Back to chats"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Draft"].firstMatch.waitForExistence(timeout: 5))
+        contact.tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Please bring the spare key")
+        app.buttons["Conversation actions"].firstMatch.tap()
+        app.buttons["Archive Conversation"].firstMatch.tap()
+        app.buttons["Archived chats"].firstMatch.tap()
+        XCTAssertTrue(contact.waitForExistence(timeout: 5))
+        contact.tap()
+        app.buttons["Conversation actions"].firstMatch.tap()
+        app.buttons["Unarchive Conversation"].firstMatch.tap()
+        app.buttons["Back to conversations"].firstMatch.tap()
+        XCTAssertTrue(contact.waitForExistence(timeout: 5))
     }
 }

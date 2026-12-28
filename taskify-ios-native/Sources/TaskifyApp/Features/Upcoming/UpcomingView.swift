@@ -381,11 +381,7 @@ struct UpcomingView: View {
         guard deviceCalendarEnabled, deviceCalendar.hasFullAccess else { return [] }
         let today = Calendar.current.startOfDay(for: Date())
         return deviceCalendar.events.filter { event in
-            event.endDate > today && matchesAppleSearch(
-                title: event.title,
-                source: event.calendarTitle,
-                detail: event.location
-            )
+            event.endDate > today && matchesEvent(event)
         }
     }
 
@@ -416,11 +412,7 @@ struct UpcomingView: View {
         guard deviceRemindersEnabled, deviceCalendar.hasReminderFullAccess else { return [] }
         let today = Calendar.current.startOfDay(for: Date())
         return deviceCalendar.reminders.filter { reminder in
-            reminder.dueDate >= today && matchesAppleSearch(
-                title: reminder.title,
-                source: reminder.calendarTitle,
-                detail: reminder.notes
-            )
+            reminder.dueDate >= today && matchesReminder(reminder)
         }
     }
 
@@ -441,7 +433,7 @@ struct UpcomingView: View {
 
     private var selectedDayCalendarEvents: [DeviceCalendarEvent] {
         guard deviceCalendarEnabled, deviceCalendar.hasFullAccess else { return [] }
-        return deviceCalendar.events(on: selectedDate)
+        return deviceCalendar.events(on: selectedDate).filter(matchesEvent)
     }
 
     private var selectedDayTaskifyEvents: [TaskifyEvent] {
@@ -469,17 +461,17 @@ struct UpcomingView: View {
 
     private var calendarEventDates: Set<Date> {
         guard deviceCalendarEnabled, deviceCalendar.hasFullAccess else { return [] }
-        return deviceCalendar.eventDates()
+        return deviceCalendar.eventDates(matching: matchesEvent)
     }
 
     private var selectedDayReminders: [DeviceReminder] {
         guard deviceRemindersEnabled, deviceCalendar.hasReminderFullAccess else { return [] }
-        return deviceCalendar.reminders(on: selectedDate)
+        return deviceCalendar.reminders(on: selectedDate).filter(matchesReminder)
     }
 
     private var appleReminderDates: Set<Date> {
         guard deviceRemindersEnabled, deviceCalendar.hasReminderFullAccess else { return [] }
-        return deviceCalendar.reminderDates()
+        return deviceCalendar.reminderDates(matching: matchesReminder)
     }
 
     private var controlsAreCustomized: Bool {
@@ -515,7 +507,7 @@ struct UpcomingView: View {
             }
         }
         .sheet(isPresented: $showingNewTask) {
-            NewUpcomingItemSheet()
+            NewUpcomingItemSheet(selectedDay: displayMode == .list ? selectedDate : nil)
                 .environment(model)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
@@ -1033,9 +1025,6 @@ struct UpcomingView: View {
 
     private func toggleDisplayMode() {
         let nextMode: UpcomingDisplayMode = displayMode == .details ? .list : .details
-        if nextMode == .list, let firstDate = groups.first?.date {
-            selectedDate = firstDate
-        }
         withAnimation(.snappy) {
             displayModeRaw = nextMode.rawValue
         }
@@ -1145,6 +1134,14 @@ struct UpcomingView: View {
         } else {
             deviceCalendar.refresh(monthContaining: visibleCalendarMonth)
         }
+    }
+
+    private func matchesEvent(_ event: DeviceCalendarEvent) -> Bool {
+        matchesAppleSearch(title: event.title, source: event.calendarTitle, detail: event.location)
+    }
+
+    private func matchesReminder(_ reminder: DeviceReminder) -> Bool {
+        matchesAppleSearch(title: reminder.title, source: reminder.calendarTitle, detail: reminder.notes)
     }
 
     private func matchesAppleSearch(title: String, source: String, detail: String?) -> Bool {

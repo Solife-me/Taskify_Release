@@ -228,7 +228,6 @@ struct TaskEditorView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        guard persistChanges() else { return }
                         showingTaskShare = true
                     } label: {
                         Image(systemName: "paperplane")
@@ -379,8 +378,8 @@ struct TaskEditorView: View {
             )
         }
         .sheet(isPresented: $showingTaskShare) {
-            if let taskID {
-                TaskShareSheet(taskID: taskID)
+            if let preview = editedTaskPreview {
+                TaskShareSheet(preview: preview, saveBeforeSending: persistChanges)
                     .environment(model)
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
@@ -595,9 +594,9 @@ struct TaskEditorView: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
-    /// Copies the task as edited, unsaved changes included, as the PWA's Copy Task does.
-    private func copyEditedTask() {
-        guard var copy = task else { return }
+    /// Preview unsaved changes without committing them just to open a picker.
+    private var editedTaskPreview: TaskItem? {
+        guard var copy = task else { return nil }
         copy.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.note = note
         copy.priority = priority
@@ -609,7 +608,11 @@ struct TaskEditorView: View {
         copy.recurrence = makeRecurrence()
         copy.reminders = reminders.isEmpty ? nil : reminders
         copy.documents = documents.isEmpty ? nil : documents
-        guard let text = TaskClipboard.string(for: copy) else { return }
+        return copy
+    }
+
+    private func copyEditedTask() {
+        guard let copy = editedTaskPreview, let text = TaskClipboard.string(for: copy) else { return }
         UIPasteboard.general.string = text
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         copiedTask = true
@@ -1700,8 +1703,14 @@ struct TaskEditorView: View {
         let until = repeatHasEnd
             ? Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: repeatEndDate)
             : nil
-        let weekday = Calendar.current.component(.weekday, from: dueDate) - 1
-        let day = min(max(Calendar.current.component(.day, from: dueDate), 1), 28)
+        var calendar = Calendar.current
+        if dueTimeEnabled, let zone = TimeZone(identifier: dueTimeZone) { calendar.timeZone = zone }
+        let weekday = calendar.component(.weekday, from: dueDate) - 1
+        var day = calendar.component(.day, from: dueDate)
+        if case let .monthlyDay(anchor, _, _) = task?.recurrence,
+           let original = task?.dueDate, calendar.isDate(original, inSameDayAs: dueDate) {
+            day = anchor
+        }
         switch repeatChoice {
         case .never:
             return nil

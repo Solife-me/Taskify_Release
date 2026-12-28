@@ -303,26 +303,19 @@ async function clearOldCaches() {
 }
 
 self.addEventListener('push', (event) => {
-  event.waitUntil(isChatPush(event) ? showChatNotification() : handlePushEvent());
+  // Call alerts are time-sensitive. Never run reminder recovery for them
+  // or accept an identity, navigation target or answer action from a push.
+  let type;
+  try { type = event.data?.json()?.type; } catch {}
+  event.waitUntil(type === 'message' || type === 'call' ? showChatNotification(type) : handlePushEvent());
 });
 
-// Taskify's push relay sends an encrypted {"type":"message"} when a direct message arrives; it
-// names no sender or conversation. The Worker's reminder pings carry no payload.
-function isChatPush(event) {
-  if (!event.data) return false;
-  try {
-    return event.data.json()?.type === 'message';
-  } catch {
-    return false;
-  }
-}
-
-async function showChatNotification() {
-  await self.registration.showNotification('New message', {
-    body: 'Open Taskify to read it.',
+async function showChatNotification(type) {
+  const call = type === 'call';
+  await self.registration.showNotification(call ? 'Incoming call' : 'New message', {
+    body: call ? 'Open Taskify to answer.' : 'Open Taskify to read it.',
     icon: '/icon-192.png',
-    // One alert stands for any number of unread messages.
-    tag: 'taskify_chat',
+    tag: call ? 'taskify_call' : 'taskify_chat',
     renotify: true,
     data: { kind: 'chat' },
   });

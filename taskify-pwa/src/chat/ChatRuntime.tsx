@@ -1,4 +1,5 @@
-import { BotCallHost } from "./BotCall";
+import { CHAT_PUSH_RELAY_URL } from "../domains/push/chatPush";
+import { BotCallHost, contactVoiceGrant } from "./BotCall";
 /**
  * Chat's state and behaviour, independent of the wallet: direct and group messages (NIP-17 / NIP-04),
  * contacts and their sync, the user's profile card, and unread counts. `App` mounts this once and
@@ -143,7 +144,7 @@ export function useChatRuntime(): ChatRuntimeValue {
 export function ChatRuntime({ children, ...props }: ChatRuntimeProps) {
   const value = useChatRuntimeValue(props);
   return <ChatRuntimeContext.Provider value={value}>
-    <BotCallHost account={value.callAccount}>{children}</BotCallHost>
+    <BotCallHost account={value.callAccount} receiver={value.callReceiver} callerName={value.callerName}>{children}</BotCallHost>
   </ChatRuntimeContext.Provider>;
 }
 
@@ -426,7 +427,7 @@ persistBlockedPeers,
       }
     });
   }, [messageItems, showToast]);
-  const { ensurePeerProfile, getPeerProfile, handleDmEvent, startDmSubscription } = useDmSubscription({
+  const { ensurePeerProfile, getPeerProfile, handleDmEvent, startDmSubscription, pushInboxAccount } = useDmSubscription({
     compressedToRawHex,
     contactsRef,
     ensureNip05VerificationRef,
@@ -661,12 +662,20 @@ persistBlockedPeers,
     persistArchivedDmThreads(next);
     setDmArchivedThreadsVersion((value) => value + 1);
   }, [dmArchivedThreadsRef, dmThreads, persistArchivedDmThreads, setDmArchivedThreadsVersion]);
+  const dmResumeEpoch = useSyncResume();
   const activeDirectPeer = activeThread?.groupId ? null : activeThread?.peerPubkey;
+  const [pushPeer, setPushPeer] = useState<string | null>(null);
   useEffect(() => {
+    let current = true;
+    setPushPeer(null);
     if (open && isChatPage && chatView === "conversation" && activeDirectPeer) {
-      void resolveNip17Relays(activeDirectPeer, defaultNostrRelays, { prefetch: true });
+      void resolveNip17Relays(activeDirectPeer, defaultNostrRelays, { prefetch: true, advertisedOnly: true })
+        .then(relays => {
+          if (current && relays.includes(CHAT_PUSH_RELAY_URL)) setPushPeer(activeDirectPeer);
+        });
     }
-  }, [activeDirectPeer, chatView, defaultNostrRelays, isChatPage, open, resolveNip17Relays]);
+    return () => { current = false; };
+  }, [activeDirectPeer, chatView, defaultNostrRelays, isChatPage, open, resolveNip17Relays, dmResumeEpoch]);
   const activeGroupMuted = !!(activeGroupChat && dmMutedGroupsRef.current.has(activeGroupChat.groupId.toLowerCase()));
   const activeGroupLeft = !!(activeGroupChat && dmLeftGroupsRef.current.has(activeGroupChat.groupId.toLowerCase()));
   useEffect(() => {
@@ -1070,7 +1079,6 @@ persistBlockedPeers,
     panelEl?.scrollTo({ top: 0 });
   }, [activeContactId, contactView, contactsPanelRef, contactsTabOpen]);
 
-  const dmResumeEpoch = useSyncResume();
   useEffect(() => {
     void startDmSubscription();
     return () => {
@@ -1425,7 +1433,11 @@ persistBlockedPeers,
     chatAttachTrayHeight,
     activeBotCommands,
     callAccount: botCommandIdentity?.pubkey,
-    activeVoice: botCommandCatalog?.key === activeBotKey ? botCommandCatalog?.voice : undefined,
+    callReceiver: pushInboxAccount === botCommandIdentity?.pubkey ? botCommandIdentity : null,
+    callerName: (peer: string) => dmBlockedPeersRef.current.has(peer) ? null
+      : contactIndex.get(peer)?.name || `Unknown · ${peer.slice(0, 8)}…${peer.slice(-6)}`,
+    activeVoice: contactVoiceGrant(botCommandIdentity, activeBotPeer, pushPeer === activeBotPeer,
+      activeBotCommands !== null, botCommandCatalog?.key === activeBotKey ? botCommandCatalog?.voice : undefined),
     activeContact,
     activeContactId,
     activeGroupAvatarMembers,

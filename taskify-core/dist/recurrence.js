@@ -72,7 +72,7 @@ export function nextOccurrence(currentISO, rule, keepTime = false, timeZone) {
             const y = curDay.getFullYear();
             const m = curDay.getMonth();
             const interval = Math.max(1, rule.interval ?? 1);
-            next = applyTime(startOfDay(new Date(y, m + interval, Math.min(rule.day, 28))));
+            next = applyTime(startOfDay(new Date(y, m + interval, Math.min(rule.day, new Date(y, m + interval + 1, 0).getDate()))));
             break;
         }
     }
@@ -84,12 +84,12 @@ export function nextOccurrence(currentISO, rule, keepTime = false, timeZone) {
     }
     return next;
 }
-/** Out-of-range counts are read as native clients decode them: every ≥ 1, monthly day 1–28. */
+/** Out-of-range counts are read as native clients decode them: every ≥ 1, monthly day 1–31. */
 function clampRecurrence(rule) {
     if (rule.type === "every")
         return { ...rule, n: Math.max(1, Math.floor(rule.n) || 1) };
     if (rule.type === "monthlyDay")
-        return { ...rule, day: Math.min(28, Math.max(1, Math.floor(rule.day) || 1)) };
+        return { ...rule, day: Math.min(31, Math.max(1, Math.floor(rule.day) || 1)) };
     return rule;
 }
 function nextZonedOccurrence(currentISO, rule, keepTime, zone, dateParts) {
@@ -133,7 +133,8 @@ function nextZonedOccurrence(currentISO, rule, keepTime, zone, dateParts) {
         case "monthlyDay": {
             const interval = Math.max(1, rule.interval ?? 1);
             const base = new Date(Date.UTC(dateParts.year, dateParts.month - 1 + interval, 1));
-            next = applyDate({ year: base.getUTCFullYear(), month: base.getUTCMonth() + 1, day: rule.day });
+            const lastDay = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate();
+            next = applyDate({ year: base.getUTCFullYear(), month: base.getUTCMonth() + 1, day: Math.min(rule.day, lastDay) });
             break;
         }
     }
