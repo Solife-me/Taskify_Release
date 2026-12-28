@@ -194,3 +194,18 @@ test('closing the client closes its connection', async (t) => {
   client.close()
   await closed
 })
+
+test('live calls use the VoIP topic, no delayed delivery and an opaque wake identifier', async t => {
+  const apns = await fakeAPNs(t)
+  const client = clientFor(apns.origin)
+  t.after(() => client.close())
+  const voip = { ...phone, platform: 'voip' }
+  await assert.rejects(client.send(voip))
+  await assert.rejects(client.sendCall(phone, 'wake'))
+  await client.sendCall(voip, 'wake')
+  const [{ headers, body }] = apns.requests
+  assert.equal(headers['apns-topic'], topics.topic + '.voip')
+  assert.equal(headers['apns-push-type'], 'voip')
+  assert.equal(headers['apns-expiration'], '0')
+  assert.deepEqual(body, { aps: {}, taskify: { type: 'call', wake: 'wake' } })
+})

@@ -147,7 +147,15 @@ export class WebPushClient {
 
   /// Returns `{ status, reason }` in the relay's push vocabulary: 200 when accepted, 410 when the
   /// subscription is gone (the registration is then removed), otherwise the push service status.
+  async sendCall(registration) {
+    return this.deliver(registration, JSON.stringify({ type: 'call' }), 20)
+  }
+
   async send(registration) {
+    return this.deliver(registration, WEB_PUSH_MESSAGE_PAYLOAD, 24 * 60 * 60)
+  }
+
+  async deliver(registration, payload, ttl) {
     const subscription = registration.webPush
     if (!subscription?.endpoint) return { status: 410, reason: 'Unregistered' }
     const response = await this.fetch(subscription.endpoint, {
@@ -156,10 +164,10 @@ export class WebPushClient {
         Authorization: vapidAuthorization(this.vapid, subscription.endpoint),
         'Content-Encoding': 'aes128gcm',
         'Content-Type': 'application/octet-stream',
-        TTL: String(24 * 60 * 60),
+        TTL: String(ttl),
         Urgency: 'high',
       },
-      body: encryptWebPushPayload(subscription, WEB_PUSH_MESSAGE_PAYLOAD),
+      body: encryptWebPushPayload(subscription, payload),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     await response.arrayBuffer().catch(() => {})

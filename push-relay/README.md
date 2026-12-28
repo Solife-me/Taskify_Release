@@ -236,4 +236,5 @@ An operator with shell access to the relay container can run `node src/list-repo
 
 Run `node src/voice-main.js` as a separate process with its own configuration volume and port.
 It carries signed WebRTC setup messages and issues temporary coturn credentials after acceptance.
-See [bot call setup, limits and privacy](../docs/reference/bot-voice.md).
+Version 0.7.0 adds a one-use wake ticket for pending person-to-person calls. For the hosted endpoints, route POST /v1/call-wake to push and POST /v1/redeem to voice. Forward bearer headers privately and never log them. Both services must be updated together. The NIP-98 registration API accepts separate Taskify `voip` installations for PushKit tokens. Ordinary chat delivery excludes these installations.
+See [call setup, limits and privacy](../docs/reference/bot-voice.md).

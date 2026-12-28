@@ -814,3 +814,29 @@ test('a socket that cannot keep up with its frames is cut off instead of bufferi
   assert.deepEqual(sent, ['["EOSE","a"]'])
   assert.equal(sendRelayFrame({ ...socket, readyState: 3 }, '["EOSE","c"]', 1_000), false, 'a closed socket is skipped')
 })
+
+test('only redeemed calls go to call devices, and VoIP registrations never get chat alerts', async t => {
+  const store = new RelayStore({ dataDirectory: await mkdtemp(path.join(tmpdir(), 'taskify-call-')) })
+  await store.load()
+  const recipient = getPublicKey(generateSecretKey())
+  const sent = []
+  const ticket = 'a'.repeat(64)
+  const wake = 'b'.repeat(64)
+  const server = createTaskifyPushServer({
+    config: { port: 0, publicBaseURL: 'https://push.solife.me', publicRelayURL: 'wss://push.solife.me' },
+    store, logger: { info() {} },
+    redeemCall: async value => value === ticket ? { recipient, wake } : null,
+    pushClient: { async sendCall(device, nonce) { sent.push([device.platform, nonce]); return { status: 200 } } },
+  })
+  const { port } = await server.start(0)
+  t.after(async () => { await server.stop(); store.close() })
+  for (const [index, platform] of ['voip', 'ios', 'watchos', 'macos'].entries()) {
+    await store.putRegistration(recipient, platform, { deviceToken: String(index).repeat(64), platform, environment: 'production' })
+  }
+  assert.deepEqual(store.registrationsToNotify(recipient, 'taskify').map(row => row.platform), ['ios', 'watchos', 'macos'])
+  const post = value => fetch('http://127.0.0.1:' + port + '/v1/call-wake', { method: 'POST', headers: { authorization: 'Bearer ' + value } })
+  assert.equal((await post(wake)).status, 403)
+  assert.deepEqual(sent, [])
+  assert.equal((await post(ticket)).status, 202)
+  assert.deepEqual(sent, [['voip', wake], ['macos', wake]])
+})

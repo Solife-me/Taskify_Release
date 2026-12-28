@@ -225,3 +225,15 @@ test('a web registration must point at a push service', async (t) => {
   const response = await registerWeb(port, generateSecretKey(), browserSubscription('https://evil.example/x').json)
   assert.equal(response.status, 400)
 })
+
+test('call alerts have a short TTL and no account or caller in the browser payload', async () => {
+  const browser = browserSubscription()
+  const client = new WebPushClient(parseVAPIDKeys(vapidKeys()), {
+    fetchImpl: async (_url, init) => {
+      assert.equal(init.headers.TTL, '20')
+      assert.deepEqual(JSON.parse(decrypt(browser, init.body)), { type: 'call' })
+      return new Response(null, { status: 201 })
+    },
+  })
+  assert.equal((await client.sendCall({ platform: 'web', webPush: browser.json })).status, 200)
+})

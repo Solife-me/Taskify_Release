@@ -152,15 +152,28 @@ export class APNsClient {
     this.cachedToken = null
   }
 
-  async send(registration, previewURL = null) {
-    const authority = registration.environment === 'sandbox' ? this.authorities.sandbox : this.authorities.production
-    const delivery = apnsDeliveryProfile(registration, {
-      topic: this.topic,
-      watchTopic: this.watchTopic,
-      macTopic: this.macTopic,
-      snapstrTopic: this.snapstrTopic,
-      previewURL,
+  async sendCall(registration, wake) {
+    const voip = registration.platform === 'voip'
+    if (!voip && registration.platform !== 'macos') throw Error('Invalid call platform')
+    return this.deliver(registration, {
+      topic: voip ? this.topic + '.voip' : this.macTopic,
+      pushType: voip ? 'voip' : 'alert', priority: '10', expiration: '0',
+      payload: {
+        aps: voip ? {} : { alert: { title: 'Incoming call', body: 'Open Taskify to answer.' }, sound: 'default' },
+        taskify: { type: 'call', wake },
+      },
     })
+  }
+
+  async send(registration, previewURL = null) {
+    if (registration.platform === 'voip') throw Error('VoIP tokens are only for calls')
+    return this.deliver(registration, apnsDeliveryProfile(registration, {
+      topic: this.topic, watchTopic: this.watchTopic, macTopic: this.macTopic, snapstrTopic: this.snapstrTopic, previewURL,
+    }))
+  }
+
+  async deliver(registration, delivery) {
+    const authority = registration.environment === 'sandbox' ? this.authorities.sandbox : this.authorities.production
     const body = Buffer.from(JSON.stringify(delivery.payload))
     const session = this.session(authority)
     return new Promise((resolve, reject) => {
@@ -184,7 +197,7 @@ export class APNsClient {
         'apns-topic': delivery.topic,
         'apns-push-type': delivery.pushType,
         'apns-priority': delivery.priority,
-        'apns-expiration': String(Math.floor(this.now() / 1000) + ALERT_LIFETIME_SECONDS),
+        'apns-expiration': delivery.expiration ?? String(Math.floor(this.now() / 1000) + ALERT_LIFETIME_SECONDS),
         ...(delivery.collapseID ? { 'apns-collapse-id': delivery.collapseID } : {}),
         'content-type': 'application/json',
         'content-length': String(body.length),

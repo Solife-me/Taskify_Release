@@ -9,9 +9,9 @@ import { createVoiceServer } from '../src/voice.js'
 const endpoint = 'wss://voice.solife.me/v1'
 const secret = 'test-only-test-only'
 const id = 'a'.repeat(64)
-async function setup(t, config = {}) {
+async function setup(t, config = {}, options) {
   const botKey = generateSecretKey()
-  const server = createVoiceServer({ endpoint, bots: [getPublicKey(botKey)], urls: ['turn:example.org:3478'], secret, ...config })
+  const server = createVoiceServer({ endpoint, bots: [getPublicKey(botKey)], urls: ['turn:example.org:3478'], secret, ...config }, options)
   server.listen(0, '127.0.0.1')
   t.after(() => server.close())
   await once(server, 'listening')
@@ -27,8 +27,8 @@ async function setup(t, config = {}) {
       kind: 22242, created_at: Math.floor(Date.now()/1000), content: '',
       tags: [['relay', endpoint], ['challenge', nonce]], ...overrides
     }, signer)
-    async function register() {
-      ws.send(JSON.stringify(sign('register')))
+    async function register(fields) {
+      ws.send(JSON.stringify(sign('register', undefined, fields)))
       const [type, nonce] = await receive()
       assert.equal(type, 'AUTH')
       return auth(nonce)
@@ -42,7 +42,7 @@ async function setup(t, config = {}) {
   bot.ws.send(JSON.stringify(['AUTH', event]))
   assert.deepEqual(await ok, ['OK', event.id, true, ''])
   assert.equal((await registered).type, 'registered')
-  return { bot, connect }
+  return { bot, connect, port: server.address().port }
 }
 
 test('authenticated bot admits a caller before either receives ephemeral credentials', async t => {
@@ -159,4 +159,48 @@ test('open requires fresh, socket-bound NIP-42 from the registering key', async 
   assert.equal((await once(pending.ws, 'close'))[0], 1008)
   assert.throws(() => createVoiceServer({ endpoint, mode: 'unknown', bots: [pending.key] }))
   assert.throws(() => createVoiceServer({ endpoint, bots: [] }))
+})
+
+test('offline peers get a one-use wake ticket and must authenticate before receiving the pending call', async t => {
+  let notify
+  const ticket = new Promise(resolve => { notify = resolve })
+  const { connect, port } = await setup(t, { mode: 'open' }, { wake: async value => notify(value) })
+  const key = generateSecretKey()
+  const caller = await connect()
+  caller.send('call', getPublicKey(key), { peer: 'v1' })
+  const authorization = 'Bearer ' + await ticket
+  const redeem = () => fetch('http://127.0.0.1:' + port + '/v1/redeem', { method: 'POST', headers: { authorization } })
+  const { recipient, wake } = await (await redeem()).json()
+  assert.equal(recipient, getPublicKey(key))
+  assert.equal((await redeem()).status, 404)
+  const stale = await connect(key)
+  stale.ws.send(JSON.stringify(['AUTH', await stale.register({ wake: 'bad' })]))
+  assert.equal((await once(stale.ws, 'close'))[0], 1008)
+  const peer = await connect(key)
+  peer.ws.send(JSON.stringify(['AUTH', await peer.register({ wake })]))
+  assert.equal((await peer.receive())[2], true)
+  assert.equal((await peer.receive()).type, 'registered')
+  const invite = await peer.receive()
+  assert.equal(invite.event.pubkey, caller.key)
+  assert.equal(invite.wake, wake)
+  peer.send('accept', caller.key, { peer: 'v1' })
+  assert.equal((await caller.receive()).type, 'accept')
+  assert.equal((await peer.receive()).type, 'ice')
+})
+
+test('cancelled calls cannot be redeemed and an offline bot never triggers a wake', async t => {
+  let notify
+  const ticket = new Promise(resolve => { notify = resolve })
+  const { connect, port } = await setup(t, { mode: 'open' }, { wake: async value => notify(value) })
+  const recipient = getPublicKey(generateSecretKey())
+  const legacy = await connect()
+  legacy.send('call', recipient)
+  assert.equal((await once(legacy.ws, 'close'))[0], 1008)
+  const caller = await connect()
+  caller.send('call', recipient, { peer: 'v1' })
+  const authorization = 'Bearer ' + await ticket
+  caller.ws.close()
+  await once(caller.ws, 'close')
+  const result = await fetch('http://127.0.0.1:' + port + '/v1/redeem', { method: 'POST', headers: { authorization } })
+  assert.equal(result.status, 404)
 })

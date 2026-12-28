@@ -149,6 +149,12 @@ export class PushRouter {
     return client.send(registration, previewURL)
   }
 
+  async sendCall(registration, wake) {
+    const client = this.clientFor(registration)
+    if (!client?.sendCall) throw new Error('Call push unavailable')
+    return client.sendCall(registration, wake)
+  }
+
   invalidateProviderToken(registration) {
     this.clientFor(registration)?.invalidateProviderToken?.()
   }

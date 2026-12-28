@@ -250,6 +250,14 @@ export function createTaskifyPushServer({
   apnsClient,
   // Routes each registration to APNs or FCM; APNs alone when Android push is not configured.
   pushClient = apnsClient,
+  redeemCall = async ticket => {
+    const response = await fetch('https://voice.solife.me/v1/redeem', {
+      method: 'POST', headers: { authorization: 'Bearer ' + ticket },
+      signal: AbortSignal.timeout(4000), redirect: 'error',
+    })
+    if (!response.ok) return null
+    return response.json()
+  },
   androidPushEnabled = false,
   webPushEnabled = false,
   relayForwarder = new NostrRelayForwarder(),
@@ -283,6 +291,8 @@ export function createTaskifyPushServer({
   // Every forward leaves from this server's one address, so a relay that rate-limits by address
   // sees all accounts together. Bound what any one destination receives from all of them.
   const watchDestinationLimiter = new SlidingWindowRateLimiter({ maximum: watchForwardsPerDestinationPerMinute })
+  const wakeRequests = new SlidingWindowRateLimiter({ maximum: 120 })
+  const wakeRecipients = new SlidingWindowRateLimiter({ maximum: 6 })
   const privateRequestLimiter = new SlidingWindowRateLimiter({ maximum: 300 })
   const privateIPLimiter = new SlidingWindowRateLimiter({ maximum: 1_200 })
   const sockets = new Set()
@@ -371,7 +381,7 @@ export function createTaskifyPushServer({
         await store.removeRegistration(auth.pubkey, installationID)
         sendJSON(response, 200, {
           enabled: false,
-          remainingRegistrations: store.registrationsFor(auth.pubkey).length,
+          remainingRegistrations: store.registrationsFor(auth.pubkey).filter(item => item.platform !== 'voip').length,
         })
         return true
       }
@@ -392,20 +402,20 @@ export function createTaskifyPushServer({
       } else {
         if (!DEVICE_TOKEN.test(payload.deviceToken ?? '')) throw new Error('Invalid APNs device token')
         if (!['production', 'sandbox'].includes(payload.environment)) throw new Error('Invalid APNs environment')
-        if (payload.platform != null && !['ios', 'watchos', 'macos'].includes(payload.platform)) {
+        if (payload.platform != null && !['ios', 'watchos', 'macos', 'voip'].includes(payload.platform)) {
           throw new Error('Invalid APNs platform')
         }
       }
       if (payload.application != null && !['taskify', 'snapstr'].includes(payload.application)) {
         throw new Error('Invalid application')
       }
-      if (payload.application === 'snapstr' && ['watchos', 'macos'].includes(payload.platform)) {
+      if (payload.application === 'snapstr' && ['watchos', 'macos', 'voip'].includes(payload.platform)) {
         throw new Error('Snapstr supports only iOS APNs registrations')
       }
       await store.putRegistration(auth.pubkey, installationID, payload)
       sendJSON(response, 200, {
         enabled: true,
-        remainingRegistrations: store.registrationsFor(auth.pubkey).length,
+        remainingRegistrations: store.registrationsFor(auth.pubkey).filter(item => item.platform !== 'voip').length,
       })
     } catch (error) {
       sendRequestError(response, error)
@@ -846,6 +856,28 @@ export function createTaskifyPushServer({
     }
     if (request.method === 'GET' && url.pathname === '/healthz') {
       sendJSON(response, 200, { status: 'ok' })
+      return
+    }
+    if (request.method === 'POST' && url.pathname === '/v1/call-wake' &&
+        config.publicBaseURL === 'https://push.solife.me') {
+      const ticket = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.authorization ?? '')?.[1]
+      if (!ticket || !wakeRequests.consume(clientAddressKey(request, clientAddressHeader))) {
+        return sendJSON(response, 403, {})
+      }
+      // Never accept a destination supplied by the HTTP client.
+      const call = await redeemCall(ticket)
+      if (!call || !PUBLIC_KEY.test(call.recipient) || !PUBLIC_KEY.test(call.wake)) return sendJSON(response, 403, {})
+      sendJSON(response, 202, {})
+      if (!wakeRecipients.consume(call.recipient)) return
+      for (const registration of store.registrationsFor(call.recipient)) {
+        if (registration.application !== 'taskify' || !['voip', 'web', 'macos'].includes(registration.platform)) continue
+        // A ring is never queued or retried after the caller disconnects.
+        void pushClient.sendCall(registration, call.wake).then(async result => {
+          if (result.status === 410 && store.registrationByKey(registration.key)?.deviceToken === registration.deviceToken) {
+            await store.removeRegistrationByKey(registration.key)
+          }
+        }).catch(() => {})
+      }
       return
     }
     const previewMatch = /^\/v1\/previews\/([A-Za-z0-9_-]{43})$/.exec(url.pathname)

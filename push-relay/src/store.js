@@ -483,7 +483,7 @@ export class RelayStore {
     const key = this.registrationKey(normalizedPubkey, installationID)
     // APNs tokens are hex, compared without case; FCM tokens and Web Push endpoints are
     // case-sensitive. A web registration's token is its subscription endpoint.
-    const token = ['ios', 'watchos', 'macos'].includes(platform) ? deviceToken.toLowerCase() : deviceToken
+    const token = ['ios', 'watchos', 'macos', 'voip'].includes(platform) ? deviceToken.toLowerCase() : deviceToken
     const webPushJSON = platform === 'web' ? JSON.stringify(webPush) : null
     return this.transaction(() => {
       // Snapstr keeps several profiles on one phone and alerts for all of them, so its other
@@ -589,7 +589,7 @@ export class RelayStore {
   /// alerted: Taskify cannot hide an alert for a wrap it cannot preview, so a Snapstr message would
   /// otherwise appear as a Taskify notification, and the reverse.
   registrationsToNotify(recipient, application) {
-    const registrations = this.registrationsFor(recipient)
+    const registrations = this.registrationsFor(recipient).filter(item => item.platform !== 'voip')
     const matching = registrations.filter(
       (registration) => (registration.application ?? 'taskify') === application,
     )

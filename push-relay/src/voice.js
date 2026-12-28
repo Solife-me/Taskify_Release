@@ -30,11 +30,23 @@ function ice({ urls = [], secret }) {
   } : { urls: url })
 }
 
-export function createVoiceServer(config) {
+export function createVoiceServer(config, { wake = null } = {}) {
   validateVoiceConfig(config)
   const bots = new Map()
   const limits = new Map()
+  // A call can outlive an absent listener only while its signed caller stays
+  // on this socket. The push daemon redeems a one-use random ticket over TLS.
+  const waiting = new Map()
+  const tickets = new Map()
   const server = createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/redeem') {
+      const ticket = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1]
+      const call = tickets.get(ticket)
+      if (!call || call.deadline <= seconds() || call.caller.readyState !== 1) return res.writeHead(404).end()
+      tickets.delete(ticket)
+      return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        .end(JSON.stringify({ recipient: call.to, wake: call.wake }))
+    }
     res.writeHead(req.url === '/healthz' ? 200 : 404).end()
   })
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65536, perMessageDeflate: false })
@@ -47,7 +59,14 @@ export function createVoiceServer(config) {
     client.send(JSON.stringify(frame))
   }
   function finish(call) {
-    if (!call || call.bot.call !== call) return
+    if (!call || call.caller.call !== call) return
+    if (!call.bot) {
+      waiting.delete(call.to)
+      tickets.delete(call.ticket)
+      call.caller.call = null
+      call.caller.close(1008, 'Unavailable')
+      return
+    }
     call.bot.call = call.caller.call = null
     send(call.bot, { type: 'ended', id: call.id })
     send(call.caller, { type: 'ended', id: call.id })
@@ -102,11 +121,22 @@ export function createVoiceServer(config) {
             send(client, ['OK', typeof auth?.id === 'string' ? auth.id : '', false, 'restricted: registration denied'])
             throw Error()
           }
+          const held = waiting.get(pending.key)
+          if (pending.wake && (!held || held.wake !== pending.wake)) throw Error()
           client.key = pending.key
           pending = null
           bots.set(client.key, client)
           send(client, ['OK', auth.id, true, ''])
-          return send(client, { type: 'registered' })
+          send(client, { type: 'registered' })
+          if (held) {
+            if (held.deadline <= seconds() || held.caller.readyState !== 1) return finish(held)
+            waiting.delete(client.key)
+            tickets.delete(held.ticket)
+            held.bot = client
+            client.call = held
+            send(client, { type: 'call', event: held.event, wake: held.wake })
+          }
+          return
         }
         if (pending || event.kind !== 20078 || !Number.isSafeInteger(event.created_at) ||
             Math.abs(seconds() - event.created_at) > 60 || !verifyEvent(event)) throw Error()
@@ -115,13 +145,27 @@ export function createVoiceServer(config) {
         if (msg.endpoint !== config.endpoint || msg.challenge !== challenge) throw Error()
         if (!client.key) {
           if (msg.op === 'register') {
-            pending = { key, nonce: token() }
+            pending = { key, nonce: token(), wake: msg.wake }
             return send(client, ['AUTH', pending.nonce])
           }
           client.key = key
           const bot = bots.get(msg.to)
           if (msg.op !== 'call' || typeof msg.id !== 'string' || !hex.test(msg.id) ||
-              !bot || bot.call || key === msg.to || limits.has(key) || limits.size >= 4096) throw Error()
+              typeof msg.to !== 'string' || !hex.test(msg.to) || bot?.call || waiting.has(msg.to) ||
+              key === msg.to || limits.has(key) || limits.size >= 4096) throw Error()
+          if (!bot) {
+            if (!wake || config.mode !== 'open' || msg.peer !== 'v1' || waiting.size >= 32) throw Error()
+            limits.set(key, seconds() + 5)
+            const held = { id: msg.id, event, to: msg.to, wake: token(), ticket: token(),
+              caller: client, stage: 'accept', deadline: seconds() + 35 }
+            client.call = held
+            waiting.set(msg.to, held)
+            tickets.set(held.ticket, held)
+            void wake(held.ticket).catch(() => {
+              if (waiting.get(msg.to) === held) finish(held)
+            })
+            return
+          }
           limits.set(key, seconds() + 5)
           client.call = bot.call = { id: msg.id, bot, caller: client, stage: 'accept', deadline: seconds() + 40 }
           return send(bot, { type: 'call', event })
@@ -132,13 +176,14 @@ export function createVoiceServer(config) {
         // departed peer must never tear down its next call or registration.
         if (bots.get(key) === client && ['end', 'answer', 'accept'].includes(msg.op) &&
             (!call || call.id !== msg.id || msg.to !== call.caller.key)) return
-        if (!call || call.id !== msg.id) throw Error()
+        if (!call?.bot || call.id !== msg.id) throw Error()
         const isBot = call.bot === client
         const peer = isBot ? call.caller : call.bot
         if (msg.to !== peer.key) throw Error()
         if (msg.op === 'end') return finish(call)
         if (msg.op !== call.stage || isBot !== (msg.op !== 'offer')) throw Error()
         if (msg.op === 'accept') {
+          call.deadline = seconds() + 40
           call.stage = 'offer'
           call.accept = event.id
           send(client, { type: 'ice', id: call.id, ice: ice(config) })
