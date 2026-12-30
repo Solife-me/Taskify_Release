@@ -20,7 +20,7 @@ class TaskifyCommandTests(unittest.TestCase):
             SimpleNamespace(name="cli", description="CLI only"),
         ]
         family = (("new", "new", "Start a new session", "[name]"),
-                  ("sessions", "resume", "Browse named sessions", ""))
+                  ("resume", "resume", "Browse previous sessions or resume one", "[session ID]"))
         tags = command_tags(registry, lambda command: command.name != "cli", family)
         self.assertEqual(tags[0], ["d", "taskify-bot-commands"])
         self.assertIn(["command", "model", "Choose a model", "role:owner"], tags)
@@ -28,12 +28,13 @@ class TaskifyCommandTests(unittest.TestCase):
         self.assertIn(["command", "queue", "Queue a prompt", "requires-arguments", "role:owner"], tags)
         self.assertIn(["command", "whoami", "Show your Nostr access role",
                        "role:owner", "role:family", "role:friend"], tags)
-        self.assertIn(["command", "sessions", "Browse named sessions", "role:owner", "role:family"], tags)
+        self.assertIn(["command", "resume", "Resume a session", "role:owner", "role:family"], tags)
+        self.assertNotIn("sessions", [tag[1] for tag in tags if tag[0] == "command"])
         self.assertNotIn("cli", [tag[1] for tag in tags if tag[0] == "command"])
         roles = {tag[1]: [part for part in tag[2:] if part.startswith("role:")]
                  for tag in tags if tag[0] == "command"}
         self.assertEqual(roles["role"], ["role:owner"])
-        self.assertEqual(roles["sessions"], ["role:owner", "role:family"])
+        self.assertEqual(roles["resume"], ["role:owner", "role:family"])
         self.assertEqual(roles["new"], ["role:owner", "role:family"])
         self.assertEqual(roles["command_permissions"], ["role:owner", "role:family", "role:friend"])
 
@@ -43,19 +44,19 @@ class TaskifyCommandTests(unittest.TestCase):
             SimpleNamespace(name="resume", description="Resume"),
             SimpleNamespace(name="cli", description="CLI only"),
         ]
-        family = (("sessions", "resume", "Sessions", ""),
-                  ("resume", "resume", "Resume", "<id>"),
+        family = (("resume", "resume", "Browse previous sessions or resume one", "[session ID]"),
                   ("status", "status", "Status", ""))
         allowed = lambda name: name in {"model", "resume", "status"}
         owner = permission_commands("owner", allowed, family, registry)
         family_names = permission_commands("family", allowed, family, registry)
         for name in ("commands", "command_permissions", "whoami", "role", "pending", "approve", "deny"):
             self.assertIn(name, owner)
-        for name in ("commands", "command_permissions", "whoami", "sessions", "resume", "status"):
+        for name in ("commands", "command_permissions", "whoami", "resume", "status"):
             self.assertIn(name, family_names)
+        self.assertNotIn("sessions", family_names)
+        self.assertNotIn("sessions", owner)
         self.assertEqual(family_names.count("resume"), 1)
         self.assertEqual(owner.count("model"), 1)
-        self.assertIn("sessions", owner)
         self.assertNotIn("cli", owner)
 
     def test_private_menu_only_names_permitted_commands(self):
@@ -64,7 +65,7 @@ class TaskifyCommandTests(unittest.TestCase):
             SimpleNamespace(name="model", description="Choose a model", args_hint="[model]"),
             SimpleNamespace(name="resume", description="Resume a session", args_hint="[session]"),
         ]
-        family = (("sessions", "resume", "List your sessions", ""),
+        family = (("resume", "resume", "Browse previous sessions or resume one", "[session ID]"),
                   ("status", "status", "Show status", ""))
         allowed = lambda command: command != "status"
         owner_menu = command_menu("owner", allowed, family, registry)
@@ -76,7 +77,8 @@ class TaskifyCommandTests(unittest.TestCase):
         self.assertIn("/model [model]", owner_menu)
         self.assertIn("/queue <prompt>", owner_menu)
         self.assertIn("/role", owner_menu)
-        self.assertIn("/sessions", family_menu)
+        self.assertIn("/resume [session ID]", family_menu)
+        self.assertNotIn("/sessions", family_menu)
         self.assertNotIn("/status", family_menu)
         self.assertNotIn("/model", family_menu)
         self.assertNotIn("/role", family_menu)
@@ -134,6 +136,25 @@ class TaskifyCommandTests(unittest.TestCase):
         other_session = "20261109_013330_790ece99"
         tag[-1] = other_session
         self.assertIsNotNone(menus.validate("me", [tag], [parent], f"/resume {other_session}"))
+
+    def test_expired_session_picker_points_at_resume_not_retired_sessions(self):
+        # /sessions is retired core-side; the internal picker kind must not
+        # leak it back to the sender when the menu expires.
+        menus = PickerMenus()
+        parent = "d" * 64
+        session_id = "20261109_013330_790ece03"
+        with patch("taskify_commands.time.monotonic", return_value=10):
+            menus.remember("me", "sessions", parent,
+                           {session_id})
+        with patch("taskify_commands.time.monotonic", return_value=3610):
+            error = menus.validate(
+                "me",
+                [["taskify-bot-ui", "v1", "session-resume", parent, session_id]],
+                [parent],
+                f"/resume {session_id}",
+            )
+        self.assertIn("Send /resume", error)
+        self.assertNotIn("/sessions", error)
 
     def test_menu_actions_expire(self):
         parent = "c" * 64

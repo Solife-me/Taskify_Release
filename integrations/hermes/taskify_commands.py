@@ -82,7 +82,7 @@ def command_tags(registry, available, family_commands):
         commands.setdefault(name, tag)
 
     # Keep the pickers and help visible at the top even when there are many commands.
-    ordered = [commands.pop(name) for name in ("model", "sessions", "help") if name in commands]
+    ordered = [commands.pop(name) for name in ("model", "resume", "help") if name in commands]
     ordered.extend(commands.values())
     ordered = ordered[:100]
     return [
@@ -131,8 +131,6 @@ def _permitted_commands(role, allowed, family_commands, registry):
                 description = " ".join(command.description.split())[:100]
                 args = " ".join((getattr(command, "args_hint", "") or "").split())[:80]
                 commands.setdefault(command.name, (description, args))
-        if "resume" in commands:
-            commands["sessions"] = ("Browse named sessions", "")
     elif role == "family":
         commands.update((name, (description, args)) for name, canonical, description, args in family_commands
                         if allowed(canonical))
@@ -255,7 +253,10 @@ class PickerMenus:
             return "This picker action is invalid."
         menu = self._menus.get((peer, kind))
         if not menu or menu[0] != action[3] or menu[2] <= time.monotonic():
-            return f"This picker expired. Send /{kind} to open it again."
+            # The internal picker kind stays "sessions"; the retired user-facing
+            # name must never be told to the sender.
+            send_name = "resume" if kind == "sessions" else kind
+            return f"This picker expired. Send /{send_name} to open it again."
         if option not in menu[1] or content != expected:
             return "This option was not offered by Hermes."
         return None

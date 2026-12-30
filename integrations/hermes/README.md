@@ -9,6 +9,11 @@ fallback) over operator-approved routes, with configurable fallback relays.
 Each gateway boot publishes the bot's signed kind-10050 inbox list for
 `NOSTR_DM_RELAYS`, including NIP-13 proof of work required by those relays.
 
+Version 0.2.7 stops advertising the retired `/sessions` command. The command
+catalog, family menu, and permission receipts now list only `/resume`, whose
+bare form lists named sessions and whose picker still opens from that listing.
+Install the updated plugin and restart the gateway to apply the fix.
+
 Version 0.2.6 registers model and session pickers before relay delivery so that
 an immediate selection can be validated while the relay is still acknowledging
 the listing. Install the updated plugin and restart the gateway to apply the fix.
@@ -286,14 +291,14 @@ after publication. Older clients can still request a permission receipt.
 Open a direct chat with the bot in Taskify and use the commands button or type
 `/` to filter by prefix. Selecting a command sends it immediately when it needs
 no arguments. Commands marked `requires-arguments` open argument entry.
-`/model` uses the gateway's provider catalog to show model buttons. `/sessions`
+`/model` uses the gateway's provider catalog to show model buttons. `/resume`
 uses the gateway's named-session reply with stable session IDs.
 
 Send `/commands` in a direct chat for a readable list of the commands your role
 can use, or `/whoami` to check your Nostr access role. Owners can type `/model`
 to open the model picker. Family members can use `/new` or `/reset` to start
-a fresh session in their DM and `/stop` to stop the work in that chat. Use
-`/sessions` to list named sessions and `/resume <session ID>` to switch to one offered in that
+a fresh session in their DM and `/stop` to stop the work in that chat. Use bare
+`/resume` to list named sessions and `/resume <session ID>` to switch to one offered in that
 DM. Hermes also checks session ownership. If the Hermes profile uses its own
 slash allowlist, only the commands it permits appear in the role menu. Grant
 the family member no Hermes admin access. The family DM command keys available
@@ -324,7 +329,7 @@ Run from the Taskify checkout after committing the plugin version in `plugin.yam
 Set `version` to the manifest version and `ref` to the commit to package.
 
 ```sh
-version=0.2.6
+version=0.2.7
 ref=HEAD
 git archive --format=zip --prefix=nostr-dm-platform/ \
   --output="/tmp/nostr-dm-platform-${version}.zip" \

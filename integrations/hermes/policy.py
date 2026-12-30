@@ -740,8 +740,7 @@ def resolve_role(actor: Optional[str], owner: Optional[str]) -> Optional[str]:
 FAMILY_DM_COMMANDS = (
     ("new", "new", "Start a fresh session in this chat", "[name]"),
     ("stop", "stop", "Stop the current work in this chat", ""),
-    ("sessions", "resume", "List your named sessions", ""),
-    ("resume", "resume", "Switch to a session listed by /sessions", "<session ID>"),
+    ("resume", "resume", "Browse previous sessions or resume one", "[session ID]"),
     ("title", "title", "Show or rename this chat's current session", "[name]"),
     ("status", "status", "Show the current session status", ""),
     ("usage", "usage", "Show usage", ""),

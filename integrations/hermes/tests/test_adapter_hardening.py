@@ -245,7 +245,8 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(policy._module_level_pre_tool_call("read_file"))
             finally:
                 policy.reset_actor(token)
-        self.assertTrue(policy.family_slash_allowed("sessions", ""))
+        self.assertFalse(policy.family_slash_allowed("sessions", ""))
+        self.assertTrue(policy.family_slash_allowed("resume", ""))
         self.assertFalse(policy.family_slash_allowed("model", "example --global"))
 
     async def test_dispatch_failure_does_not_stop_next_message(self):
@@ -269,7 +270,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(pump, return_exceptions=True)
         self.assertEqual(self.app._dispatch_wrap.await_count, 2)
 
-    async def test_owner_can_dispatch_a_signed_and_encrypted_sessions_command(self):
+    async def test_owner_can_dispatch_a_signed_and_encrypted_resume_command(self):
         self.app._boot_ts = int(time.time())
         self.app._groups = None
         self.app._loop_guard = None
@@ -277,13 +278,13 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.app.build_source = Mock(return_value=SimpleNamespace(chat_id=self.owner))
 
         async def receive_command(event):
-            self.assertEqual(event.text, "/sessions")
+            self.assertEqual(event.text, "/resume")
             self.assertEqual(event.message_type, adapter.MessageType.COMMAND)
             self.assertEqual(policy.get_actor(), self.owner)
             self.assertIsNone(policy._module_level_pre_tool_call("terminal"))
 
         self.app.handle_message = AsyncMock(side_effect=receive_command)
-        rumor = adapter._unsigned(adapter._private_msg_rumor(self.bot.public_key(), "/sessions"),
+        rumor = adapter._unsigned(adapter._private_msg_rumor(self.bot.public_key(), "/resume"),
                                   self.owner_keys.public_key())
         with patch.object(adapter._relay_pow_mod, "nip11_min_pow", return_value=0):
             wrap = await adapter._build_recipient_wrap(
@@ -830,7 +831,8 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(policy, "hook_registered", return_value=True):
             await self._receive(self._rumor(14, "/commands", sender=keys), sender=keys)
             reply = self.app._publish_multiple_recipients.await_args.args[0]
-            self.assertIn("/sessions", reply.content())
+            self.assertIn("/resume", reply.content())
+            self.assertNotIn("/sessions", reply.content())
             self.assertIn("/usage", reply.content())
             for command in ("/new", "/stop", "/title", "/model", "/restart"):
                 self.assertNotIn(command, reply.content())
@@ -893,7 +895,7 @@ class HardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(["role", "family"], tags)
         permitted = [tag[1] for tag in tags if tag[0] == "command"]
         self.assertEqual(permitted, ["whoami", "commands", "command_permissions",
-                                     "sessions", "resume", "usage"])
+                                     "resume", "usage"])
         self.assertEqual(permitted.count("resume"), 1)
         self.assertNotIn("role", permitted)
 

@@ -1242,7 +1242,7 @@ class NostrDmAdapter(BasePlatformAdapter):
                     await self.send(sender, approval_reply[:MAX_MESSAGE_LENGTH])
                     return True
         if role != "friend":
-            if content.strip().lower() in ("/sessions", "/resume"):
+            if content.strip().lower() == "/resume":
                 self._taskify_requests[(sender, rid)] = "sessions"
             elif actions and parents:
                 self._taskify_requests[(sender, rid)] = "action"
@@ -1369,7 +1369,7 @@ class NostrDmAdapter(BasePlatformAdapter):
             if allowed and name == "resume" and args:
                 allowed = self._taskify_menus.offered(sender, "sessions", args)
                 if not allowed:
-                    await self.send(sender, "Open /sessions and choose a session listed for this chat.",
+                    await self.send(sender, "Open /resume and choose a session listed for this chat.",
                                     reply_to=rid, link_reply=True)
                     return ()
             if not allowed:
